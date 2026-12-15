@@ -23,51 +23,34 @@
 
 #include <Python.h>
 #include "pyomodule.h"
+#include "stream.h"
 
-#define STREAM_CALLBACK(func) ((void (*)(void *))(func))
-
+/* Python handle borrowing one concrete native stream; it owns no DSP state. */
 typedef struct
 {
     PyObject_HEAD
-    PyObject *streamobject;
+    PyObject *object; /* Borrowed callback owner, pinned during native dispatch. */
     void (*funcptr)(void *);
-    int sid;
-    int chnl;
-    int bufsize;
-    int active;
-    int todac;
-    int duration;
-    int bufferCountWait;
-    int bufferCount;
-    MYFLT *data;
+    int sid; /* Reserved ID, retained after detachment. */
+    int channel; /* Last output channel, retained after detachment. */
+    asig_stream *core; /* Borrowed native stream, or NULL before binding/after detachment. */
 } Stream;
 
+extern void Stream_bindCore(Stream *self, asig_stream *core);
+/* Unregister before detaching, and detach before destroying the owner. */
+extern void Stream_unbindCore(Stream *self);
 extern PyObject * Stream_getStreamObject(Stream *self);
 extern int Stream_getStreamId(Stream *self);
-extern int Stream_getStreamActive(Stream *self);
-extern int Stream_getBufferCountWait(Stream *self);
-extern int Stream_getDuration(Stream *self);
-extern int Stream_getStreamChnl(Stream *self);
-extern int Stream_getStreamToDac(Stream *self);
 extern MYFLT * Stream_getData(Stream *self);
-extern void Stream_setData(Stream * self, MYFLT *data);
 extern void Stream_setFunctionPtr(Stream *self, void (*ptr)(void *));
-extern void Stream_callFunction(Stream *self);
-extern void Stream_IncrementBufferCount(Stream *self);
-extern void Stream_IncrementDurationCount(Stream *self);
 PyTypeObject * PyoCreateStreamType(PyObject *module);
 
-#define MAKE_NEW_STREAM(self, type, rt_error) \
-  (self) = (Stream *)(type)->tp_alloc((type), 0); \
-  if ((self) == rt_error) { return rt_error; } \
- \
-  (self)->sid = (self)->chnl = (self)->todac = (self)->bufferCountWait = 0; \
-  (self)->bufferCount = (self)->bufsize = (self)->duration = (self)->active = 0;
 
 typedef struct
 {
     PyObject_HEAD
     MYFLT *data;
+    PyObject *owner; /* Optional owner of a borrowed native trigger buffer. */
 } TriggerStream;
 
 extern MYFLT * TriggerStream_getData(TriggerStream *self);
@@ -78,14 +61,6 @@ PyTypeObject * PyoCreateTriggerStreamType(PyObject *module);
     (self) = (TriggerStream *)(type)->tp_alloc((type), 0); \
 
 
-#define Stream_setStreamObject(op, v) (((Stream *)(op))->streamobject = (v))
-#define Stream_setStreamId(op, v) (((Stream *)(op))->sid = (v))
-#define Stream_setStreamChnl(op, v) (((Stream *)(op))->chnl = (v))
-#define Stream_setStreamActive(op, v) (((Stream *)(op))->active = (v))
-#define Stream_setStreamToDac(op, v) (((Stream *)(op))->todac = (v))
-#define Stream_setBufferCountWait(op, v) (((Stream *)(op))->bufferCountWait = (v))
-#define Stream_setDuration(op, v) (((Stream *)(op))->duration = (v))
-#define Stream_setBufferSize(op, v) (((Stream *)(op))->bufsize = (v))
-#define Stream_resetBufferCount(op) (((Stream *)(op))->bufferCount = 0)
+#define Stream_setStreamObject(op, v) (((Stream *)(op))->object = (v))
 
 #endif // _STREAMMODULE_H

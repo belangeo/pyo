@@ -19,383 +19,476 @@
  *************************************************************************/
 
 #include <Python.h>
-#include "structmember.h"
-#include <math.h>
+
 #include "pyomodule.h"
-#include "streammodule.h"
+#include "asigmodule.h"
 #include "servermodule.h"
 #include "dummymodule.h"
+#include "structmember.h"
 
-/*****************************************************
-Template for a simple audio fx processor.
-*****************************************************/
+#include <math.h>
+#include <string.h>
 
-/*****************************************************
-Gain struct. Here comes every attributes required
-for the proper operation of the object.
-*****************************************************/
-typedef struct
+/* Native callback owner contains no Python state. */
+static void gain_process_callback(void *object)
 {
-    /* Mandatory macro intializing common properties of PyoObjects */
-    pyo_audio_HEAD
-    /* modebuffer keeps trace of the type of attributes that can
-    be float or PyoObject. Processing function is selected to
-    optimize operations. Need at least 2 slots for mul & add. */
-    int modebuffer[3];
-    /* Object's attributes. Attribute that can be float or PyoObject
-    must be defined as PyObject and must be coupled with a Stream
-    object (to hold the vector of samples of the audio signal). */
-    PyObject *input;
-    Stream *input_stream;
-    PyObject *db;
-    Stream *db_stream;
-    /* Floating-point values must always use the MYFLT macro which
-    handle float vs double builds. */
-    MYFLT last_db;
-    MYFLT gain_factor;
-} Gain;
-
-/**********************************************************************
-Processing functions. The last letter(s) of the name indicate the type
-of object assigned to PyObject attribute, in this case"db" attribute.
-"i" is for floating-point value and "a" is for audio signal.
-**********************************************************************/
-static void
-Gain_process_i(Gain *self)
-{
-    int i;
-    /* Get the input signal stream */
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    /* Get the "db" attribute as a single value */
-    MYFLT db = PyFloat_AS_DOUBLE(self->db);
-
-    if (db <= -120.0)
-        db = -120;
-
-    if (db != self->last_db)
-    {
-        self->last_db = db;
-        self->gain_factor = MYPOW(10.0, db * 0.05);
-    }
-
-    /* Process vector of samples of size self->bufsize ("buffersize"
-    attribute of the server). self->data, created in "pyo_audio_HEAD"
-    macro, is the vector of samples that is exposed to other objects. */
-    for (i = 0; i < self->bufsize; i++)
-    {
-        self->data[i] = in[i] * self->gain_factor;
-    }
+    asig_gain_process(object);
 }
 
-static void
-Gain_process_a(Gain *self)
+asig_status asig_gain_init(asig_gain *self, double sample_rate, int frames, const asig_allocator *allocator)
 {
-    int i;
-    MYFLT db;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    /* Get the "db" attribute as a vector of samples */
-    MYFLT *db_st = Stream_getData((Stream *)self->db_stream);
-
-    for (i = 0; i < self->bufsize; i++)
+    if (!self)
     {
-        db = db_st[i];
+        return ASIG_INVALID_ARGUMENT;
+    }
 
-        if (db <= -120.0)
+    asig_allocator selected = allocator ? *allocator : asig_default_allocator();
+    memset(self, 0, sizeof(*self));
+    asig_status status = asig_object_init(&self->base, sample_rate, frames, &selected, gain_process_callback, self);
+    if (status == ASIG_OK)
+    {
+        self->db = .5;
+        self->last_db = -130;
+    }
+
+    return status;
+}
+
+asig_status asig_gain_set_input(asig_gain *self, const asig_stream *input)
+{
+    if (!self || !asig_stream_is_valid(input, self->base.bufsize))
+    {
+        return ASIG_INVALID_ARGUMENT;
+    }
+
+    self->input = input;
+
+    return ASIG_OK;
+}
+
+asig_status asig_gain_set_db(asig_gain *self, double db, const asig_stream *source)
+{
+    if (!self || (source && !asig_stream_is_valid(source, self->base.bufsize)))
+    {
+        return ASIG_INVALID_ARGUMENT;
+    }
+
+    self->db = db;
+    self->db_stream = source;
+
+    return ASIG_OK;
+}
+
+void asig_gain_process(asig_gain *self)
+{
+    if (!self->input)
+    {
+        memset(self->base.data, 0, (size_t)self->base.bufsize * sizeof(asig_sample));
+        return;
+    }
+
+    for (int i = 0; i < self->base.bufsize; i++)
+    {
+        asig_sample db = self->db_stream ? self->db_stream->data[i] : (asig_sample)self->db;
+        if (db <= -120)
+        {
             db = -120;
+        }
 
         if (db != self->last_db)
         {
             self->last_db = db;
-            self->gain_factor = MYPOW(10.0, db * 0.05);
+#ifdef ASIG_USE_DOUBLE
+            self->gain_factor = pow(10.0, db * .05);
+#else
+            self->gain_factor = powf(10.0, db * .05);
+#endif // ASIG_USE_DOUBLE
         }
 
-        self->data[i] = in[i] * self->gain_factor;
+        self->base.data[i] = self->input->data[i] * self->gain_factor;
     }
+
+    self->base.postprocess(&self->base);
 }
-/**********************************************************************
-End of processing function definitions.
-**********************************************************************/
 
-/**********************************************************************
-Post-Processing functions. These are functions where are applied "mul"
-and "add" attributes. Macros are defined in pyomodule.h. Just keep them
-and change the object's name.
-**********************************************************************/
-static void Gain_postprocessing_ii(Gain *self) { POST_PROCESSING_II };
-static void Gain_postprocessing_ai(Gain *self) { POST_PROCESSING_AI };
-static void Gain_postprocessing_ia(Gain *self) { POST_PROCESSING_IA };
-static void Gain_postprocessing_aa(Gain *self) { POST_PROCESSING_AA };
-static void Gain_postprocessing_ireva(Gain *self) { POST_PROCESSING_IREVA };
-static void Gain_postprocessing_areva(Gain *self) { POST_PROCESSING_AREVA };
-static void Gain_postprocessing_revai(Gain *self) { POST_PROCESSING_REVAI };
-static void Gain_postprocessing_revaa(Gain *self) { POST_PROCESSING_REVAA };
-static void Gain_postprocessing_revareva(Gain *self) { POST_PROCESSING_REVAREVA };
-
-/**********************************************************************
-setProcMode is called everytime a new value is assigned to one of the
-object's attributes. Here are specified pointers to processing and
-post-processing functions according to attribute types.
-**********************************************************************/
-static void
-Gain_setProcMode(Gain *self)
+void asig_gain_destroy(asig_gain *self)
 {
-    int procmode, muladdmode;
-    /* If there are more than one attribute, sum them here and add
-    cases to the switch statement, on "procmode", below. */
-    procmode = self->modebuffer[2];
-    /* "muladdmode" swith statement should be left as is. */
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
-
-    switch (procmode)
+    if (!self)
     {
-        case 0:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Gain_process_i);
-            break;
-
-        case 1:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Gain_process_a);
-            break;
+        return;
     }
 
-    switch (muladdmode)
+    asig_object_destroy(&self->base);
+    memset(self, 0, sizeof(*self));
+}
+
+/* Python references own providers; all sample processing belongs to asig_gain. */
+typedef struct
+{
+    asig_audio_HEAD
+    AsigParameter input;
+    AsigParameter db;
+    asig_gain dsp;
+} Gain;
+
+/* Convert native status before replacing any Python owners. */
+static int gain_error(asig_status status)
+{
+    if (status == ASIG_OK)
     {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Gain_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Gain_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Gain_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Gain_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Gain_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Gain_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Gain_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Gain_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Gain_postprocessing_revareva);
-            break;
+        return 0;
     }
+
+    if (status == ASIG_OUT_OF_MEMORY)
+    {
+        PyErr_NoMemory();
+    }
+    else
+    {
+        PyErr_SetString(PyExc_ValueError, "Invalid Gain dimensions or stream connection.");
+    }
+
+    return -1;
 }
 
-/**********************************************************************
-"compute_next_data_frame" is the function called by the server on each
-processing loop. Processing function are executed first and then, the
-post-processing function is called.
-**********************************************************************/
-static void
-Gain_compute_next_data_frame(Gain *self)
+static void Gain_compute(Gain *self)
 {
-    (*self->proc_func_ptr)(self);
-    (*self->muladd_func_ptr)(self);
+    asig_gain_process(&self->dsp);
 }
 
-/**********************************************************************
-Garbage-collector. Every PyObject and Stream objects must be added to
-"traverse" and "clear" functions to allow the interpreter to clean memory
-when ref count drop to zero. These functions must be registered as
-"tp_traverse" and "tp_clear" in the object's PyTypeObject structure below.
-Py_TPFLAGS_HAVE_GC flag must be added to the class flags (tp_flags).
-**********************************************************************/
-static int
-Gain_traverse(Gain *self, visitproc visit, void *arg)
+static int Gain_traverse(Gain *self, visitproc visit, void *arg)
 {
-    pyo_VISIT
-    Py_VISIT(self->input);
-    Py_VISIT(self->db);
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->input.object);
+    Py_VISIT(self->input.stream);
+    Py_VISIT(self->db.object);
+    Py_VISIT(self->db.stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
+
     return 0;
 }
 
-static int
-Gain_clear(Gain *self)
+static int Gain_clear(Gain *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->input);
-    Py_CLEAR(self->db);
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_gain_destroy(&self->dsp);
+    Asig_ClearParameter(&self->input);
+    Asig_ClearParameter(&self->db);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Py_CLEAR(self->server);
+
     return 0;
 }
 
-/**********************************************************************
-Deallocation function, registered as "tp_dealloc". Here must be freed
-every malloc'ed and realloc'ed variables of the object.
-**********************************************************************/
-static void
-Gain_dealloc(Gain* self)
+static void Gain_dealloc(Gain *self)
 {
-    pyo_DEALLOC
+    pyo_GC_UNTRACK(self);
     Gain_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-/**********************************************************************
-Function called at the object creation, registered as "tp_new".
-**********************************************************************/
-static PyObject *
-Gain_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject * Gain_getServer(Gain *self)
 {
-    int i;
-    PyObject *inputtmp, *input_streamtmp, *dbtmp = NULL, *multmp = NULL, *addtmp = NULL;
+    GET_SERVER
+}
 
-    /* Object's allocation */
-    Gain *self;
-    self = (Gain *)type->tp_alloc(type, 0);
-    if (self == NULL)
+static PyObject * Gain_getStream(Gain *self)
+{
+    GET_STREAM
+}
+
+static PyObject * Gain_setMul(Gain *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject * Gain_setAdd(Gain *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject * Gain_setSub(Gain *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject * Gain_setDiv(Gain *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject * Gain_play(Gain *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Play((PyObject *)self,self->server,&self->dsp.base,args,kwds,0);
+}
+
+static PyObject * Gain_out(Gain *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Play((PyObject *)self,self->server,&self->dsp.base,args,kwds,1);
+}
+
+static PyObject * Gain_stop(Gain *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Stop(&self->dsp.base,args,kwds);
+}
+
+static PyObject * Gain_multiply(Gain *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject * Gain_add(Gain *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject * Gain_sub(Gain *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject * Gain_div(Gain *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject * Gain_inplace_multiply(Gain *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject * Gain_inplace_add(Gain *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject * Gain_inplace_sub(Gain *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject * Gain_inplace_div(Gain *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject * Gain_get_mul(Gain *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int Gain_set_mul(Gain *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = Gain_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject * Gain_get_add(Gain *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int Gain_set_add(Gain *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = Gain_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void Gain_apply_input(void *object, double value, const asig_stream *source)
+{
+    (void)value;
+    gain_error(asig_gain_set_input(object, source));
+}
+
+static PyObject * Gain_setInput(Gain *self, PyObject *arg)
+{
+
+    return Asig_SetParameter(arg, &self->input, Gain_apply_input, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject * Gain_get_input(Gain *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->input, 0);
+}
+
+static int Gain_set_input(Gain *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete Gain controls.");
+        return -1;
+    }
+
+    PyObject *result = Gain_setInput(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void Gain_apply_db(void *object, double value, const asig_stream *source)
+{
+    gain_error(asig_gain_set_db(object, value, source));
+}
+
+static PyObject * Gain_setDB(Gain *self, PyObject *arg)
+{
+
+    return Asig_SetParameter(arg, &self->db, Gain_apply_db, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject * Gain_get_db(Gain *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->db, self->dsp.db);
+}
+
+static int Gain_set_db(Gain *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete Gain controls.");
+        return -1;
+    }
+
+    PyObject *result = Gain_setDB(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject * Gain_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+{
+    PyObject *input, *db = NULL, *mul = NULL, *add = NULL;
+    /* Existing gain constructor keyword order. */
+    static char * keywords[] = {"input", "db", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "O|OOO", keywords, &input, &db, &mul, &add))
+    {
         return NULL;
+    }
 
-    /* Initialization of object's attributes */
-    self->db = PyFloat_FromDouble(0.5);
-    self->last_db = -130.0;
-    self->gain_factor = 0.0;
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
-    self->modebuffer[2] = 0;
+    Gain *self = (Gain *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        return NULL;
+    }
 
-    /* Initialization of common properties of PyoObject */
-    INIT_OBJECT_COMMON
-
-    /* Assign the stream's pointer to the object's processing callback. */
-    /* The stream struct is what is registered in the server. */
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Gain_compute_next_data_frame));
-    /* Assign setProcMode to the common mode_func_ptr pointer */
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(Gain_setProcMode);
-
-    /* Object's keyword list. These are arguments to the object's creation */
-    static char *kwlist[] = {"input", "db", "mul", "add", NULL};
-
-    /* Argument parsing. If there is float values in the type list ("O|OOO"),
-    a macro must be given to handle float vs double argument. See pyomodule.h
-    for the list of macros already available. */
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "O|OOO", kwlist, &inputtmp, &dbtmp, &multmp, &addtmp)) {
+    INIT_OBJECT_COMMON_DSP
+    asig_server *server = &((Server *)self->server)->dsp;
+    if (gain_error(
+        asig_gain_init( &self->dsp, asig_server_get_sample_rate(server), asig_server_get_buffer_size(server), NULL )
+    ) < 0)
+    {
         Py_DECREF(self);
         return NULL;
     }
 
-    /* This macro handles fx's audio input initialization */
-    INIT_INPUT_STREAM
-
-    /* If argument is present, called the corresponding setter function */
-    if (dbtmp)
+    PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setInput", input);
+    if (db)
     {
-        PyObject_CallMethod((PyObject *)self, "setDB", "O", dbtmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setDB", db);
     }
 
-    if (multmp)
+    if (mul)
     {
-        PyObject_CallMethod((PyObject *)self, "setMul", "O", multmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", mul);
     }
 
-    if (addtmp)
+    if (add)
     {
-        PyObject_CallMethod((PyObject *)self, "setAdd", "O", addtmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", add);
     }
 
-    /* Add the object's stream struct to the server registry */
-    PyObject_CallMethod(self->server, "addStream", "O", self->stream);
-
-    /* Call setProcMode to be sure pointers are correctly assigned */
-    (*self->mode_func_ptr)(self);
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Gain_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    PYO_ADD_STREAM_OR_RETURN_NULL(self);
 
     return (PyObject *)self;
 }
 
-/**********************************************************************
-Functions common to almost all PyoObjects. The macros are defined in
-pyomodule.h. Sometime the "out" function is removed to prevent sending
-non-normalized signal (like the fft analysis of FFT object) to the soundcard.
-Object dependant initializations can be added before PLAY, OUT and STOP macros.
-**********************************************************************/
-static PyObject * Gain_getServer(Gain *self) { GET_SERVER };
-static PyObject * Gain_getStream(Gain *self) { GET_STREAM };
-static PyObject * Gain_setMul(Gain *self, PyObject *arg) { SET_MUL };
-static PyObject * Gain_setAdd(Gain *self, PyObject *arg) { SET_ADD };
-static PyObject * Gain_setSub(Gain *self, PyObject *arg) { SET_SUB };
-static PyObject * Gain_setDiv(Gain *self, PyObject *arg) { SET_DIV };
-
-static PyObject * Gain_play(Gain *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * Gain_out(Gain *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * Gain_stop(Gain *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * Gain_multiply(Gain *self, PyObject *arg) { MULTIPLY };
-static PyObject * Gain_inplace_multiply(Gain *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * Gain_add(Gain *self, PyObject *arg) { ADD };
-static PyObject * Gain_inplace_add(Gain *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * Gain_sub(Gain *self, PyObject *arg) { SUB };
-static PyObject * Gain_inplace_sub(Gain *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * Gain_div(Gain *self, PyObject *arg) { DIV };
-static PyObject * Gain_inplace_div(Gain *self, PyObject *arg) { INPLACE_DIV };
-
-/**********************************************************************
-Setter function for attributes. Here, we need to check if the value is
-a float or an audio signal and adjust consequently its slot in the
-"modebuffer" array.
-**********************************************************************/
-static PyObject *
-Gain_setDB(Gain *self, PyObject *arg)
+/* Checked Python controls and native arithmetic properties. */
+static PyGetSetDef Gain_getset[] =
 {
-    if (arg == NULL)
-    {
-        Py_RETURN_NONE;
-    }
+    {"input", (getter)Gain_get_input, (setter)Gain_set_input, NULL, NULL},
+    {"db", (getter)Gain_get_db, (setter)Gain_set_db, NULL, NULL},
+    {"mul", (getter)Gain_get_mul, (setter)Gain_set_mul, NULL, NULL},
+    {"add", (getter)Gain_get_add, (setter)Gain_set_add, NULL, NULL},
+    {NULL}
+};
 
-    Py_DECREF(self->db);
-
-    /* If it's a numeric value */
-    if (PyNumber_Check(arg))
-    {
-        self->db = PyNumber_Float(arg);
-        self->modebuffer[2] = 0;
-    }
-    /* If it's an audio signal */
-    else
-    {
-        self->db = arg;
-        Py_INCREF(self->db);
-        PyObject *streamtmp = PyObject_CallMethod((PyObject *)self->db, "_getStream", NULL);
-        self->db_stream = (Stream *)streamtmp;
-        Py_INCREF(self->db_stream);
-        self->modebuffer[2] = 1;
-    }
-
-    /* Reassign processing function pointers */
-    (*self->mode_func_ptr)(self);
-
-    Py_RETURN_NONE;
-}
-
-/**********************************************************************
-Object's members descriptors. Here should appear the server and stream
-refs and also every PyObjects declared in the object's struct.
-Registered as "tp_members".
-**********************************************************************/
 static PyMemberDef Gain_members[] =
 {
-    {"server", T_OBJECT_EX, offsetof(Gain, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(Gain, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(Gain, input), 0, "Input sound object."},
-    {"db", T_OBJECT_EX, offsetof(Gain, db), 0, "Gain factor in decibel."},
-    {"mul", T_OBJECT_EX, offsetof(Gain, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(Gain, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
+    {"server", T_OBJECT_EX, offsetof(Gain, server), READONLY, "Pyo server."},
+    {"stream", T_OBJECT_EX, offsetof(Gain, stream), READONLY, "Stream object."},
+    {NULL}  /*Sentinel */
 };
 
 /**********************************************************************
@@ -405,6 +498,7 @@ Registered as "tp_methods".
 **********************************************************************/
 static PyMethodDef Gain_methods[] =
 {
+    {"setInput", (PyCFunction)Gain_setInput, METH_O, "Replace checked audio input."},
     {"getServer", (PyCFunction)Gain_getServer, METH_NOARGS, "Returns server object."},
     {"_getStream", (PyCFunction)Gain_getStream, METH_NOARGS, "Returns stream object."},
     {"play", (PyCFunction)Gain_play, METH_VARARGS | METH_KEYWORDS, "Starts dbuting without sending sound to soundcard."},
@@ -415,12 +509,12 @@ static PyMethodDef Gain_methods[] =
     {"setAdd", (PyCFunction)Gain_setAdd, METH_O, "Sets oscillator add factor."},
     {"setSub", (PyCFunction)Gain_setSub, METH_O, "Sets inverse add factor."},
     {"setDiv", (PyCFunction)Gain_setDiv, METH_O, "Sets inverse mul factor."},
-    {NULL}  /* Sentinel */
+    {NULL}  /*Sentinel */
 };
 
 /**********************************************************************
 Number protocol struct. This allow to override the behaviour of mathematical
-operations on the object. At the moment of the writing, only +, -, * and /,
+operations on the object. At the moment of the writing, only +, -, *and /,
 and the corresponding "inplace" operations (a *= 1) are implemented. More
 to comme in the future. Registered as "tp_as_number".
 **********************************************************************/
@@ -437,6 +531,7 @@ static PyType_Slot GainType_slots[] =
     {Py_tp_clear, Gain_clear},
     {Py_tp_methods, Gain_methods},
     {Py_tp_members, Gain_members},
+    {Py_tp_getset, Gain_getset},
     {Py_nb_add, Gain_add},
     {Py_nb_subtract, Gain_sub},
     {Py_nb_multiply, Gain_multiply},
@@ -458,8 +553,8 @@ static PyType_Spec GainType_spec =
     GainType_slots
 };
 
-PyTypeObject *
-PyoCreateGainType(PyObject *module)
+PyTypeObject * PyoCreateGainType(PyObject *module)
 {
+
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &GainType_spec, NULL);
 }

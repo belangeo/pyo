@@ -23,98 +23,80 @@
 #include "pyomodule.h"
 #include "pvstreammodule.h"
 
-/************************/
-/* PVStream object */
-/************************/
-static void
-PVStream_dealloc(PVStream* self)
+static int PVStream_traverse(PVStream *self, visitproc visit, void *arg)
 {
-    self->magn = NULL;
-    self->freq = NULL;
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_VISIT(self->owner);
+    return 0;
 }
 
-int
-PVStream_getFFTsize(PVStream *self)
+void PVStream_detach(PVStream *self)
 {
-    return self->fftsize;
+    if (!self)
+    {
+        return;
+    }
+
+    self->core = NULL;
+    Py_CLEAR(self->owner);
 }
 
-int
-PVStream_getOlaps(PVStream *self)
+static int PVStream_clear(PVStream *self)
 {
-    return self->olaps;
+    PVStream_detach(self);
+    return 0;
 }
 
-MYFLT **
-PVStream_getMagn(PVStream *self)
+static void PVStream_dealloc(PVStream *self)
 {
-    return (MYFLT **)self->magn;
+    pyo_GC_UNTRACK(self);
+    PVStream_detach(self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-MYFLT **
-PVStream_getFreq(PVStream *self)
+void PVStream_bindCore(PVStream *self, asig_pv_stream *core, PyObject *owner)
 {
-    return (MYFLT **)self->freq;
+    Py_INCREF(owner);
+    self->core = core;
+    Py_XSETREF(self->owner, owner);
 }
 
-int *
-PVStream_getCount(PVStream *self)
+PVStream *PVStream_fromObject(PyObject *object, double sample_rate, int frames)
 {
-    return (int *)self->count;
+    PyObject *result = PyObject_CallMethod(object, "_getPVStream", NULL);
+    if (!result)
+    {
+        return NULL;
+    }
+
+    if (!PyObject_TypeCheck(result, PyoType_GetCurrent(PYO_RUNTIME_TYPE_PV_STREAM)) ||
+        !asig_pv_stream_is_valid(((PVStream *)result)->core, sample_rate, frames))
+    {
+        Py_DECREF(result);
+        PyErr_SetString(PyExc_TypeError, "Expected a live compatible phase-vocoder stream.");
+        return NULL;
+    }
+
+    return (PVStream *)result;
 }
 
-void
-PVStream_setFFTsize(PVStream *self, int fftsize)
-{
-    self->fftsize = fftsize;
-}
-
-void
-PVStream_setOlaps(PVStream *self, int olaps)
-{
-    self->olaps = olaps;
-}
-
-void
-PVStream_setMagn(PVStream *self, MYFLT **data)
-{
-    self->magn = data;
-}
-
-void
-PVStream_setFreq(PVStream *self, MYFLT **data)
-{
-    self->freq = data;
-}
-
-void
-PVStream_setCount(PVStream *self, int *data)
-{
-    self->count = data;
-}
-
-static PyType_Slot PVStreamType_slots[] =
-{
+/* GC-aware PV descriptor bridge type. */
+static PyType_Slot PVStreamType_slots[] = {
     {Py_tp_dealloc, PVStream_dealloc},
-    {Py_tp_doc, "\n\
-    Phase Vocoder stream object. For internal use only. \n\n\
-    "},
+    {Py_tp_traverse, PVStream_traverse},
+    {Py_tp_clear, PVStream_clear},
+    {Py_tp_doc, "Owner-backed phase-vocoder frame descriptor."},
     {Py_tp_new, PyType_GenericNew},
     {0, NULL}
 };
 
-static PyType_Spec PVStreamType_spec =
-{
-    "pyo.PVStream",
-    sizeof(PVStream),
-    0,
-    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
+/* Heap type metadata for phase-vocoder descriptors. */
+static PyType_Spec PVStreamType_spec = {
+    "pyo.PVStream", sizeof(PVStream), 0,
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
     PVStreamType_slots
 };
 
-PyTypeObject *
-PyoCreatePVStreamType(PyObject *module)
+PyTypeObject *PyoCreatePVStreamType(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &PVStreamType_spec, NULL);
 }

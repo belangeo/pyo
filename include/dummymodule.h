@@ -22,22 +22,28 @@
 #define _DUMMYMODULE_H
 
 #include <Python.h>
-#include "pyomodule.h"
 
+#include "pyomodule.h"
+#include "asigmodule.h"
+
+/* Python arithmetic-expression owner using native Sig processing. */
 typedef struct
 {
-    pyo_audio_HEAD
-    PyObject *input;
-    Stream *input_stream;
-    int modebuffer[3]; // need at least 2 slots for mul & add
+    asig_audio_HEAD
+    AsigParameter input;
+    asig_sig dsp;
 } Dummy;
 
 extern PyObject * Dummy_initialize(Dummy *self);
 PyTypeObject * PyoCreateDummyType(PyObject *module);
 PyTypeObject * PyoCreateTriggerDummyType(PyObject *module);
 
+/* Allocate an uninitialized Python expression owner for checked initialization. */
 #define MAKE_NEW_DUMMY(self, type, rt_error)    \
 (self) = (Dummy *)(type)->tp_alloc((type), 0);  \
-if ((self) == rt_error) { return rt_error; }
+if ((self) == rt_error) \
+{ \
+    return rt_error; \
+}
 
 #endif // _DUMMYMODULE_H

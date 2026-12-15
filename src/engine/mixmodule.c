@@ -18,207 +18,433 @@
  * License along with pyo.  If not, see <http://www.gnu.org/licenses/>.   *
  *************************************************************************/
 
-#include <Python.h>
-#include "structmember.h"
-#include <math.h>
+#include "asigmodule.h"
 #include "pyomodule.h"
 #include "streammodule.h"
 #include "servermodule.h"
 #include "dummymodule.h"
+#include "structmember.h"
 
+#include <limits.h>
+
+/* Python resource/arithmetic ownership and concrete native summing processor. */
 typedef struct
 {
-    pyo_audio_HEAD
+    asig_audio_HEAD
     PyObject *input;
-    int modebuffer[2];
+    PyObject *input_owners;
+    PyObject *input_streams;
+    asig_mix dsp;
 } Mix;
 
-static void Mix_postprocessing_ii(Mix *self) { POST_PROCESSING_II };
-static void Mix_postprocessing_ai(Mix *self) { POST_PROCESSING_AI };
-static void Mix_postprocessing_ia(Mix *self) { POST_PROCESSING_IA };
-static void Mix_postprocessing_aa(Mix *self) { POST_PROCESSING_AA };
-static void Mix_postprocessing_ireva(Mix *self) { POST_PROCESSING_IREVA };
-static void Mix_postprocessing_areva(Mix *self) { POST_PROCESSING_AREVA };
-static void Mix_postprocessing_revai(Mix *self) { POST_PROCESSING_REVAI };
-static void Mix_postprocessing_revaa(Mix *self) { POST_PROCESSING_REVAA };
-static void Mix_postprocessing_revareva(Mix *self) { POST_PROCESSING_REVAREVA };
-
-static void
-Mix_setProcMode(Mix *self)
+/* Translate preparation errors before Python reference state is committed. */
+static int mix_error(asig_status status)
 {
-    int muladdmode;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
-
-    switch (muladdmode)
+    if (status == ASIG_OK)
     {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Mix_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Mix_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Mix_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Mix_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Mix_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Mix_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Mix_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Mix_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Mix_postprocessing_revareva);
-            break;
+        return 0;
     }
+
+    if (status == ASIG_OUT_OF_MEMORY)
+    {
+        PyErr_NoMemory();
+    }
+    else
+    {
+        PyErr_SetString(PyExc_ValueError, "Invalid Mix configuration or input connection.");
+    }
+
+    return -1;
 }
 
-static void
-Mix_compute_next_data_frame(Mix *self)
+/* Snapshot providers and resolve retained live streams entirely outside rendering. */
+static int mix_prepare_inputs(
+    PyObject *input,
+    int frames,
+    PyObject **owners,
+    PyObject **streams,
+    const asig_stream ***descriptors
+)
 {
-    int i, j;
-    MYFLT old;
-    PyObject *stream;
-    Py_ssize_t lsize = PyList_Size(self->input);
-
-    MYFLT buffer[self->bufsize];
-    memset(&buffer, 0, sizeof(buffer));
-
-    for (i = 0; i < lsize; i++)
+    if (!PyList_Check(input))
     {
-        stream = PYO_CALL_METHOD_RET((PyObject *)PyList_GET_ITEM(self->input, i), "_getStream", NULL);
-        MYFLT *in = Stream_getData((Stream *)stream);
+        PyErr_SetString(PyExc_TypeError, "Mix input must be a list of audio providers.");
 
-        for (j = 0; j < self->bufsize; j++)
+        return -1;
+    }
+
+    Py_ssize_t count = PyList_GET_SIZE(input);
+    if (count > INT_MAX || (size_t)count > SIZE_MAX / sizeof(asig_stream *))
+    {
+        PyErr_SetString(PyExc_ValueError, "Too many Mix inputs.");
+
+        return -1;
+    }
+
+    *owners = PyList_AsTuple(input);
+    *streams = PyTuple_New(count);
+    *descriptors = count ? PyMem_Malloc((size_t)count * sizeof(**descriptors)) : NULL;
+    if (!*owners || !*streams || (count && !*descriptors))
+    {
+        Py_CLEAR(*owners);
+        Py_CLEAR(*streams);
+        PyMem_Free(*descriptors);
+        *descriptors = NULL;
+        PyErr_NoMemory();
+
+        return -1;
+    }
+
+    for (Py_ssize_t i = 0; i < count; i++)
+    {
+        Stream *stream = Asig_GetStream(PyTuple_GET_ITEM(*owners, i), frames);
+        if (!stream)
         {
-            old = buffer[j];
-            buffer[j] = in[j] + old;
+            Py_CLEAR(*owners);
+            Py_CLEAR(*streams);
+            PyMem_Free(*descriptors);
+            *descriptors = NULL;
+
+            return -1;
         }
+
+        PyTuple_SET_ITEM(*streams, i, (PyObject *)stream);
+        (*descriptors)[i] = stream->core;
     }
 
-    for (i = 0; i < self->bufsize; i++)
-    {
-        self->data[i] = buffer[i];
-    }
-
-    (*self->muladd_func_ptr)(self);
+    return 0;
 }
 
-static int
-Mix_traverse(Mix *self, visitproc visit, void *arg)
+static void Mix_compute_next_data_frame(Mix *self)
 {
-    pyo_VISIT
+    asig_mix_process(&self->dsp);
+}
+
+static int Mix_traverse(Mix *self, visitproc visit, void *arg)
+{
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
     Py_VISIT(self->input);
+    Py_VISIT(self->input_owners);
+    Py_VISIT(self->input_streams);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
+
     return 0;
 }
 
-static int
-Mix_clear(Mix *self)
+static int Mix_clear(Mix *self)
 {
-    pyo_CLEAR
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_mix_destroy(&self->dsp);
     Py_CLEAR(self->input);
+    Py_CLEAR(self->input_owners);
+    Py_CLEAR(self->input_streams);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Py_CLEAR(self->server);
+
     return 0;
 }
 
-static void
-Mix_dealloc(Mix* self)
+static void Mix_dealloc(Mix *self)
 {
-    pyo_DEALLOC
+    pyo_GC_UNTRACK(self);
     Mix_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-Mix_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject *Mix_setInput(Mix *self, PyObject *arg)
 {
-    int i;
-    PyObject *inputtmp = NULL, *multmp = NULL, *addtmp = NULL;
-    Mix *self;
-    self = (Mix *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    PyObject *owners = NULL, *streams = NULL;
+    const asig_stream **descriptors = NULL;
+    if (mix_prepare_inputs(arg, self->dsp.base.bufsize, &owners, &streams, &descriptors) < 0)
+    {
         return NULL;
+    }
 
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
+    asig_status status = asig_mix_set_inputs(&self->dsp, descriptors, (size_t)PyTuple_GET_SIZE(owners));
+    PyMem_Free(descriptors);
+    if (mix_error(status) < 0)
+    {
+        Py_DECREF(owners);
+        Py_DECREF(streams);
 
-    INIT_OBJECT_COMMON
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Mix_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(Mix_setProcMode);
+        return NULL;
+    }
 
-    static char *kwlist[] = {"input", "mul", "add", NULL};
+    PyObject *previous_input = self->input;
+    PyObject *previous_owners = self->input_owners;
+    PyObject *previous_streams = self->input_streams;
+    self->input = Py_NewRef(arg);
+    self->input_owners = owners;
+    self->input_streams = streams;
+    Py_XDECREF(previous_streams);
+    Py_XDECREF(previous_owners);
+    Py_XDECREF(previous_input);
+    Py_RETURN_NONE;
+}
 
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "O|OO", kwlist, &inputtmp, &multmp, &addtmp)) {
+static PyObject *Mix_get_input(Mix *self, void *closure)
+{
+    (void)closure;
+
+    return Py_NewRef(self->input);
+}
+
+static int Mix_set_input(Mix *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete Mix input connections.");
+
+        return -1;
+    }
+
+    PyObject *result = Mix_setInput(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *Mix_getServer(Mix *self)
+{
+    GET_SERVER
+}
+
+static PyObject *Mix_getStream(Mix *self)
+{
+    GET_STREAM
+}
+
+static PyObject *Mix_play(Mix *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 0);
+}
+
+static PyObject *Mix_out(Mix *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 1);
+}
+
+static PyObject *Mix_stop(Mix *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Stop(&self->dsp.base, args, kwds);
+}
+
+static PyObject *Mix_setMul(Mix *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *Mix_setAdd(Mix *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *Mix_setDiv(Mix *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *Mix_setSub(Mix *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *Mix_multiply(Mix *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject *Mix_add(Mix *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject *Mix_sub(Mix *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject *Mix_div(Mix *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject *Mix_inplace_multiply(Mix *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject *Mix_inplace_add(Mix *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject *Mix_inplace_sub(Mix *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject *Mix_inplace_div(Mix *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject *Mix_get_mul(Mix *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int Mix_set_mul(Mix *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = Mix_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *Mix_get_add(Mix *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int Mix_set_add(Mix *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = Mix_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *Mix_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+{
+    PyObject *input, *mul = NULL, *add = NULL;
+    /* Existing constructor keyword order. */
+    static char *keywords[] = {"input", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "O|OO", keywords, &input, &mul, &add))
+    {
+        return NULL;
+    }
+
+    Mix *self = (Mix *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        return NULL;
+    }
+
+    INIT_OBJECT_COMMON_DSP
+    asig_server *server = &((Server *)self->server)->dsp;
+    const asig_stream **descriptors = NULL;
+    if (mix_prepare_inputs(
+        input,
+        asig_server_get_buffer_size(server),
+        &self->input_owners,
+        &self->input_streams,
+        &descriptors
+    ) < 0)
+    {
         Py_DECREF(self);
+
         return NULL;
     }
 
-    self->input = inputtmp;
-    Py_INCREF(self->input);
-
-    if (multmp)
+    self->input = Py_NewRef(input);
+    asig_status status = asig_mix_init_from_server(
+        &self->dsp,
+        server,
+        descriptors,
+        (size_t)PyTuple_GET_SIZE(self->input_owners),
+        NULL
+    );
+    PyMem_Free(descriptors);
+    if (mix_error(status) < 0)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
+        Py_DECREF(self);
+
+        return NULL;
     }
 
-    if (addtmp)
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Mix_compute_next_data_frame));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    if (mul)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", mul);
+    }
+
+    if (add)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", add);
     }
 
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
 
-    (*self->mode_func_ptr)(self);
-
     return (PyObject *)self;
 }
 
-static PyObject * Mix_getServer(Mix* self) { GET_SERVER };
-static PyObject * Mix_getStream(Mix* self) { GET_STREAM };
-static PyObject * Mix_setMul(Mix *self, PyObject *arg) { SET_MUL };
-static PyObject * Mix_setAdd(Mix *self, PyObject *arg) { SET_ADD };
-static PyObject * Mix_setSub(Mix *self, PyObject *arg) { SET_SUB };
-static PyObject * Mix_setDiv(Mix *self, PyObject *arg) { SET_DIV };
-
-static PyObject * Mix_play(Mix *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * Mix_out(Mix *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * Mix_stop(Mix *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * Mix_multiply(Mix *self, PyObject *arg) { MULTIPLY };
-static PyObject * Mix_inplace_multiply(Mix *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * Mix_add(Mix *self, PyObject *arg) { ADD };
-static PyObject * Mix_inplace_add(Mix *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * Mix_sub(Mix *self, PyObject *arg) { SUB };
-static PyObject * Mix_inplace_sub(Mix *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * Mix_div(Mix *self, PyObject *arg) { DIV };
-static PyObject * Mix_inplace_div(Mix *self, PyObject *arg) { INPLACE_DIV };
-
-static PyMemberDef Mix_members[] =
-{
-    {"server", T_OBJECT_EX, offsetof(Mix, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(Mix, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(Mix, input), 0, "List of input signals to mix."},
-    {"mul", T_OBJECT_EX, offsetof(Mix, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(Mix, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
+/* Prepared membership and native-backed arithmetic properties. */
+static PyGetSetDef Mix_getset[] = {
+    {"input", (getter)Mix_get_input, (setter)Mix_set_input, "Prepared input list; reassign after editing.", NULL},
+    {"mul", (getter)Mix_get_mul, (setter)Mix_set_mul, NULL, NULL},
+    {"add", (getter)Mix_get_add, (setter)Mix_set_add, NULL, NULL},
+    {NULL}
 };
 
+/* Immutable Python binding identities. */
+static PyMemberDef Mix_members[] = {
+    {"server", T_OBJECT_EX, offsetof(Mix, server), READONLY, "Pyo server."},
+    {"stream", T_OBJECT_EX, offsetof(Mix, stream), READONLY, "Stream object."},
+    {NULL}
+};
+
+/* Public summing, arithmetic and scheduling methods. */
 static PyMethodDef Mix_methods[] =
 {
     {"getServer", (PyCFunction)Mix_getServer, METH_NOARGS, "Returns server object."},
@@ -226,6 +452,7 @@ static PyMethodDef Mix_methods[] =
     {"play", (PyCFunction)Mix_play, METH_VARARGS | METH_KEYWORDS, "Starts computing without sending sound to soundcard."},
     {"out", (PyCFunction)Mix_out, METH_VARARGS | METH_KEYWORDS, "Starts computing and sends sound to soundcard channel speficied by argument."},
     {"stop", (PyCFunction)Mix_stop, METH_VARARGS | METH_KEYWORDS, "Stops computing."},
+    {"setInput", (PyCFunction)Mix_setInput, METH_O, "Prepare a replacement input list."},
     {"setMul", (PyCFunction)Mix_setMul, METH_O, "Sets oscillator mul factor."},
     {"setAdd", (PyCFunction)Mix_setAdd, METH_O, "Sets oscillator add factor."},
     {"setSub", (PyCFunction)Mix_setSub, METH_O, "Sets inverse add factor."},
@@ -233,14 +460,16 @@ static PyMethodDef Mix_methods[] =
     {NULL}  /* Sentinel */
 };
 
+/* Python summing processor lifecycle, properties and arithmetic operators. */
 static PyType_Slot MixType_slots[] =
 {
     {Py_tp_dealloc, Mix_dealloc},
-    {Py_tp_doc, "Mix objects. Retreive audio from an input channel."},
+    {Py_tp_doc, "Ordered sum of prepared input streams; reassign input or call setInput after list edits."},
     {Py_tp_traverse, Mix_traverse},
     {Py_tp_clear, Mix_clear},
     {Py_tp_methods, Mix_methods},
     {Py_tp_members, Mix_members},
+    {Py_tp_getset, Mix_getset},
     {Py_nb_add, Mix_add},
     {Py_nb_subtract, Mix_sub},
     {Py_nb_multiply, Mix_multiply},
@@ -253,6 +482,7 @@ static PyType_Slot MixType_slots[] =
     {0, NULL}
 };
 
+/* Public extension type identity. */
 static PyType_Spec MixType_spec =
 {
     "_pyo.Mix_base",
@@ -262,8 +492,7 @@ static PyType_Spec MixType_spec =
     MixType_slots
 };
 
-PyTypeObject *
-PyoCreateMixType(PyObject *module)
+PyTypeObject *PyoCreateMixType(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &MixType_spec, NULL);
 }

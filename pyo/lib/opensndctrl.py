@@ -36,12 +36,13 @@ License along with pyo.  If not, see <http://www.gnu.org/licenses/>.
 """
 from ._core import *
 from ._maps import *
+import sys
 
 
 def assertOSCSupport(obj):
     if not withOSC():
-        raise Exception(
-            "Pyo built without OSC support! '%s' objects is not available." % obj.__class__.__name__
+        raise RuntimeError(
+            "OSC support is unavailable in this build; liblo is required for '%s'." % obj.__class__.__name__
         )
 
 
@@ -367,13 +368,13 @@ class OscDataSend(PyoObject):
             Possible values are:
 
             - "i": integer
-            - "h": long integer
+            - "h": signed 64-bit integer
             - "f": float
             - "d": double
             - "s" ; string
-            - "b": blob (list of chars)
+            - "b": blob (bytes, bytearray, or list of single Latin-1 characters)
             - "m": MIDI packet (list of 4 bytes: [midi port, status, data1, data2])
-            - "c": char
+            - "c": single ASCII character
             - "T": True
             - "F": False
             - "N": None (nil)
@@ -457,13 +458,13 @@ class OscDataSend(PyoObject):
                 String specifying the types sequence of the message to be sent.
                 Possible values are:
                 - "i": integer
-                - "h": long integer
+                - "h": signed 64-bit integer
                 - "f": float
                 - "d": double
                 - "s" ; string
-                - "b": blob (list of chars)
+                - "b": blob (bytes, bytearray, or list of single Latin-1 characters)
                 - "m": MIDI packet (list of 4 bytes: [midi port, status, data1, data2])
-                - "c": char
+                - "c": single ASCII character
                 - "T": True
                 - "F": False
                 - "N": None (nil)
@@ -517,8 +518,10 @@ class OscDataSend(PyoObject):
 
             msg: list
                 List of values to send. Types of values in list
-                must be of the kind defined of `types` argument
-                given at the object's initialization.
+                must match the `types` signature, with one placeholder per boolean/nil tag.
+                Sending is deferred until processing runs. Valid edits to this list before
+                processing are observed; pending lists are sent newest first. Stopping
+                the object retains pending messages until it is played again.
             address: string, optional
                 Address destination to send values. If None, values
                 will be sent to all addresses managed by the object.
@@ -632,7 +635,6 @@ class OscDataReceive(PyoObject):
         path, lmax = convertArgsToLists(path)
         for p in path:
             if p not in self._address:
-                self._address.append(p)
                 self._base_objs[0].addAddress(p)
 
     def delAddress(self, path):
@@ -651,7 +653,6 @@ class OscDataReceive(PyoObject):
             if p in self._address:
                 index = self._address.index(p)
                 self._base_objs[0].delAddress(index)
-                self._address.remove(p)
 
 
 class OscListReceive(PyoObject):
@@ -701,10 +702,14 @@ class OscListReceive(PyoObject):
     def __init__(self, port, address, num=8, mul=1, add=0):
         assertOSCSupport(self)
         pyoArgsAssert(self, "IsIOO", port, address, num, mul, add)
+        if num <= 0:
+            raise ValueError("OscListReceive num must be positive.")
         PyoObject.__init__(self, mul, add)
         self._num = num
         self._op_duplicate = self._num
         address, mul, add, lmax = convertArgsToLists(address, mul, add)
+        if lmax > sys.maxsize // num:
+            raise OverflowError("OSC vector expansion exceeds the supported list size.")
         self._address = address
         self._mainReceiver = OscListReceiver_base(port, address, num)
         self._base_objs = [

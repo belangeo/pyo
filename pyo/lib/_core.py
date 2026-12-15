@@ -194,7 +194,8 @@ def sndinfo(path, print=False, raise_on_failure=False):
     path = stringencode(path)
     info = p_sndinfo(path, print)
     if info is None and raise_on_failure:
-        raise PyoError("Could not get file ({:}) info".format(path))
+        capability = "" if withSndfile() else " (built-in backend supports uncompressed WAV only)"
+        raise PyoError("Could not get file ({:}) info{:}".format(path, capability))
     return info
 
 
@@ -2678,7 +2679,7 @@ class PyoMatrixObject(PyoObjectBase):
         Returns matrix size in samples. Size is a tuple (x, y).
 
         """
-        return self._size
+        return self._base_objs[0].getSize()
 
     def normalize(self, level=0.99):
         """
@@ -2695,7 +2696,11 @@ class PyoMatrixObject(PyoObjectBase):
 
     def blur(self):
         """
-        Apply a simple gaussian blur on the matrix.
+        Apply a normalized 3-by-3 Gaussian blur to the interior cells.
+
+        The weights are [1, 2, 1] / 4 along each axis. The outer rows
+        and columns remain unchanged. Matrices with either dimension
+        below three are unchanged.
 
         """
         [obj.blur() for obj in self._base_objs]
@@ -3195,9 +3200,10 @@ class InputFader(PyoObject):
 
         """
         pyoArgsAssert(self, "oN", x, fadetime)
-        self._input = x
+        requested = x
         x, _ = convertArgsToLists(x)
         [obj.setInput(wrap(x, i), fadetime) for i, obj in enumerate(self._base_objs)]
+        self._input = requested
 
     @property
     def input(self):

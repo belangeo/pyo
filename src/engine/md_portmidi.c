@@ -20,691 +20,309 @@
 
 #include "md_portmidi.h"
 
-static PyoMidiEvent PmEventToPyoMidiEvent(PmEvent buffer)
-{
-    PyoMidiEvent newbuf;
-    newbuf.message = buffer.message;
-    newbuf.timestamp = buffer.timestamp;
-    return newbuf;
-}
-
 void portmidiGetEvents(Server *self)
 {
-    int i;
-    PmError result, length;
-    PmEvent buffer;
-
-    PyoPmBackendData *be_data = (PyoPmBackendData *) self->midi_be_data;
-
-    for (i = 0; i < self->midiin_count; i++)
+    asig_midi_event events[PYO_MIDI_EVENT_CAPACITY];
+    size_t capacity = PYO_MIDI_EVENT_CAPACITY - self->midi_count;
+    size_t count = 0;
+    asig_portmidi_read(self->midi_be_data, events, capacity, &count);
+    for (size_t index = 0; index < count; index++)
     {
-        do
-        {
-            result = Pm_Poll(be_data->midiin[i]);
-
-            if (result)
-            {
-                length = Pm_Read(be_data->midiin[i], &buffer, 1);
-
-                if (length > 0 && self->midi_count < PYO_MIDI_EVENT_CAPACITY)
-                    self->midiEvents[self->midi_count++] = PmEventToPyoMidiEvent(buffer);
-            }
-        }
-        while (result);
+        self->midiEvents[self->midi_count].message = events[index].message;
+        self->midiEvents[self->midi_count++].timestamp = events[index].timestamp;
     }
 }
 
-int
-Server_pm_init(Server *self)
+int Server_pm_init(Server *self)
 {
-    int i = 0, ret = 0;
-    PmError pmerr;
-
-    if (self->midiActive == 0)
+    asig_portmidi_config config = {0};
+    asig_portmidi *backend;
+    asig_status status;
+    int input = self->midi_input;
+    int output = self->midi_output;
+    self->midiin_count = self->midiout_count = 0;
+    self->withPortMidi = self->withPortMidiOut = 0;
+    if (!self->midiActive)
     {
-        self->withPortMidi = 0;
-        self->withPortMidiOut = 0;
         return 0;
     }
 
-    Py_BEGIN_ALLOW_THREADS
-    pmerr = Pm_Initialize();
-    Py_END_ALLOW_THREADS
-
-    if (pmerr)
+    backend = PyMem_RawCalloc(1, sizeof(*backend));
+    if (!backend)
     {
-        Server_warning(self, "Portmidi warning: could not initialize Portmidi: %s\n", Pm_GetErrorText(pmerr));
-        self->withPortMidi = 0;
-        self->withPortMidiOut = 0;
         return -1;
     }
-    else
+
+    self->midi_be_data = backend;
+    config.input_devices = &input;
+    config.input_count = 1;
+    config.output_devices = &output;
+    config.output_count = 1;
+    config.allow_ms_mapper = self->allowMMMapper;
+    config.input_filter = PM_FILT_ACTIVE | PM_FILT_CLOCK;
+    Py_BEGIN_ALLOW_THREADS
+    status = asig_portmidi_open(backend, &config);
+    Py_END_ALLOW_THREADS
+
+    if (status != ASIG_OK)
     {
-        Server_debug(self, "Portmidi initialized.\n");
-        self->withPortMidi = 1;
-        self->withPortMidiOut = 1;
+        Server_warning(self, "PortMidi could not open MIDI devices (status %d).\n", status);
+
+        return -1;
     }
 
-    PyoPmBackendData *be_data = (PyoPmBackendData *) PyMem_RawMalloc(sizeof(PyoPmBackendData));
-    self->midi_be_data = (void *) be_data;
-
-    if (self->withPortMidi == 1)
+    self->midiin_count = (int)asig_portmidi_count(backend, 0);
+    self->midiout_count = (int)asig_portmidi_count(backend, 1);
+    self->withPortMidi = self->midiin_count > 0;
+    self->withPortMidiOut = self->midiout_count > 0;
+    self->midi_count = 0;
+    if (input == -1 && self->withPortMidi)
     {
-        self->midiin_count = self->midiout_count = 0;
-        int num_devices = Pm_CountDevices();
-        Server_debug(self, "Portmidi number of devices: %d.\n", num_devices);
-
-        if (num_devices > 0)
-        {
-            if (self->midi_input < num_devices)
-            {
-                if (self->midi_input == -1)
-                    self->midi_input = Pm_GetDefaultInputDeviceID();
-
-                Server_debug(self, "Midi input device : %d.\n", self->midi_input);
-                const PmDeviceInfo *info = Pm_GetDeviceInfo(self->midi_input);
-
-                if (info != NULL)
-                {
-                    if (info->input)
-                    {
-
-                        Py_BEGIN_ALLOW_THREADS
-                        Pt_Start(1, 0, 0); /* start a timer with millisecond accuracy */
-                        pmerr = Pm_OpenInput(&be_data->midiin[0], self->midi_input, NULL, 100, NULL, NULL);
-                        Py_END_ALLOW_THREADS
-
-                        if (pmerr)
-                        {
-                            Server_warning(self,
-                                           "Portmidi warning: could not open midi input %d (%s): %s\n",
-                                           self->midi_input, info->name, Pm_GetErrorText(pmerr));
-                            self->withPortMidi = 0;
-                        }
-                        else
-                        {
-                            Server_debug(self, "Midi input (%s) opened.\n", info->name);
-                            self->midiin_count = 1;
-                        }
-                    }
-                    else
-                    {
-                        Server_warning(self, "Portmidi warning: Midi Device (%s), not an input device!\n", info->name);
-                        self->withPortMidi = 0;
-                    }
-                }
-                else
-                {
-                    Server_debug(self, "Can't get midi input device info : %d.\n", self->midi_input);
-                    self->withPortMidi = 0;
-                }
-            }
-            else if (self->midi_input >= num_devices)
-            {
-                Server_debug(self, "Midi input device : all!\n");
-                self->midiin_count = 0;
-
-                Py_BEGIN_ALLOW_THREADS
-                Pt_Start(1, 0, 0); /* start a timer with millisecond accuracy */
-                Py_END_ALLOW_THREADS
-
-                for (i = 0; i < num_devices && self->midiin_count < PYO_MIDI_DEVICE_CAPACITY; i++)
-                {
-                    const PmDeviceInfo *info = Pm_GetDeviceInfo(i);
-
-                    if (info != NULL)
-                    {
-                        if (info->input)
-                        {
-
-                            Py_BEGIN_ALLOW_THREADS
-                            pmerr = Pm_OpenInput(&be_data->midiin[self->midiin_count], i, NULL, 100, NULL, NULL);
-                            Py_END_ALLOW_THREADS
-
-                            if (pmerr)
-                            {
-                                Server_warning(self,
-                                               "Portmidi warning: could not open midi input %d (%s): %s\n",
-                                               0, info->name, Pm_GetErrorText(pmerr));
-                            }
-                            else
-                            {
-                                Server_debug(self, "Midi input (%s) opened.\n", info->name);
-                                self->midiin_count++;
-                            }
-                        }
-                    }
-                }
-
-                if (self->midiin_count == 0)
-                    self->withPortMidi = 0;
-            }
-            else
-            {
-                Server_warning(self, "Portmidi warning: no input device!\n");
-                self->withPortMidi = 0;
-            }
-
-            if (self->midi_output < num_devices)
-            {
-                if (self->midi_output == -1)
-                    self->midi_output = Pm_GetDefaultOutputDeviceID();
-
-                Server_debug(self, "Midi output device : %d.\n", self->midi_output);
-                const PmDeviceInfo *outinfo = Pm_GetDeviceInfo(self->midi_output);
-
-                if (outinfo != NULL)
-                {
-                    if ((strcmp(outinfo->name, "Microsoft MIDI Mapper") == 0 ||
-                            strcmp(outinfo->name, "Microsoft GS Wavetable Synth") == 0) &&
-                            self->allowMMMapper == 0)
-                    {
-                        self->withPortMidiOut = 0;
-                    }
-                    else if (outinfo->output)
-                    {
-
-                        Py_BEGIN_ALLOW_THREADS
-
-                        if (!Pt_Started())
-                            Pt_Start(1, 0, 0); /* start a timer with millisecond accuracy */
-
-                        pmerr = Pm_OpenOutput(&be_data->midiout[0], self->midi_output, NULL, 100, NULL, NULL, 1);
-                        Py_END_ALLOW_THREADS
-
-                        if (pmerr)
-                        {
-                            Server_warning(self,
-                                           "Portmidi warning: could not open midi output %d (%s): %s\n",
-                                           self->midi_output, outinfo->name, Pm_GetErrorText(pmerr));
-                            self->withPortMidiOut = 0;
-
-                            Py_BEGIN_ALLOW_THREADS
-
-                            if (Pt_Started())
-                                Pt_Stop();
-
-                            Py_END_ALLOW_THREADS
-
-                        }
-                        else
-                        {
-                            Server_debug(self, "Midi output (%s) opened.\n", outinfo->name);
-                            self->midiout_count = 1;
-                        }
-                    }
-                    else
-                    {
-                        Server_warning(self, "Portmidi warning: Midi Device (%s), not an output device!\n", outinfo->name);
-                        self->withPortMidiOut = 0;
-                    }
-                }
-                else
-                {
-                    Server_debug(self, "Can't get midi output device info : %d.\n", self->midi_output);
-                    self->withPortMidiOut = 0;
-                }
-            }
-            else if (self->midi_output >= num_devices)
-            {
-                Server_debug(self, "Midi output device : all!\n");
-                self->midiout_count = 0;
-
-                Py_BEGIN_ALLOW_THREADS
-
-                if (!Pt_Started())
-                    Pt_Start(1, 0, 0); /* start a timer with millisecond accuracy */
-
-                Py_END_ALLOW_THREADS
-
-                for (i = 0; i < num_devices && self->midiout_count < PYO_MIDI_DEVICE_CAPACITY; i++)
-                {
-                    const PmDeviceInfo *outinfo = Pm_GetDeviceInfo(i);
-
-                    if (outinfo != NULL)
-                    {
-                        if ((strcmp(outinfo->name, "Microsoft MIDI Mapper") == 0 ||
-                                strcmp(outinfo->name, "Microsoft GS Wavetable Synth") == 0) &&
-                                self->allowMMMapper == 0)
-                        {
-                            continue;
-                        }
-                        else if (outinfo->output)
-                        {
-
-                            Py_BEGIN_ALLOW_THREADS
-                            pmerr = Pm_OpenOutput(&be_data->midiout[self->midiout_count], i, NULL, 100, NULL, NULL, 1);
-                            Py_END_ALLOW_THREADS
-
-                            if (pmerr)
-                            {
-                                Server_warning(self,
-                                               "Portmidi warning: could not open midi output %d (%s): %s\n",
-                                               0, outinfo->name, Pm_GetErrorText(pmerr));
-                            }
-                            else
-                            {
-                                Server_debug(self, "Midi output (%s) opened.\n", outinfo->name);
-                                self->midiout_count++;
-                            }
-                        }
-                    }
-                }
-
-                if (self->midiout_count == 0)
-                {
-                    self->withPortMidiOut = 0;
-                }
-            }
-            else
-            {
-                Server_warning(self, "Portmidi warning: no output device!\n");
-                self->withPortMidiOut = 0;
-            }
-
-            if (self->withPortMidi == 0 && self->withPortMidiOut == 0)
-            {
-
-                Py_BEGIN_ALLOW_THREADS
-
-                if (Pt_Started())
-                    Pt_Stop();
-
-                Pm_Terminate();
-                Py_END_ALLOW_THREADS
-
-                Server_warning(self, "Portmidi closed.\n");
-                ret = -1;
-            }
-        }
-        else
-        {
-            Server_warning(self, "Portmidi warning: no midi device found!\nPortmidi closed.\n");
-            self->withPortMidi = 0;
-            self->withPortMidiOut = 0;
-
-            Py_BEGIN_ALLOW_THREADS
-            Pm_Terminate();
-            Py_END_ALLOW_THREADS
-
-            ret = -1;
-        }
+        self->midi_input = asig_portmidi_device(backend, 0, 0);
     }
 
-    if (self->withPortMidi == 1)
+    if (output == -1 && self->withPortMidiOut)
     {
-        self->midi_count = 0;
-
-        for (i = 0; i < self->midiin_count; i++)
-        {
-            Pm_SetFilter(be_data->midiin[i], PM_FILT_ACTIVE | PM_FILT_CLOCK);
-        }
+        self->midi_output = asig_portmidi_device(backend, 1, 0);
     }
-
-    return ret;
-}
-
-int
-Server_pm_deinit(Server *self)
-{
-    int i = 0;
-
-    PyoPmBackendData *be_data = (PyoPmBackendData *) self->midi_be_data;
-
-    /* An opened stream should be properly closed
-       but Pm_Close segfaults now and then so...
-       This hack need to be tested on Windows and OSX. */
-
-    if (self->withPortMidi == 1)
-    {
-        for (i = 0; i < self->midiin_count; i++)
-        {
-            if (be_data->midiin[i] != NULL)
-            {
-                /*
-                                Py_BEGIN_ALLOW_THREADS
-                                Pm_Close(be_data->midiin[i]);
-                                Py_END_ALLOW_THREADS
-                */
-            }
-        }
-    }
-
-    if (self->withPortMidiOut == 1)
-    {
-        for (i = 0; i < self->midiout_count; i++)
-        {
-            if (be_data->midiout[i] != NULL)
-            {
-                /*
-                                Py_BEGIN_ALLOW_THREADS
-                                Pm_Close(be_data->midiout[i]);
-                                Py_END_ALLOW_THREADS
-                */
-            }
-        }
-    }
-
-    if (self->withPortMidi == 1 || self->withPortMidiOut == 1)
-    {
-
-        Py_BEGIN_ALLOW_THREADS
-
-        if (Pt_Started())
-            Pt_Stop();
-
-        Pm_Terminate();
-        Py_END_ALLOW_THREADS
-
-    }
-
-    self->withPortMidi = 0;
-    self->withPortMidiOut = 0;
-
-    PyMem_RawFree(self->midi_be_data);
 
     return 0;
 }
 
-void
-pm_noteout(Server *self, int pit, int vel, int chan, long timestamp)
+int Server_pm_deinit(Server *self)
 {
-    int i, curtime;
-    PmEvent buffer[1];
+    asig_portmidi *backend = self->midi_be_data;
+    asig_status status;
+    Py_BEGIN_ALLOW_THREADS
+    status = asig_portmidi_close(backend);
+    Py_END_ALLOW_THREADS
 
-    PyoPmBackendData *be_data = (PyoPmBackendData *) self->midi_be_data;
-
-    curtime = Pt_Time();
-    buffer[0].timestamp = curtime + timestamp;
-
-    if (chan == 0)
-        buffer[0].message = Pm_Message(0x90, pit, vel);
-    else
-        buffer[0].message = Pm_Message(0x90 | (chan - 1), pit, vel);
-
-    for (i = 0; i < self->midiout_count; i++)
+    if (status != ASIG_INVALID_ARGUMENT)
     {
-        Pm_Write(be_data->midiout[i], buffer, 1);
+        PyMem_RawFree(backend);
+        self->midi_be_data = NULL;
     }
+
+    self->withPortMidi = self->withPortMidiOut = 0;
+    self->midiin_count = self->midiout_count = 0;
+
+    return status == ASIG_OK ? 0 : -1;
 }
 
-void
-pm_afterout(Server *self, int pit, int vel, int chan, long timestamp)
+static void pyo_portmidi_send(Server *self, int status, int data1, int data2, int channel, long timestamp)
 {
-    int i, curtime;
-    PmEvent buffer[1];
+    uint32_t message = ((uint32_t)(status | (channel > 0 ? channel - 1 : 0)) & 255) |
+        (((uint32_t)data1 & 255) << 8) | (((uint32_t)data2 & 255) << 16);
+    asig_portmidi_send(self->midi_be_data, -1, (int32_t)message, (int32_t)timestamp);
+}
 
-    PyoPmBackendData *be_data = (PyoPmBackendData *) self->midi_be_data;
+void pm_noteout(Server *self, int pit, int vel, int chan, long timestamp)
+{
+    pyo_portmidi_send(self, 0x90, pit, vel, chan, timestamp);
+}
 
-    curtime = Pt_Time();
-    buffer[0].timestamp = curtime + timestamp;
+void pm_afterout(Server *self, int pit, int vel, int chan, long timestamp)
+{
+    pyo_portmidi_send(self, 0xA0, pit, vel, chan, timestamp);
+}
 
-    if (chan == 0)
-        buffer[0].message = Pm_Message(0xA0, pit, vel);
-    else
-        buffer[0].message = Pm_Message(0xA0 | (chan - 1), pit, vel);
+void pm_ctlout(Server *self, int ctlnum, int value, int chan, long timestamp)
+{
+    pyo_portmidi_send(self, 0xB0, ctlnum, value, chan, timestamp);
+}
 
-    for (i = 0; i < self->midiout_count; i++)
+void pm_programout(Server *self, int value, int chan, long timestamp)
+{
+    pyo_portmidi_send(self, 0xC0, value, 0, chan, timestamp);
+}
+
+void pm_pressout(Server *self, int value, int chan, long timestamp)
+{
+    pyo_portmidi_send(self, 0xD0, value, 0, chan, timestamp);
+}
+
+void pm_bendout(Server *self, int value, int chan, long timestamp)
+{
+    pyo_portmidi_send(self, 0xE0, value & 127, (value >> 7) & 127, chan, timestamp);
+}
+
+void pm_sysexout(Server *self, const unsigned char *msg, size_t size, long timestamp)
+{
+    asig_portmidi_send_sysex(self->midi_be_data, -1, msg, size, (int32_t)timestamp);
+}
+
+void pm_makenote(Server *self, int pit, int vel, int dur, int chan)
+{
+    asig_portmidi_note(self->midi_be_data, pit, vel, chan, dur);
+}
+
+long pm_get_current_time(void)
+{
+    return asig_portmidi_time();
+}
+
+static int pyo_portmidi_acquire(void)
+{
+    asig_status status;
+    Py_BEGIN_ALLOW_THREADS
+    status = asig_portmidi_acquire();
+    Py_END_ALLOW_THREADS
+
+    if (status != ASIG_OK)
     {
-        Pm_Write(be_data->midiout[i], buffer, 1);
+        PySys_WriteStdout("PortMidi initialization failed (status %d).\n", status);
     }
+
+    return status == ASIG_OK;
 }
 
-void
-pm_ctlout(Server *self, int ctlnum, int value, int chan, long timestamp)
+static void pyo_portmidi_release(void)
 {
-    int i, curtime;
-    PmEvent buffer[1];
+    Py_BEGIN_ALLOW_THREADS
+    asig_portmidi_release();
+    Py_END_ALLOW_THREADS
+}
 
-    PyoPmBackendData *be_data = (PyoPmBackendData *) self->midi_be_data;
+PyObject *portmidi_count_devices(PyObject *self, PyObject *unused)
+{
+    (void)self;
+    (void)unused;
 
-    curtime = Pt_Time();
-    buffer[0].timestamp = curtime + timestamp;
-
-    if (chan == 0)
-        buffer[0].message = Pm_Message(0xB0, ctlnum, value);
-    else
-        buffer[0].message = Pm_Message(0xB0 | (chan - 1), ctlnum, value);
-
-    for (i = 0; i < self->midiout_count; i++)
+    if (!pyo_portmidi_acquire())
     {
-        Pm_Write(be_data->midiout[i], buffer, 1);
+        Py_RETURN_NONE;
     }
+
+    int count = asig_portmidi_device_count();
+    pyo_portmidi_release();
+
+    return PyLong_FromLong(count);
 }
 
-void
-pm_programout(Server *self, int value, int chan, long timestamp)
+PyObject *portmidi_list_devices(PyObject *self, PyObject *unused)
 {
-    int i, curtime;
-    PmEvent buffer[1];
+    (void)self;
+    (void)unused;
 
-    PyoPmBackendData *be_data = (PyoPmBackendData *) self->midi_be_data;
-
-    curtime = Pt_Time();
-    buffer[0].timestamp = curtime + timestamp;
-
-    if (chan == 0)
-        buffer[0].message = Pm_Message(0xC0, value, 0);
-    else
-        buffer[0].message = Pm_Message(0xC0 | (chan - 1), value, 0);
-
-    for (i = 0; i < self->midiout_count; i++)
+    if (!pyo_portmidi_acquire())
     {
-        Pm_Write(be_data->midiout[i], buffer, 1);
+        Py_RETURN_NONE;
     }
-}
 
-void
-pm_pressout(Server *self, int value, int chan, long timestamp)
-{
-    int i, curtime;
-    PmEvent buffer[1];
-
-    PyoPmBackendData *be_data = (PyoPmBackendData *) self->midi_be_data;
-
-    curtime = Pt_Time();
-    buffer[0].timestamp = curtime + timestamp;
-
-    if (chan == 0)
-        buffer[0].message = Pm_Message(0xD0, value, 0);
-    else
-        buffer[0].message = Pm_Message(0xD0 | (chan - 1), value, 0);
-
-    for (i = 0; i < self->midiout_count; i++)
-    {
-        Pm_Write(be_data->midiout[i], buffer, 1);
-    }
-}
-
-void
-pm_bendout(Server *self, int value, int chan, long timestamp)
-{
-    int i, lsb, msb, curtime;
-    PmEvent buffer[1];
-
-    PyoPmBackendData *be_data = (PyoPmBackendData *) self->midi_be_data;
-
-    curtime = Pt_Time();
-    buffer[0].timestamp = curtime + timestamp;
-    lsb = value & 0x007F;
-    msb = (value & (0x007F << 7)) >> 7;
-
-    if (chan == 0)
-        buffer[0].message = Pm_Message(0xE0, lsb, msb);
-    else
-        buffer[0].message = Pm_Message(0xE0 | (chan - 1), lsb, msb);
-
-    for (i = 0; i < self->midiout_count; i++)
-    {
-        Pm_Write(be_data->midiout[i], buffer, 1);
-    }
-}
-
-void
-pm_sysexout(Server *self, unsigned char *msg, long timestamp)
-{
-    int i, curtime;
-
-    PyoPmBackendData *be_data = (PyoPmBackendData *) self->midi_be_data;
-
-    curtime = Pt_Time();
-
-    for (i = 0; i < self->midiout_count; i++)
-    {
-        Pm_WriteSysEx(be_data->midiout[i], curtime + timestamp, msg);
-    }
-}
-
-void
-pm_makenote(Server *self, int pit, int vel, int dur, int chan)
-{
-    int i, curtime, channel;
-    PmEvent buffer[2];
-
-    PyoPmBackendData *be_data = (PyoPmBackendData *) self->midi_be_data;
-
-    curtime = Pt_Time();
-    channel = (chan == 0) ? 0x90 : 0x90 | (chan - 1);
-
-    buffer[0].timestamp = curtime;
-    buffer[0].message = Pm_Message(channel, pit, vel);
-
-    buffer[1].timestamp = curtime + dur;
-    buffer[1].message = Pm_Message(channel, pit, 0);
-
-    for (i = 0; i < self->midiout_count; i++)
-    {
-        Pm_Write(be_data->midiout[i], buffer, 2);
-    }
-}
-
-long
-pm_get_current_time()
-{
-    if (Pt_Started())
-        return Pt_Time();
-    else
-        return 0;
-}
-
-/* Query functions. */
-
-PyObject *
-portmidi_count_devices()
-{
-    int numDevices;
-    numDevices = Pm_CountDevices();
-    return PyLong_FromLong(numDevices);
-}
-
-PyObject *
-portmidi_list_devices()
-{
-    int i;
     PySys_WriteStdout("MIDI devices:\n");
-
-    for (i = 0; i < Pm_CountDevices(); i++)
+    int count = asig_portmidi_device_count();
+    for (int index = 0; index < count; index++)
     {
-        const PmDeviceInfo *info = Pm_GetDeviceInfo(i);
-
-        if (info->input && info->output)
-            PySys_WriteStdout("%d: IN/OUT, name: %s, interface: %s\n", i, info->name, info->interf);
-        else if (info->input)
-            PySys_WriteStdout("%d: IN, name: %s, interface: %s\n", i, info->name, info->interf);
-        else if (info->output)
-            PySys_WriteStdout("%d: OUT, name: %s, interface: %s\n", i, info->name, info->interf);
+        const PmDeviceInfo *info = asig_portmidi_device_info(index);
+        if (info)
+        {
+            PySys_WriteStdout(
+                "%d: %s, name: %s, interface: %s\n",
+                index,
+                info->input && info->output ? "IN/OUT" : (info->input ? "IN" : "OUT"),
+                info->name,
+                info->interf
+            );
+        }
     }
 
     PySys_WriteStdout("\n");
+    pyo_portmidi_release();
+
     Py_RETURN_NONE;
 }
 
-PyObject *
-portmidi_get_input_devices()
+static PyObject *pyo_portmidi_devices(int output)
 {
-    int n, i;
-    PyObject *list, *list_index;
-    list = PyList_New(0);
-    list_index = PyList_New(0);
-    n = Pm_CountDevices();
-
-    if (n < 0)
+    PyObject *names = PyList_New(0);
+    PyObject *ids = PyList_New(0);
+    if (!names || !ids)
     {
-        PySys_WriteStdout("Portmidi warning: No Midi interface found.\n\n");
+        Py_XDECREF(names);
+        Py_XDECREF(ids);
+
+        return NULL;
     }
-    else
-    {
-        for (i = 0; i < n; i++)
-        {
-            const PmDeviceInfo *info = Pm_GetDeviceInfo(i);
 
-            if (info->input)
+    if (pyo_portmidi_acquire())
+    {
+        int count = asig_portmidi_device_count();
+        for (int index = 0; index < count && !PyErr_Occurred(); index++)
+        {
+            const PmDeviceInfo *info = asig_portmidi_device_info(index);
+            if (info && (output ? info->output : info->input))
             {
-                PyList_Append(list, PyUnicode_FromString(info->name));
-                PyList_Append(list_index, PyLong_FromLong(i));
+                PyObject *name = PyUnicode_DecodeUTF8(info->name, strlen(info->name), "replace");
+                PyObject *id = PyLong_FromLong(index);
+                if (name && id)
+                {
+                    PyList_Append(names, name);
+                    PyList_Append(ids, id);
+                }
+
+                Py_XDECREF(name);
+                Py_XDECREF(id);
             }
         }
 
-        PySys_WriteStdout("\n");
+        pyo_portmidi_release();
     }
 
-    return Py_BuildValue("OO", list, list_index);
-}
-
-PyObject *
-portmidi_get_output_devices()
-{
-    int n, i;
-    PyObject *list, *list_index;
-    list = PyList_New(0);
-    list_index = PyList_New(0);
-    n = Pm_CountDevices();
-
-    if (n < 0)
+    if (PyErr_Occurred())
     {
-        PySys_WriteStdout("Portmidi warning: No Midi interface found\n\n");
+        Py_DECREF(names);
+        Py_DECREF(ids);
+
+        return NULL;
     }
-    else
+
+    return Py_BuildValue("NN", names, ids);
+}
+
+PyObject *portmidi_get_input_devices(PyObject *self, PyObject *unused)
+{
+    (void)self;
+    (void)unused;
+
+    return pyo_portmidi_devices(0);
+}
+
+PyObject *portmidi_get_output_devices(PyObject *self, PyObject *unused)
+{
+    (void)self;
+    (void)unused;
+
+    return pyo_portmidi_devices(1);
+}
+
+PyObject *portmidi_get_default_input(PyObject *self, PyObject *unused)
+{
+    (void)self;
+    (void)unused;
+
+    if (!pyo_portmidi_acquire())
     {
-        for (i = 0; i < n; i++)
-        {
-            const PmDeviceInfo *info = Pm_GetDeviceInfo(i);
-
-            if (info->output)
-            {
-                PyList_Append(list, PyUnicode_FromString(info->name));
-                PyList_Append(list_index, PyLong_FromLong(i));
-            }
-        }
-
-        PySys_WriteStdout("\n");
+        Py_RETURN_NONE;
     }
 
-    return Py_BuildValue("OO", list, list_index);
+    int device = asig_portmidi_default_input();
+    pyo_portmidi_release();
+
+    return PyLong_FromLong(device);
 }
 
-PyObject *
-portmidi_get_default_input()
+PyObject *portmidi_get_default_output(PyObject *self, PyObject *unused)
 {
-    PmDeviceID i;
+    (void)self;
+    (void)unused;
 
-    i = Pm_GetDefaultInputDeviceID();
+    if (!pyo_portmidi_acquire())
+    {
+        Py_RETURN_NONE;
+    }
 
-    if (i < 0)
-        PySys_WriteStdout("Portmidi warning in pm_get_default_input: no midi input device found.\n");
+    int device = asig_portmidi_default_output();
+    pyo_portmidi_release();
 
-    return PyLong_FromLong(i);
-}
-
-
-PyObject *
-portmidi_get_default_output()
-{
-    PmDeviceID i;
-    i = Pm_GetDefaultOutputDeviceID();
-
-    if (i < 0)
-        PySys_WriteStdout("Portmidi warning in pm_get_default_output: no midi output device found.\n");
-
-    return PyLong_FromLong(i);
+    return PyLong_FromLong(device);
 }

@@ -18,750 +18,1007 @@
  * License along with pyo.  If not, see <http://www.gnu.org/licenses/>.   *
  *************************************************************************/
 
-#include <Python.h>
-#include "structmember.h"
+#include "asigmodule.h"
 #include "pyomodule.h"
-#include "streammodule.h"
 #include "servermodule.h"
 #include "dummymodule.h"
+#include "structmember.h"
 
+/* Python server/arithmetic ownership and concrete native noise generator. */
 typedef struct
 {
-    pyo_audio_HEAD
-    int modebuffer[2];
-    int seed;
-    int type;
+    asig_audio_HEAD
+    asig_noise dsp;
 } Noise;
 
-static void
-Noise_generate(Noise *self)
+static void Noise_compute(Noise *self)
 {
-    int i;
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        self->data[i] = RANDOM_UNIFORM * 1.98 - 0.99;
-    }
+    asig_noise_process(&self->dsp);
 }
 
-static void
-Noise_generate_cheap(Noise *self)
+static int Noise_traverse(Noise *self, visitproc visit, void *arg)
 {
-    int i;
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
 
-    for (i = 0; i < self->bufsize; i++)
-    {
-        self->seed = (self->seed * 15625 + 1) & 0xFFFF;
-        self->data[i] = (self->seed - 0x8000) * 3.0517578125e-05;
-    }
-}
-
-static void Noise_postprocessing_ii(Noise *self) { POST_PROCESSING_II };
-static void Noise_postprocessing_ai(Noise *self) { POST_PROCESSING_AI };
-static void Noise_postprocessing_ia(Noise *self) { POST_PROCESSING_IA };
-static void Noise_postprocessing_aa(Noise *self) { POST_PROCESSING_AA };
-static void Noise_postprocessing_ireva(Noise *self) { POST_PROCESSING_IREVA };
-static void Noise_postprocessing_areva(Noise *self) { POST_PROCESSING_AREVA };
-static void Noise_postprocessing_revai(Noise *self) { POST_PROCESSING_REVAI };
-static void Noise_postprocessing_revaa(Noise *self) { POST_PROCESSING_REVAA };
-static void Noise_postprocessing_revareva(Noise *self) { POST_PROCESSING_REVAREVA };
-
-static void
-Noise_setProcMode(Noise *self)
-{
-    int muladdmode;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
-
-    switch (self->type)
-    {
-        case 0:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Noise_generate);
-            break;
-
-        case 1:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Noise_generate_cheap);
-            break;
-    }
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Noise_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Noise_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Noise_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Noise_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Noise_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Noise_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Noise_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Noise_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Noise_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-Noise_compute_next_data_frame(Noise *self)
-{
-    (*self->proc_func_ptr)(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-Noise_traverse(Noise *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
     return 0;
 }
 
-static int
-Noise_clear(Noise *self)
+static int Noise_clear(Noise *self)
 {
-    pyo_CLEAR
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_noise_destroy(&self->dsp);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Py_CLEAR(self->server);
+
     return 0;
 }
 
-static void
-Noise_dealloc(Noise* self)
+static void Noise_dealloc(Noise *self)
 {
-    pyo_DEALLOC
+    pyo_GC_UNTRACK(self);
     Noise_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-Noise_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject *Noise_getServer(Noise *self)
 {
-    int i;
-    PyObject *multmp = NULL, *addtmp = NULL;
-    Noise *self;
-    self = (Noise *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    GET_SERVER
+}
+
+static PyObject *Noise_getStream(Noise *self)
+{
+    GET_STREAM
+}
+
+static PyObject *Noise_play(Noise *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 0);
+}
+
+static PyObject *Noise_stop(Noise *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Stop(&self->dsp.base, args, kwds);
+}
+
+static PyObject *Noise_setMul(Noise *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *Noise_setAdd(Noise *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *Noise_setDiv(Noise *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *Noise_setSub(Noise *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *Noise_multiply(Noise *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject *Noise_add(Noise *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject *Noise_sub(Noise *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject *Noise_div(Noise *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject *Noise_inplace_multiply(Noise *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject *Noise_inplace_add(Noise *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject *Noise_inplace_sub(Noise *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject *Noise_inplace_div(Noise *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject *Noise_get_mul(Noise *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int Noise_set_mul(Noise *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = Noise_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *Noise_get_add(Noise *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int Noise_set_add(Noise *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = Noise_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *Noise_out(Noise *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 1);
+}
+
+static PyObject *Noise_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+{
+    PyObject *mul = NULL, *add = NULL;
+    /* Existing generator constructor keyword order. */
+    static char *keywords[] = {"mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "|OO", keywords, &mul, &add))
+    {
         return NULL;
+    }
 
-    self->type = 0;
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
+    Noise *self = (Noise *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        return NULL;
+    }
 
-    INIT_OBJECT_COMMON
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Noise_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(Noise_setProcMode);
+    INIT_OBJECT_COMMON_DSP
+    asig_status status = asig_noise_init_from_server(
+        &self->dsp,
+        &((Server *)self->server)->dsp,
+        NULL,
+        0,
+        NULL
+    );
+    if (status != ASIG_OK)
+    {
+        if (status == ASIG_OUT_OF_MEMORY)
+        {
+            PyErr_NoMemory();
+        }
+        else
+        {
+            PyErr_SetString(PyExc_ValueError, "Invalid noise generator configuration.");
+        }
 
-    static char *kwlist[] = {"mul", "add", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "|OO", kwlist, &multmp, &addtmp)) {
         Py_DECREF(self);
+
         return NULL;
     }
 
-    if (multmp)
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Noise_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    if (mul)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", mul);
     }
 
-    if (addtmp)
+    if (add)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", add);
     }
 
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
+    PyoModuleState *state = PyoState_Get();
+    if (!state || Server_generateSeed((Server *)self->server, NOISE_ID) < 0)
+    {
+        PyErr_SetString(PyExc_RuntimeError, "Cannot initialize noise random state.");
+        Py_DECREF(self);
 
-    Server_generateSeed((Server *)self->server, NOISE_ID);
+        return NULL;
+    }
 
-    self->seed = pyorand();
-
-    (*self->mode_func_ptr)(self);
+    asig_noise_set_random_state(&self->dsp, &state->rand_seed);
+    asig_noise_set_seed(&self->dsp, asig_random_next(&state->rand_seed));
 
     return (PyObject *)self;
 }
 
-static PyObject * Noise_getServer(Noise* self) { GET_SERVER };
-static PyObject * Noise_getStream(Noise* self) { GET_STREAM };
-static PyObject * Noise_setMul(Noise *self, PyObject *arg) { SET_MUL };
-static PyObject * Noise_setAdd(Noise *self, PyObject *arg) { SET_ADD };
-static PyObject * Noise_setSub(Noise *self, PyObject *arg) { SET_SUB };
-static PyObject * Noise_setDiv(Noise *self, PyObject *arg) { SET_DIV };
-
-static PyObject * Noise_play(Noise *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * Noise_out(Noise *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * Noise_stop(Noise *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * Noise_multiply(Noise *self, PyObject *arg) { MULTIPLY };
-static PyObject * Noise_inplace_multiply(Noise *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * Noise_add(Noise *self, PyObject *arg) { ADD };
-static PyObject * Noise_inplace_add(Noise *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * Noise_sub(Noise *self, PyObject *arg) { SUB };
-static PyObject * Noise_inplace_sub(Noise *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * Noise_div(Noise *self, PyObject *arg) { DIV };
-static PyObject * Noise_inplace_div(Noise *self, PyObject *arg) { INPLACE_DIV };
-
-static PyObject *
-Noise_setType(Noise *self, PyObject *arg)
+static PyObject *Noise_setType(Noise *self, PyObject *arg)
 {
-    ASSERT_ARG_NOT_NULL
+    long type = PyLong_AsLong(arg);
+    if (type == -1 && PyErr_Occurred())
+    {
+        return NULL;
+    }
 
-    if (PyLong_AsLong(arg) == 0)
-        self->type = 0;
-    else if (PyLong_AsLong(arg) == 1)
-        self->type = 1;
+    if (type < 0 || type > 1 || asig_noise_set_type(&self->dsp, (int)type) != ASIG_OK)
+    {
+        PyErr_SetString(PyExc_ValueError, "Noise type must be zero or one.");
 
-    (*self->mode_func_ptr)(self);
+        return NULL;
+    }
 
     Py_RETURN_NONE;
 }
 
-static PyMemberDef Noise_members[] =
+static PyObject *Noise_get_type(Noise *self, void *closure)
 {
-    {"server", T_OBJECT_EX, offsetof(Noise, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(Noise, stream), 0, "Stream object."},
-    {"mul", T_OBJECT_EX, offsetof(Noise, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(Noise, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
+    (void)closure;
+
+    return PyLong_FromLong(self->dsp.type);
+}
+
+static int Noise_set_type(Noise *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete noise type.");
+
+        return -1;
+    }
+
+    PyObject *result = Noise_setType(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+/* Native-backed properties and immutable binding identities for Noise. */
+static PyGetSetDef Noise_getset[] = {
+    {"type", (getter)Noise_get_type, (setter)Noise_set_type, NULL, NULL},
+    {"mul", (getter)Noise_get_mul, (setter)Noise_set_mul, NULL, NULL},
+    {"add", (getter)Noise_get_add, (setter)Noise_set_add, NULL, NULL},
+    {NULL}
 };
 
-static PyMethodDef Noise_methods[] =
-{
-    {"getServer", (PyCFunction)Noise_getServer, METH_NOARGS, "Returns server object."},
-    {"_getStream", (PyCFunction)Noise_getStream, METH_NOARGS, "Returns stream object."},
-    {"play", (PyCFunction)Noise_play, METH_VARARGS | METH_KEYWORDS, "Starts computing without sending sound to soundcard."},
-    {"out", (PyCFunction)Noise_out, METH_VARARGS | METH_KEYWORDS, "Starts computing and sends sound to soundcard channel speficied by argument."},
-    {"stop", (PyCFunction)Noise_stop, METH_VARARGS | METH_KEYWORDS, "Stops computing."},
-    {"setType", (PyCFunction)Noise_setType, METH_O, "Sets Noise generation algorithm."},
-    {"setMul", (PyCFunction)Noise_setMul, METH_O, "Sets Noise mul factor."},
-    {"setAdd", (PyCFunction)Noise_setAdd, METH_O, "Sets Noise add factor."},
-    {"setSub", (PyCFunction)Noise_setSub, METH_O, "Sets inverse add factor."},
-    {"setDiv", (PyCFunction)Noise_setDiv, METH_O, "Sets inverse mul factor."},
-    {NULL}  /* Sentinel */
+/* Read-only server and stream references for Noise. */
+static PyMemberDef Noise_members[] = {
+    {"server", T_OBJECT_EX, offsetof(Noise, server), READONLY, "Server."},
+    {"stream", T_OBJECT_EX, offsetof(Noise, stream), READONLY, "Stream."},
+    {NULL}
 };
 
+/* Public adapter methods for Noise. */
+static PyMethodDef Noise_methods[] = {
+    {"setType", (PyCFunction)Noise_setType, METH_O, "Select uniform or cheap generation without resetting history."},
+    {"getServer", (PyCFunction)Noise_getServer, METH_NOARGS, "getServer."},
+    {"_getStream", (PyCFunction)Noise_getStream, METH_NOARGS, "_getStream."},
+    {"play", (PyCFunction)Noise_play, METH_VARARGS | METH_KEYWORDS, "play."},
+    {"stop", (PyCFunction)Noise_stop, METH_VARARGS | METH_KEYWORDS, "stop."},
+    {"out", (PyCFunction)Noise_out, METH_VARARGS | METH_KEYWORDS, "out."},
+    {"setMul", (PyCFunction)Noise_setMul, METH_O, "setMul."},
+    {"setAdd", (PyCFunction)Noise_setAdd, METH_O, "setAdd."},
+    {"setDiv", (PyCFunction)Noise_setDiv, METH_O, "setDiv."},
+    {"setSub", (PyCFunction)Noise_setSub, METH_O, "setSub."},
+    {NULL}
+};
+
+/* Python heap type slots for Noise. */
 static PyType_Slot NoiseType_slots[] = {
     {Py_tp_dealloc, Noise_dealloc},
-    {Py_tp_doc, "Noise objects. White noise generator."},
+    {Py_tp_doc, "White noise generator."},
     {Py_tp_traverse, Noise_traverse},
     {Py_tp_clear, Noise_clear},
     {Py_tp_methods, Noise_methods},
     {Py_tp_members, Noise_members},
+    {Py_tp_getset, Noise_getset},
     {Py_tp_new, Noise_new},
+    {Py_nb_multiply, Noise_multiply},
     {Py_nb_add, Noise_add},
     {Py_nb_subtract, Noise_sub},
-    {Py_nb_multiply, Noise_multiply},
     {Py_nb_true_divide, Noise_div},
+    {Py_nb_inplace_multiply, Noise_inplace_multiply},
     {Py_nb_inplace_add, Noise_inplace_add},
     {Py_nb_inplace_subtract, Noise_inplace_sub},
-    {Py_nb_inplace_multiply, Noise_inplace_multiply},
     {Py_nb_inplace_true_divide, Noise_inplace_div},
     {0, NULL}
 };
 
-static PyType_Spec NoiseType_spec =
-{
-    "_pyo.Noise_base",
-    sizeof(Noise),
-    0,
-    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
-    NoiseType_slots
+/* Python heap type specification for Noise. */
+static PyType_Spec NoiseType_spec = {
+    "_pyo.Noise_base", sizeof(Noise), 0,
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC, NoiseType_slots
 };
 
-PyTypeObject *
-PyoCreateNoiseType(PyObject *module)
+PyTypeObject *PyoCreateNoiseType(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &NoiseType_spec, NULL);
 }
-
+/* Python server/arithmetic ownership and concrete native noise generator. */
 typedef struct
 {
-    pyo_audio_HEAD
-    int modebuffer[2];
-    MYFLT c0;
-    MYFLT c1;
-    MYFLT c2;
-    MYFLT c3;
-    MYFLT c4;
-    MYFLT c5;
-    MYFLT c6;
+    asig_audio_HEAD
+    asig_pink_noise dsp;
 } PinkNoise;
 
-static void
-PinkNoise_generate(PinkNoise *self)
+static void PinkNoise_compute(PinkNoise *self)
 {
-    MYFLT in, val;
-    int i;
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        in = RANDOM_UNIFORM * 1.98 - 0.99;
-        self->c0 = self->c0 * 0.99886 + in * 0.0555179;
-        self->c1 = self->c1 * 0.99332 + in * 0.0750759;
-        self->c2 = self->c2 * 0.96900 + in * 0.1538520;
-        self->c3 = self->c3 * 0.86650 + in * 0.3104856;
-        self->c4 = self->c4 * 0.55000 + in * 0.5329522;
-        self->c5 = self->c5 * -0.7616 - in * 0.0168980;
-        val = self->c0 + self->c1 + self->c2 + self->c3 + self->c4 + self->c5 + self->c6 + in * 0.5362;
-        self->data[i] = val * 0.2;
-        self->c6 = in * 0.115926;
-    }
+    asig_pink_noise_process(&self->dsp);
 }
 
-static void PinkNoise_postprocessing_ii(PinkNoise *self) { POST_PROCESSING_II };
-static void PinkNoise_postprocessing_ai(PinkNoise *self) { POST_PROCESSING_AI };
-static void PinkNoise_postprocessing_ia(PinkNoise *self) { POST_PROCESSING_IA };
-static void PinkNoise_postprocessing_aa(PinkNoise *self) { POST_PROCESSING_AA };
-static void PinkNoise_postprocessing_ireva(PinkNoise *self) { POST_PROCESSING_IREVA };
-static void PinkNoise_postprocessing_areva(PinkNoise *self) { POST_PROCESSING_AREVA };
-static void PinkNoise_postprocessing_revai(PinkNoise *self) { POST_PROCESSING_REVAI };
-static void PinkNoise_postprocessing_revaa(PinkNoise *self) { POST_PROCESSING_REVAA };
-static void PinkNoise_postprocessing_revareva(PinkNoise *self) { POST_PROCESSING_REVAREVA };
-
-static void
-PinkNoise_setProcMode(PinkNoise *self)
+static int PinkNoise_traverse(PinkNoise *self, visitproc visit, void *arg)
 {
-    int muladdmode;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
 
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(PinkNoise_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(PinkNoise_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(PinkNoise_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(PinkNoise_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(PinkNoise_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(PinkNoise_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(PinkNoise_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(PinkNoise_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(PinkNoise_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-PinkNoise_compute_next_data_frame(PinkNoise *self)
-{
-    PinkNoise_generate(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-PinkNoise_traverse(PinkNoise *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
     return 0;
 }
 
-static int
-PinkNoise_clear(PinkNoise *self)
+static int PinkNoise_clear(PinkNoise *self)
 {
-    pyo_CLEAR
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_pink_noise_destroy(&self->dsp);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Py_CLEAR(self->server);
+
     return 0;
 }
 
-static void
-PinkNoise_dealloc(PinkNoise* self)
+static void PinkNoise_dealloc(PinkNoise *self)
 {
-    pyo_DEALLOC
+    pyo_GC_UNTRACK(self);
     PinkNoise_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-PinkNoise_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject *PinkNoise_getServer(PinkNoise *self)
 {
-    int i;
-    PyObject *multmp = NULL, *addtmp = NULL;
-    PinkNoise *self;
-    self = (PinkNoise *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    GET_SERVER
+}
+
+static PyObject *PinkNoise_getStream(PinkNoise *self)
+{
+    GET_STREAM
+}
+
+static PyObject *PinkNoise_play(PinkNoise *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 0);
+}
+
+static PyObject *PinkNoise_stop(PinkNoise *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Stop(&self->dsp.base, args, kwds);
+}
+
+static PyObject *PinkNoise_setMul(PinkNoise *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *PinkNoise_setAdd(PinkNoise *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *PinkNoise_setDiv(PinkNoise *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *PinkNoise_setSub(PinkNoise *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *PinkNoise_multiply(PinkNoise *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject *PinkNoise_add(PinkNoise *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject *PinkNoise_sub(PinkNoise *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject *PinkNoise_div(PinkNoise *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject *PinkNoise_inplace_multiply(PinkNoise *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject *PinkNoise_inplace_add(PinkNoise *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject *PinkNoise_inplace_sub(PinkNoise *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject *PinkNoise_inplace_div(PinkNoise *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject *PinkNoise_get_mul(PinkNoise *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int PinkNoise_set_mul(PinkNoise *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = PinkNoise_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *PinkNoise_get_add(PinkNoise *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int PinkNoise_set_add(PinkNoise *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = PinkNoise_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *PinkNoise_out(PinkNoise *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 1);
+}
+
+static PyObject *PinkNoise_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+{
+    PyObject *mul = NULL, *add = NULL;
+    /* Existing generator constructor keyword order. */
+    static char *keywords[] = {"mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "|OO", keywords, &mul, &add))
+    {
         return NULL;
+    }
 
-    self->c0 = self->c1 = self->c2 = self->c3 = self->c4 = self->c5 = self->c6 = 0.0;
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
+    PinkNoise *self = (PinkNoise *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        return NULL;
+    }
 
-    INIT_OBJECT_COMMON
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(PinkNoise_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(PinkNoise_setProcMode);
+    INIT_OBJECT_COMMON_DSP
+    asig_status status = asig_pink_noise_init_from_server(
+        &self->dsp,
+        &((Server *)self->server)->dsp,
+        NULL,
+        NULL
+    );
+    if (status != ASIG_OK)
+    {
+        if (status == ASIG_OUT_OF_MEMORY)
+        {
+            PyErr_NoMemory();
+        }
+        else
+        {
+            PyErr_SetString(PyExc_ValueError, "Invalid noise generator configuration.");
+        }
 
-    static char *kwlist[] = {"mul", "add", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "|OO", kwlist, &multmp, &addtmp)) {
         Py_DECREF(self);
+
         return NULL;
     }
 
-    if (multmp)
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(PinkNoise_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    if (mul)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", mul);
     }
 
-    if (addtmp)
+    if (add)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", add);
     }
 
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
+    PyoModuleState *state = PyoState_Get();
+    if (!state || Server_generateSeed((Server *)self->server, PINKNOISE_ID) < 0)
+    {
+        PyErr_SetString(PyExc_RuntimeError, "Cannot initialize noise random state.");
+        Py_DECREF(self);
 
-    (*self->mode_func_ptr)(self);
+        return NULL;
+    }
 
-    Server_generateSeed((Server *)self->server, PINKNOISE_ID);
+    asig_pink_noise_set_random_state(&self->dsp, &state->rand_seed);
 
     return (PyObject *)self;
 }
 
-static PyObject * PinkNoise_getServer(PinkNoise* self) { GET_SERVER };
-static PyObject * PinkNoise_getStream(PinkNoise* self) { GET_STREAM };
-static PyObject * PinkNoise_setMul(PinkNoise *self, PyObject *arg) { SET_MUL };
-static PyObject * PinkNoise_setAdd(PinkNoise *self, PyObject *arg) { SET_ADD };
-static PyObject * PinkNoise_setSub(PinkNoise *self, PyObject *arg) { SET_SUB };
-static PyObject * PinkNoise_setDiv(PinkNoise *self, PyObject *arg) { SET_DIV };
-
-static PyObject * PinkNoise_play(PinkNoise *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * PinkNoise_out(PinkNoise *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * PinkNoise_stop(PinkNoise *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * PinkNoise_multiply(PinkNoise *self, PyObject *arg) { MULTIPLY };
-static PyObject * PinkNoise_inplace_multiply(PinkNoise *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * PinkNoise_add(PinkNoise *self, PyObject *arg) { ADD };
-static PyObject * PinkNoise_inplace_add(PinkNoise *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * PinkNoise_sub(PinkNoise *self, PyObject *arg) { SUB };
-static PyObject * PinkNoise_inplace_sub(PinkNoise *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * PinkNoise_div(PinkNoise *self, PyObject *arg) { DIV };
-static PyObject * PinkNoise_inplace_div(PinkNoise *self, PyObject *arg) { INPLACE_DIV };
-
-static PyMemberDef PinkNoise_members[] =
-{
-    {"server", T_OBJECT_EX, offsetof(PinkNoise, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(PinkNoise, stream), 0, "Stream object."},
-    {"mul", T_OBJECT_EX, offsetof(PinkNoise, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(PinkNoise, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
+/* Native-backed properties and immutable binding identities for PinkNoise. */
+static PyGetSetDef PinkNoise_getset[] = {
+    {"mul", (getter)PinkNoise_get_mul, (setter)PinkNoise_set_mul, NULL, NULL},
+    {"add", (getter)PinkNoise_get_add, (setter)PinkNoise_set_add, NULL, NULL},
+    {NULL}
 };
 
-static PyMethodDef PinkNoise_methods[] =
-{
-    {"getServer", (PyCFunction)PinkNoise_getServer, METH_NOARGS, "Returns server object."},
-    {"_getStream", (PyCFunction)PinkNoise_getStream, METH_NOARGS, "Returns stream object."},
-    {"play", (PyCFunction)PinkNoise_play, METH_VARARGS | METH_KEYWORDS, "Starts computing without sending sound to soundcard."},
-    {"out", (PyCFunction)PinkNoise_out, METH_VARARGS | METH_KEYWORDS, "Starts computing and sends sound to soundcard channel speficied by argument."},
-    {"stop", (PyCFunction)PinkNoise_stop, METH_VARARGS | METH_KEYWORDS, "Stops computing."},
-    {"setMul", (PyCFunction)PinkNoise_setMul, METH_O, "Sets PinkNoise mul factor."},
-    {"setAdd", (PyCFunction)PinkNoise_setAdd, METH_O, "Sets PinkNoise add factor."},
-    {"setSub", (PyCFunction)PinkNoise_setSub, METH_O, "Sets inverse add factor."},
-    {"setDiv", (PyCFunction)PinkNoise_setDiv, METH_O, "Sets inverse mul factor."},
-    {NULL}  /* Sentinel */
+/* Read-only server and stream references for PinkNoise. */
+static PyMemberDef PinkNoise_members[] = {
+    {"server", T_OBJECT_EX, offsetof(PinkNoise, server), READONLY, "Server."},
+    {"stream", T_OBJECT_EX, offsetof(PinkNoise, stream), READONLY, "Stream."},
+    {NULL}
 };
 
+/* Public adapter methods for PinkNoise. */
+static PyMethodDef PinkNoise_methods[] = {
+    {"getServer", (PyCFunction)PinkNoise_getServer, METH_NOARGS, "getServer."},
+    {"_getStream", (PyCFunction)PinkNoise_getStream, METH_NOARGS, "_getStream."},
+    {"play", (PyCFunction)PinkNoise_play, METH_VARARGS | METH_KEYWORDS, "play."},
+    {"stop", (PyCFunction)PinkNoise_stop, METH_VARARGS | METH_KEYWORDS, "stop."},
+    {"out", (PyCFunction)PinkNoise_out, METH_VARARGS | METH_KEYWORDS, "out."},
+    {"setMul", (PyCFunction)PinkNoise_setMul, METH_O, "setMul."},
+    {"setAdd", (PyCFunction)PinkNoise_setAdd, METH_O, "setAdd."},
+    {"setDiv", (PyCFunction)PinkNoise_setDiv, METH_O, "setDiv."},
+    {"setSub", (PyCFunction)PinkNoise_setSub, METH_O, "setSub."},
+    {NULL}
+};
+
+/* Python heap type slots for PinkNoise. */
 static PyType_Slot PinkNoiseType_slots[] = {
     {Py_tp_dealloc, PinkNoise_dealloc},
-    {Py_tp_doc, "PinkNoise objects. Pink noise generator."},
+    {Py_tp_doc, "Pink noise generator."},
     {Py_tp_traverse, PinkNoise_traverse},
     {Py_tp_clear, PinkNoise_clear},
     {Py_tp_methods, PinkNoise_methods},
     {Py_tp_members, PinkNoise_members},
+    {Py_tp_getset, PinkNoise_getset},
     {Py_tp_new, PinkNoise_new},
+    {Py_nb_multiply, PinkNoise_multiply},
     {Py_nb_add, PinkNoise_add},
     {Py_nb_subtract, PinkNoise_sub},
-    {Py_nb_multiply, PinkNoise_multiply},
     {Py_nb_true_divide, PinkNoise_div},
+    {Py_nb_inplace_multiply, PinkNoise_inplace_multiply},
     {Py_nb_inplace_add, PinkNoise_inplace_add},
     {Py_nb_inplace_subtract, PinkNoise_inplace_sub},
-    {Py_nb_inplace_multiply, PinkNoise_inplace_multiply},
     {Py_nb_inplace_true_divide, PinkNoise_inplace_div},
     {0, NULL}
 };
 
-static PyType_Spec PinkNoiseType_spec =
-{
-    "_pyo.PinkNoise_base",
-    sizeof(PinkNoise),
-    0,
-    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
-    PinkNoiseType_slots
+/* Python heap type specification for PinkNoise. */
+static PyType_Spec PinkNoiseType_spec = {
+    "_pyo.PinkNoise_base", sizeof(PinkNoise), 0,
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC, PinkNoiseType_slots
 };
 
-PyTypeObject *
-PyoCreatePinkNoiseType(PyObject *module)
+PyTypeObject *PyoCreatePinkNoiseType(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &PinkNoiseType_spec, NULL);
 }
-
+/* Python server/arithmetic ownership and concrete native noise generator. */
 typedef struct
 {
-    pyo_audio_HEAD
-    int modebuffer[2];
-    MYFLT y1;
-    MYFLT c;
+    asig_audio_HEAD
+    asig_brown_noise dsp;
 } BrownNoise;
 
-static void
-BrownNoise_generate(BrownNoise *self)
+static void BrownNoise_compute(BrownNoise *self)
 {
-    MYFLT rnd;
-    int i;
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        rnd = RANDOM_UNIFORM * 1.98 - 0.99;
-        self->y1 = rnd + (self->y1 - rnd) * self->c;
-        self->data[i] = self->y1 * 20.0; /* gain compensation */
-    }
+    asig_brown_noise_process(&self->dsp);
 }
 
-static void BrownNoise_postprocessing_ii(BrownNoise *self) { POST_PROCESSING_II };
-static void BrownNoise_postprocessing_ai(BrownNoise *self) { POST_PROCESSING_AI };
-static void BrownNoise_postprocessing_ia(BrownNoise *self) { POST_PROCESSING_IA };
-static void BrownNoise_postprocessing_aa(BrownNoise *self) { POST_PROCESSING_AA };
-static void BrownNoise_postprocessing_ireva(BrownNoise *self) { POST_PROCESSING_IREVA };
-static void BrownNoise_postprocessing_areva(BrownNoise *self) { POST_PROCESSING_AREVA };
-static void BrownNoise_postprocessing_revai(BrownNoise *self) { POST_PROCESSING_REVAI };
-static void BrownNoise_postprocessing_revaa(BrownNoise *self) { POST_PROCESSING_REVAA };
-static void BrownNoise_postprocessing_revareva(BrownNoise *self) { POST_PROCESSING_REVAREVA };
-
-static void
-BrownNoise_setProcMode(BrownNoise *self)
+static int BrownNoise_traverse(BrownNoise *self, visitproc visit, void *arg)
 {
-    int muladdmode;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
 
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(BrownNoise_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(BrownNoise_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(BrownNoise_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(BrownNoise_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(BrownNoise_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(BrownNoise_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(BrownNoise_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(BrownNoise_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(BrownNoise_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-BrownNoise_compute_next_data_frame(BrownNoise *self)
-{
-    BrownNoise_generate(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-BrownNoise_traverse(BrownNoise *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
     return 0;
 }
 
-static int
-BrownNoise_clear(BrownNoise *self)
+static int BrownNoise_clear(BrownNoise *self)
 {
-    pyo_CLEAR
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_brown_noise_destroy(&self->dsp);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Py_CLEAR(self->server);
+
     return 0;
 }
 
-static void
-BrownNoise_dealloc(BrownNoise* self)
+static void BrownNoise_dealloc(BrownNoise *self)
 {
-    pyo_DEALLOC
+    pyo_GC_UNTRACK(self);
     BrownNoise_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-BrownNoise_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject *BrownNoise_getServer(BrownNoise *self)
 {
-    int i;
-    MYFLT b;
-    PyObject *multmp = NULL, *addtmp = NULL;
-    BrownNoise *self;
-    self = (BrownNoise *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    GET_SERVER
+}
+
+static PyObject *BrownNoise_getStream(BrownNoise *self)
+{
+    GET_STREAM
+}
+
+static PyObject *BrownNoise_play(BrownNoise *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 0);
+}
+
+static PyObject *BrownNoise_stop(BrownNoise *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Stop(&self->dsp.base, args, kwds);
+}
+
+static PyObject *BrownNoise_setMul(BrownNoise *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *BrownNoise_setAdd(BrownNoise *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *BrownNoise_setDiv(BrownNoise *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *BrownNoise_setSub(BrownNoise *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *BrownNoise_multiply(BrownNoise *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject *BrownNoise_add(BrownNoise *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject *BrownNoise_sub(BrownNoise *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject *BrownNoise_div(BrownNoise *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject *BrownNoise_inplace_multiply(BrownNoise *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject *BrownNoise_inplace_add(BrownNoise *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject *BrownNoise_inplace_sub(BrownNoise *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject *BrownNoise_inplace_div(BrownNoise *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject *BrownNoise_get_mul(BrownNoise *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int BrownNoise_set_mul(BrownNoise *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = BrownNoise_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *BrownNoise_get_add(BrownNoise *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int BrownNoise_set_add(BrownNoise *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = BrownNoise_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *BrownNoise_out(BrownNoise *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 1);
+}
+
+static PyObject *BrownNoise_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+{
+    PyObject *mul = NULL, *add = NULL;
+    /* Existing generator constructor keyword order. */
+    static char *keywords[] = {"mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "|OO", keywords, &mul, &add))
+    {
         return NULL;
+    }
 
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
-    self->y1 = self->c = 0.0;
+    BrownNoise *self = (BrownNoise *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        return NULL;
+    }
 
-    INIT_OBJECT_COMMON
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(BrownNoise_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(BrownNoise_setProcMode);
+    INIT_OBJECT_COMMON_DSP
+    asig_status status = asig_brown_noise_init_from_server(
+        &self->dsp,
+        &((Server *)self->server)->dsp,
+        NULL,
+        NULL
+    );
+    if (status != ASIG_OK)
+    {
+        if (status == ASIG_OUT_OF_MEMORY)
+        {
+            PyErr_NoMemory();
+        }
+        else
+        {
+            PyErr_SetString(PyExc_ValueError, "Invalid noise generator configuration.");
+        }
 
-    static char *kwlist[] = {"mul", "add", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "|OO", kwlist, &multmp, &addtmp)) {
         Py_DECREF(self);
+
         return NULL;
     }
 
-    if (multmp)
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(BrownNoise_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    if (mul)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", mul);
     }
 
-    if (addtmp)
+    if (add)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", add);
     }
 
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
+    PyoModuleState *state = PyoState_Get();
+    if (!state || Server_generateSeed((Server *)self->server, BROWNNOISE_ID) < 0)
+    {
+        PyErr_SetString(PyExc_RuntimeError, "Cannot initialize noise random state.");
+        Py_DECREF(self);
 
-    b = 2.0 - MYCOS(TWOPI * 20.0 / self->sr);
-    self->c = (b - MYSQRT(b * b - 1.0));
+        return NULL;
+    }
 
-    (*self->mode_func_ptr)(self);
-
-    Server_generateSeed((Server *)self->server, BROWNNOISE_ID);
+    asig_brown_noise_set_random_state(&self->dsp, &state->rand_seed);
 
     return (PyObject *)self;
 }
 
-static PyObject * BrownNoise_getServer(BrownNoise* self) { GET_SERVER };
-static PyObject * BrownNoise_getStream(BrownNoise* self) { GET_STREAM };
-static PyObject * BrownNoise_setMul(BrownNoise *self, PyObject *arg) { SET_MUL };
-static PyObject * BrownNoise_setAdd(BrownNoise *self, PyObject *arg) { SET_ADD };
-static PyObject * BrownNoise_setSub(BrownNoise *self, PyObject *arg) { SET_SUB };
-static PyObject * BrownNoise_setDiv(BrownNoise *self, PyObject *arg) { SET_DIV };
-
-static PyObject * BrownNoise_play(BrownNoise *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * BrownNoise_out(BrownNoise *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * BrownNoise_stop(BrownNoise *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * BrownNoise_multiply(BrownNoise *self, PyObject *arg) { MULTIPLY };
-static PyObject * BrownNoise_inplace_multiply(BrownNoise *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * BrownNoise_add(BrownNoise *self, PyObject *arg) { ADD };
-static PyObject * BrownNoise_inplace_add(BrownNoise *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * BrownNoise_sub(BrownNoise *self, PyObject *arg) { SUB };
-static PyObject * BrownNoise_inplace_sub(BrownNoise *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * BrownNoise_div(BrownNoise *self, PyObject *arg) { DIV };
-static PyObject * BrownNoise_inplace_div(BrownNoise *self, PyObject *arg) { INPLACE_DIV };
-
-static PyMemberDef BrownNoise_members[] =
-{
-    {"server", T_OBJECT_EX, offsetof(BrownNoise, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(BrownNoise, stream), 0, "Stream object."},
-    {"mul", T_OBJECT_EX, offsetof(BrownNoise, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(BrownNoise, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
+/* Native-backed properties and immutable binding identities for BrownNoise. */
+static PyGetSetDef BrownNoise_getset[] = {
+    {"mul", (getter)BrownNoise_get_mul, (setter)BrownNoise_set_mul, NULL, NULL},
+    {"add", (getter)BrownNoise_get_add, (setter)BrownNoise_set_add, NULL, NULL},
+    {NULL}
 };
 
-static PyMethodDef BrownNoise_methods[] =
-{
-    {"getServer", (PyCFunction)BrownNoise_getServer, METH_NOARGS, "Returns server object."},
-    {"_getStream", (PyCFunction)BrownNoise_getStream, METH_NOARGS, "Returns stream object."},
-    {"play", (PyCFunction)BrownNoise_play, METH_VARARGS | METH_KEYWORDS, "Starts computing without sending sound to soundcard."},
-    {"out", (PyCFunction)BrownNoise_out, METH_VARARGS | METH_KEYWORDS, "Starts computing and sends sound to soundcard channel speficied by argument."},
-    {"stop", (PyCFunction)BrownNoise_stop, METH_VARARGS | METH_KEYWORDS, "Stops computing."},
-    {"setMul", (PyCFunction)BrownNoise_setMul, METH_O, "Sets BrownNoise mul factor."},
-    {"setAdd", (PyCFunction)BrownNoise_setAdd, METH_O, "Sets BrownNoise add factor."},
-    {"setSub", (PyCFunction)BrownNoise_setSub, METH_O, "Sets inverse add factor."},
-    {"setDiv", (PyCFunction)BrownNoise_setDiv, METH_O, "Sets inverse mul factor."},
-    {NULL}  /* Sentinel */
+/* Read-only server and stream references for BrownNoise. */
+static PyMemberDef BrownNoise_members[] = {
+    {"server", T_OBJECT_EX, offsetof(BrownNoise, server), READONLY, "Server."},
+    {"stream", T_OBJECT_EX, offsetof(BrownNoise, stream), READONLY, "Stream."},
+    {NULL}
 };
 
+/* Public adapter methods for BrownNoise. */
+static PyMethodDef BrownNoise_methods[] = {
+    {"getServer", (PyCFunction)BrownNoise_getServer, METH_NOARGS, "getServer."},
+    {"_getStream", (PyCFunction)BrownNoise_getStream, METH_NOARGS, "_getStream."},
+    {"play", (PyCFunction)BrownNoise_play, METH_VARARGS | METH_KEYWORDS, "play."},
+    {"stop", (PyCFunction)BrownNoise_stop, METH_VARARGS | METH_KEYWORDS, "stop."},
+    {"out", (PyCFunction)BrownNoise_out, METH_VARARGS | METH_KEYWORDS, "out."},
+    {"setMul", (PyCFunction)BrownNoise_setMul, METH_O, "setMul."},
+    {"setAdd", (PyCFunction)BrownNoise_setAdd, METH_O, "setAdd."},
+    {"setDiv", (PyCFunction)BrownNoise_setDiv, METH_O, "setDiv."},
+    {"setSub", (PyCFunction)BrownNoise_setSub, METH_O, "setSub."},
+    {NULL}
+};
+
+/* Python heap type slots for BrownNoise. */
 static PyType_Slot BrownNoiseType_slots[] = {
     {Py_tp_dealloc, BrownNoise_dealloc},
-    {Py_tp_doc, "BrownNoise objects. Brown noise generator (-6dB/octave rolloff)."},
+    {Py_tp_doc, "Brown noise generator (-6 dB/octave rolloff)."},
     {Py_tp_traverse, BrownNoise_traverse},
     {Py_tp_clear, BrownNoise_clear},
     {Py_tp_methods, BrownNoise_methods},
     {Py_tp_members, BrownNoise_members},
+    {Py_tp_getset, BrownNoise_getset},
     {Py_tp_new, BrownNoise_new},
+    {Py_nb_multiply, BrownNoise_multiply},
     {Py_nb_add, BrownNoise_add},
     {Py_nb_subtract, BrownNoise_sub},
-    {Py_nb_multiply, BrownNoise_multiply},
     {Py_nb_true_divide, BrownNoise_div},
+    {Py_nb_inplace_multiply, BrownNoise_inplace_multiply},
     {Py_nb_inplace_add, BrownNoise_inplace_add},
     {Py_nb_inplace_subtract, BrownNoise_inplace_sub},
-    {Py_nb_inplace_multiply, BrownNoise_inplace_multiply},
     {Py_nb_inplace_true_divide, BrownNoise_inplace_div},
     {0, NULL}
 };
 
-static PyType_Spec BrownNoiseType_spec =
-{
-    "_pyo.BrownNoise_base",
-    sizeof(BrownNoise),
-    0,
-    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
-    BrownNoiseType_slots
+/* Python heap type specification for BrownNoise. */
+static PyType_Spec BrownNoiseType_spec = {
+    "_pyo.BrownNoise_base", sizeof(BrownNoise), 0,
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC, BrownNoiseType_slots
 };
 
-PyTypeObject *
-PyoCreateBrownNoiseType(PyObject *module)
+PyTypeObject *PyoCreateBrownNoiseType(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &BrownNoiseType_spec, NULL);
 }

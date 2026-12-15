@@ -25,466 +25,521 @@
 #include "streammodule.h"
 #include "dummymodule.h"
 #include "matrixmodule.h"
+#include "asigmodule.h"
+
+#include <limits.h>
 
 /*************************/
 /* MatrixStream structure */
 /*************************/
-static void
-MatrixStream_dealloc(MatrixStream* self)
+static int MatrixStream_traverse(MatrixStream *self, visitproc visit, void *arg)
 {
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_VISIT(self->owner);
+    return 0;
 }
 
-static PyObject *
-MatrixStream_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static int MatrixStream_clear(MatrixStream *self)
 {
-    MatrixStream *self;
-    MAKE_NEW_MATRIXSTREAM(self, type, NULL);
-    return (PyObject *)self;
+    self->core = NULL;
+    Py_CLEAR(self->owner);
+
+    return 0;
 }
 
-int
-MatrixStream_getWidth(MatrixStream *self)
+static void MatrixStream_dealloc(MatrixStream *self)
 {
-    return self->width;
+    pyo_GC_UNTRACK(self);
+    MatrixStream_clear(self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-int
-MatrixStream_getHeight(MatrixStream *self)
+static PyObject *MatrixStream_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
 {
-    return self->height;
+    return type->tp_alloc(type, 0);
 }
 
-/* width and height position normalized between 0 and 1 */
-MYFLT
-MatrixStream_getInterpPointFromPos(MatrixStream *self, MYFLT x, MYFLT y)
+int MatrixStream_getWidth(MatrixStream *self)
 {
-    MYFLT xpos, ypos, xfpart, yfpart, x1, x2, x3, x4;
-    int xipart, yipart;
+    return self->core ? (int)self->core->width : 0;
+}
 
-    xpos = x * self->width;
+int MatrixStream_getHeight(MatrixStream *self)
+{
+    return self->core ? (int)self->core->height : 0;
+}
 
-    if (xpos < 0)
-        xpos += self->width;
-    else if (xpos >= self->width)
-        xpos -= self->width;
+MYFLT MatrixStream_getInterpPointFromPos(MatrixStream *self, MYFLT x, MYFLT y)
+{
+    return asig_matrix_is_valid(self->core) ? asig_matrix_interpolate(self->core, x, y) : 0;
+}
 
-    if (xpos < 0 || xpos >= self->width)
+MYFLT MatrixStream_getPointFromPos(MatrixStream *self, long x, long y)
+{
+    if (!self->core || x < 0 || y < 0 || (size_t)x >= self->core->width || (size_t)y >= self->core->height)
     {
-        xpos = MYFMOD(xpos, self->width);
-        if (xpos < 0)
-            xpos += self->width;
-
-        /* Negative remainders can round up to the endpoint. */
-        if (xpos >= self->width)
-            xpos = 0;
+        return 0;
     }
 
-    ypos = y * self->height;
-
-    if (ypos < 0)
-        ypos += self->height;
-    else if (ypos >= self->height)
-        ypos -= self->height;
-
-    if (ypos < 0 || ypos >= self->height)
-    {
-        ypos = MYFMOD(ypos, self->height);
-        if (ypos < 0)
-            ypos += self->height;
-
-        /* Negative remainders can round up to the endpoint. */
-        if (ypos >= self->height)
-            ypos = 0;
-    }
-
-    xipart = (int)xpos;
-    xfpart = xpos - xipart;
-
-    yipart = (int)ypos;
-    yfpart = ypos - yipart;
-
-    x1 = self->data[yipart][xipart]; // (0, 0)
-    x2 = self->data[yipart + 1][xipart]; // (0, 1)
-    x3 = self->data[yipart][xipart + 1]; // (1, 0)
-    x4 = self->data[yipart + 1][xipart + 1]; // (1, 1)
-
-    return (x1 * (1 - yfpart) * (1 - xfpart) + x2 * yfpart * (1 - xfpart) + x3 * (1 - yfpart) * xfpart + x4 * yfpart * xfpart);
+    return asig_matrix_get(self->core, (size_t)x, (size_t)y);
 }
 
-MYFLT
-MatrixStream_getPointFromPos(MatrixStream *self, long x, long y)
-{
-    return self->data[y][x];
-}
-
-void
-MatrixStream_setData(MatrixStream *self, MYFLT **data)
-{
-    self->data = data;
-}
-
-void
-MatrixStream_setWidth(MatrixStream *self, int size)
-{
-    self->width = size;
-}
-
-void
-MatrixStream_setHeight(MatrixStream *self, int size)
-{
-    self->height = size;
-}
-
-static PyType_Slot MatrixStreamType_slots[] =
-{
+/* Python matrix-stream type slots. */
+/* Python type metadata for the migrated object. */
+static PyType_Slot MatrixStreamType_slots[] = {
     {Py_tp_dealloc, MatrixStream_dealloc},
-    {Py_tp_doc, "MatrixStream objects. For internal use only. Must never be instantiated by the user."},
+    {Py_tp_doc, "MatrixStream objects. Internal owner-backed matrix descriptors."},
+    {Py_tp_traverse, MatrixStream_traverse},
+    {Py_tp_clear, MatrixStream_clear},
     {Py_tp_new, MatrixStream_new},
     {0, NULL}
 };
 
-static PyType_Spec MatrixStreamType_spec =
-{
-    "_pyo.MatrixStream",
-    sizeof(MatrixStream),
-    0,
-    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
-    MatrixStreamType_slots
+/* Python matrix-stream type description. */
+/* Python type metadata for the migrated object. */
+static PyType_Spec MatrixStreamType_spec = {
+    "_pyo.MatrixStream", sizeof(MatrixStream), 0,
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC, MatrixStreamType_slots
 };
 
-PyTypeObject *
-PyoCreateMatrixStreamType(PyObject *module)
+PyTypeObject *PyoCreateMatrixStreamType(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &MatrixStreamType_spec, NULL);
 }
 
-/***********************/
-/* NewMatrix structure */
-/***********************/
+/* Python references around the native matrix storage owner. */
 typedef struct
 {
-    pyo_matrix_HEAD
-    int x_pointer;
-    int y_pointer;
+    PyObject_HEAD
+    PyObject *server;
+    MatrixStream *matrixstream;
+    asig_new_matrix dsp;
 } NewMatrix;
 
-MYFLT
-NewMatrix_clip(MYFLT val, MYFLT min, MYFLT max)
+static int NewMatrix_traverse(NewMatrix *self, visitproc visit, void *arg)
 {
-    if (val < min) return min;
-    else if (val > max) return max;
-    else return val;
+    Py_VISIT(self->server);
+    Py_VISIT(self->matrixstream);
+    return 0;
 }
 
-static PyObject *
-NewMatrix_recordChunkAllRow(NewMatrix *self, MYFLT *data, long datasize)
+static int NewMatrix_clear(NewMatrix *self)
 {
-    long i;
-
-    for (i = 0; i < datasize; i++)
+    if (self->matrixstream)
     {
-        self->data[self->y_pointer][self->x_pointer++] = data[i];
-
-        // Guardpoints.
-        if (self->x_pointer == 0 && self->y_pointer == 0)
-            self->data[self->height][self->width] = self->data[self->y_pointer][self->x_pointer];
-        else if (self->x_pointer == 0)
-            self->data[self->y_pointer][self->width] = self->data[self->y_pointer][self->x_pointer];
-        else if (self->y_pointer == 0)
-            self->data[self->height][self->x_pointer] = self->data[self->y_pointer][self->x_pointer];
-
-        if (self->x_pointer >= self->width)
-        {
-            self->x_pointer = 0;
-            self->y_pointer++;
-
-            if (self->y_pointer >= self->height)
-                self->y_pointer = 0;
-        }
+        self->matrixstream->core = NULL;
+        Py_CLEAR(self->matrixstream->owner);
     }
 
-    Py_RETURN_NONE;
-}
+    asig_new_matrix_destroy(&self->dsp);
+    Py_CLEAR(self->matrixstream);
+    Py_CLEAR(self->server);
 
-static int
-NewMatrix_traverse(NewMatrix *self, visitproc visit, void *arg)
-{
-    pyo_matrix_VISIT
     return 0;
 }
 
-static int
-NewMatrix_clear(NewMatrix *self)
+static void NewMatrix_dealloc(NewMatrix *self)
 {
-    pyo_matrix_CLEAR
-    return 0;
-}
-
-static void
-NewMatrix_dealloc(NewMatrix* self)
-{
-    int i;
-
     pyo_GC_UNTRACK(self);
-
-    for (i = 0; i < (self->height + 1); i++)
-    {
-        PyMem_RawFree(self->data[i]);
-    }
-
-    PyMem_RawFree(self->data);
     NewMatrix_clear(self);
-    Py_TYPE(self->matrixstream)->tp_free((PyObject*)self->matrixstream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-NewMatrix_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+/* Convert all nested values before mutation; the caller owns the prepared sample array. */
+static MYFLT *NewMatrix_parseData(PyObject *value, size_t *width, size_t *height)
 {
-    int i, j;
-    PyObject *inittmp = NULL;
-    NewMatrix *self;
-
-    self = (NewMatrix *)type->tp_alloc(type, 0);
-    if (self == NULL)
-        return NULL;
-
-    self->server = PyServer_get_server();
-    Py_INCREF(self->server);
-
-    self->x_pointer = self->y_pointer = 0;
-
-    MAKE_NEW_MATRIXSTREAM(self->matrixstream, PyoType_GetCurrent(PYO_RUNTIME_TYPE_MATRIX_STREAM), NULL);
-
-    static char *kwlist[] = {"width", "height", "init", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "ii|O", kwlist, &self->width, &self->height, &inittmp)) {
-        Py_DECREF(self);
-        return NULL;
-    }
-
-    self->data = (MYFLT **)PyMem_RawRealloc(self->data, (self->height + 1) * sizeof(MYFLT *));
-
-    for (i = 0; i < (self->height + 1); i++)
-    {
-        self->data[i] = (MYFLT *)PyMem_RawMalloc((self->width + 1) * sizeof(MYFLT));
-    }
-
-    for (i = 0; i < (self->height + 1); i++)
-    {
-        for (j = 0; j < (self->width + 1); j++)
-        {
-            self->data[i][j] = 0.0;
-        }
-    }
-
-    MatrixStream_setWidth(self->matrixstream, self->width);
-    MatrixStream_setHeight(self->matrixstream, self->height);
-
-    if (inittmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMatrix", inittmp);
-    }
-
-    MatrixStream_setData(self->matrixstream, self->data);
-
-    return (PyObject *)self;
-}
-
-static PyObject * NewMatrix_getServer(NewMatrix* self) { GET_SERVER };
-static PyObject * NewMatrix_getMatrixStream(NewMatrix* self) { GET_MATRIX_STREAM };
-static PyObject * NewMatrix_normalize(NewMatrix *self, PyObject *args, PyObject *kwds) { NORMALIZE_MATRIX };
-static PyObject * NewMatrix_setData(NewMatrix *self, PyObject *arg) { SET_MATRIX_DATA };
-static PyObject * NewMatrix_blur(NewMatrix *self) { MATRIX_BLUR };
-static PyObject * NewMatrix_boost(NewMatrix *self, PyObject *args, PyObject *kwds) { MATRIX_BOOST };
-static PyObject * NewMatrix_put(NewMatrix *self, PyObject *args, PyObject *kwds) { MATRIX_PUT };
-static PyObject * NewMatrix_get(NewMatrix *self, PyObject *args, PyObject *kwds) { MATRIX_GET };
-static PyObject * NewMatrix_getInterpolated(NewMatrix *self, PyObject *args, PyObject *kwds) { MATRIX_GET_INTERPOLATED };
-
-static PyObject *
-NewMatrix_getSize(NewMatrix *self)
-{
-    return Py_BuildValue("(ii)", self->width, self->height);
-};
-
-static int
-NewMatrix_getWidth(NewMatrix *self)
-{
-    return self->width;
-};
-
-static int
-NewMatrix_getHeight(NewMatrix *self)
-{
-    return self->height;
-};
-
-static PyObject *
-NewMatrix_getRate(NewMatrix *self)
-{
-    MYFLT sr = Pyo_CallMethod_AsDouble(self->server, "getSamplingRate");
-    \
-    return PyFloat_FromDouble(sr / self->width);
-};
-
-static PyObject *
-NewMatrix_getData(NewMatrix *self)
-{
-    int i, j;
-    PyObject *matrix, *samples;
-
-    matrix = PyList_New(self->height);
-
-    for (i = 0; i < self->height; i++)
-    {
-        samples = PyList_New(self->width);
-
-        for (j = 0; j < self->width; j++)
-        {
-            PyList_SetItem(samples, j, PyFloat_FromDouble(self->data[i][j]));
-        }
-
-        PyList_SetItem(matrix, i, samples);
-    }
-
-    return matrix;
-};
-
-static PyObject *
-NewMatrix_getViewData(NewMatrix *self)
-{
-    int i, j;
-    PyObject *matrix;
-
-    matrix = PyList_New(self->width * self->height);
-
-    for (i = 0; i < self->height; i++)
-    {
-        for (j = 0; j < self->width; j++)
-        {
-            PyList_SET_ITEM(matrix, i * self->width + j, PyFloat_FromDouble(self->data[i][j] * 128 + 128));
-        }
-    }
-
-    return matrix;
-};
-
-static PyObject *
-NewMatrix_getImageData(NewMatrix *self)
-{
-    int i, j, w3, index;
-    char value;
-    char matrix[self->width * self->height * 3];
-
-    w3 = self->width * 3;
-
-    for (i = 0; i < self->height; i++)
-    {
-        for (j = 0; j < self->width; j++)
-        {
-            value = (char)(self->data[i][j] * 128 + 128);
-            index = i * w3 + j * 3;
-            matrix[index] = matrix[index + 1] = matrix[index + 2] = value;
-        }
-    }
-
-    return PyByteArray_FromStringAndSize(matrix, self->width * self->height * 3);
-};
-
-static PyObject *
-NewMatrix_setMatrix(NewMatrix *self, PyObject *value)
-{
-    Py_ssize_t i, j, count;
-    PyObject *innerlist;
-    MYFLT *data;
-
-    if (value == NULL || !PyList_Check(value))
+    if (!PyList_Check(value))
     {
         PyErr_SetString(PyExc_TypeError, "Matrix data must be a list of rows.");
         return NULL;
     }
-    if (PyList_Size(value) != self->height)
+
+    Py_ssize_t rows = PyList_GET_SIZE(value);
+    PyObject *first = rows ? PyList_GET_ITEM(value, 0) : NULL;
+    if (!first || !PyList_Check(first))
     {
-        PyErr_SetString(PyExc_ValueError, "Matrix data must match the matrix height.");
+        PyErr_SetString(PyExc_ValueError, "Matrix data must contain nonempty rows.");
         return NULL;
     }
-    for (i = 0; i < self->height; i++)
-    {
-        innerlist = PyList_GetItem(value, i);
-        if (!PyList_Check(innerlist))
-        {
-            PyErr_SetString(PyExc_TypeError, "Each matrix row must be a list.");
-            return NULL;
-        }
-        if (PyList_Size(innerlist) != self->width)
-        {
-            PyErr_SetString(PyExc_ValueError, "Every matrix row must match the matrix width.");
-            return NULL;
-        }
-    }
-    if (self->width < 1 || self->height < 1 ||
-            self->width > PY_SSIZE_T_MAX / (Py_ssize_t)sizeof(MYFLT) / self->height)
+
+    *width = (size_t)PyList_GET_SIZE(first);
+    *height = (size_t)rows;
+    if (!asig_matrix_size_is_valid(*width, *height) || *width > PY_SSIZE_T_MAX / sizeof(MYFLT) / *height)
     {
         PyErr_SetString(PyExc_ValueError, "Matrix dimensions are invalid.");
         return NULL;
     }
-    count = (Py_ssize_t)self->width * self->height;
-    data = (MYFLT *)PyMem_RawMalloc(count * sizeof(MYFLT));
-    if (data == NULL)
-        return PyErr_NoMemory();
 
-    for (i = 0; i < self->height; i++)
+    MYFLT *data = PyMem_Malloc(*width * *height * sizeof(*data));
+    if (!data)
     {
-        innerlist = PyList_GetItem(value, i);
-        for (j = 0; j < self->width; j++)
+        PyErr_NoMemory();
+        return NULL;
+    }
+
+    for (size_t y = 0; y < *height; y++)
+    {
+        PyObject *row = PyList_GET_ITEM(value, (Py_ssize_t)y);
+        if (!PyList_Check(row) || (size_t)PyList_GET_SIZE(row) != *width)
         {
-            data[i * self->width + j] = PyFloat_AsDouble(PyList_GET_ITEM(innerlist, j));
+            PyMem_Free(data);
+            PyErr_SetString(PyExc_ValueError, "Every matrix row must have the same width.");
+            return NULL;
+        }
+
+        for (size_t x = 0; x < *width; x++)
+        {
+            data[y * *width + x] = (MYFLT)PyFloat_AsDouble(PyList_GET_ITEM(row, (Py_ssize_t)x));
             if (PyErr_Occurred())
             {
-                PyMem_RawFree(data);
+                PyMem_Free(data);
                 return NULL;
             }
         }
     }
-    for (i = 0; i < self->height; i++)
+
+    return data;
+}
+
+static PyObject *NewMatrix_setMatrix(NewMatrix *self, PyObject *value)
+{
+    size_t width, height;
+    MYFLT *data = NewMatrix_parseData(value, &width, &height);
+    if (!data)
     {
-        for (j = 0; j < self->width; j++)
-            self->data[i][j] = data[i * self->width + j];
+        return NULL;
     }
-    PyMem_RawFree(data);
+
+    if (width != self->dsp.matrix.width || height != self->dsp.matrix.height)
+    {
+        PyMem_Free(data);
+        PyErr_SetString(PyExc_ValueError, "Matrix data must match the current dimensions.");
+        return NULL;
+    }
+
+    asig_matrix_set(&self->dsp.matrix, data);
+    PyMem_Free(data);
+    Py_RETURN_NONE;
+}
+
+static PyObject *NewMatrix_setData(NewMatrix *self, PyObject *value)
+{
+    size_t width, height;
+    MYFLT *data = NewMatrix_parseData(value, &width, &height);
+    if (!data)
+    {
+        return NULL;
+    }
+
+    asig_status status = asig_new_matrix_replace(&self->dsp, width, height, data);
+    PyMem_Free(data);
+    if (status != ASIG_OK)
+    {
+        return PyErr_NoMemory();
+    }
 
     Py_RETURN_NONE;
 }
 
-static PyObject *
-NewMatrix_genSineTerrain(NewMatrix *self, PyObject *args, PyObject *kwds)
+static PyObject *NewMatrix_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
 {
-    int i, j;
-    MYFLT xfreq, xphase, xsize;
-    MYFLT freq = 1;
-    MYFLT phase = 0.0625;
-    static char *kwlist[] = {"freq", "phase", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, TYPE__FF, kwlist, &freq, &phase))
-        return PyLong_FromLong(-1);
-
-    xfreq = TWOPI * freq;
-    xsize = 1.0 / self->width;
-
-    for (i = 0; i < self->height; i++)
+    Py_ssize_t width, height;
+    PyObject *initial = NULL;
+    static char *keywords[] = {"width", "height", "init", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "nn|O", keywords, &width, &height, &initial))
     {
-        xphase = MYSIN(i * phase);
+        return NULL;
+    }
 
-        for (j = 0; j < self->width; j++)
+    if (width <= 0 || height <= 0 || !asig_matrix_size_is_valid((size_t)width, (size_t)height))
+    {
+        PyErr_SetString(PyExc_ValueError, "Matrix dimensions must be positive and representable.");
+        return NULL;
+    }
+
+    NewMatrix *self = (NewMatrix *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        return NULL;
+    }
+
+    self->server = PyServer_get_server();
+    if (!self->server)
+    {
+        PyErr_SetString(PyExc_RuntimeError, "No current server.");
+        Py_DECREF(self);
+        return NULL;
+    }
+
+    Py_INCREF(self->server);
+    if (asig_new_matrix_init(&self->dsp, (size_t)width, (size_t)height, NULL) != ASIG_OK)
+    {
+        Py_DECREF(self);
+        return PyErr_NoMemory();
+    }
+
+    self->matrixstream = (MatrixStream *)MatrixStream_new(
+        PyoType_GetCurrent(PYO_RUNTIME_TYPE_MATRIX_STREAM), NULL, NULL);
+    if (!self->matrixstream)
+    {
+        Py_DECREF(self);
+        return NULL;
+    }
+
+    self->matrixstream->core = &self->dsp.matrix;
+    Py_INCREF(self);
+    self->matrixstream->owner = (PyObject *)self;
+    if (initial)
+    {
+        PyObject *result = NewMatrix_setMatrix(self, initial);
+        if (!result)
         {
-            self->data[i][j] = MYSIN(xfreq * j * xsize + xphase);
+            NewMatrix_clear(self);
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
+    }
+
+    return (PyObject *)self;
+}
+
+static PyObject *NewMatrix_getServer(NewMatrix *self)
+{
+    GET_SERVER
+}
+
+static PyObject *NewMatrix_getMatrixStream(NewMatrix *self)
+{
+    GET_MATRIX_STREAM
+}
+
+static PyObject *NewMatrix_getSize(NewMatrix *self)
+{
+    return Py_BuildValue("(nn)", (Py_ssize_t)self->dsp.matrix.width, (Py_ssize_t)self->dsp.matrix.height);
+}
+
+static PyObject *NewMatrix_getRate(NewMatrix *self)
+{
+    MYFLT rate = (MYFLT)asig_server_get_sample_rate(&((Server *)self->server)->dsp);
+    return PyFloat_FromDouble(rate / (MYFLT)self->dsp.matrix.width);
+}
+
+static PyObject *NewMatrix_getData(NewMatrix *self)
+{
+    asig_matrix *matrix = &self->dsp.matrix;
+    PyObject *data = PyList_New((Py_ssize_t)matrix->height);
+    if (!data)
+    {
+        return NULL;
+    }
+
+    for (size_t y = 0; y < matrix->height; y++)
+    {
+        PyObject *row = PyList_New((Py_ssize_t)matrix->width);
+        if (!row)
+        {
+            Py_DECREF(data);
+            return NULL;
+        }
+
+        PyList_SET_ITEM(data, (Py_ssize_t)y, row);
+        for (size_t x = 0; x < matrix->width; x++)
+        {
+            PyObject *value = PyFloat_FromDouble(matrix->data[y][x]);
+            if (!value)
+            {
+                Py_DECREF(data);
+                return NULL;
+            }
+
+            PyList_SET_ITEM(row, (Py_ssize_t)x, value);
         }
     }
 
+    return data;
+}
+
+static PyObject *NewMatrix_getViewData(NewMatrix *self)
+{
+    asig_matrix *matrix = &self->dsp.matrix;
+    PyObject *data = PyList_New((Py_ssize_t)(matrix->width * matrix->height));
+    if (!data)
+    {
+        return NULL;
+    }
+
+    for (size_t y = 0; y < matrix->height; y++)
+    {
+        for (size_t x = 0; x < matrix->width; x++)
+        {
+            PyObject *value = PyFloat_FromDouble(matrix->data[y][x] * 128 + 128);
+            if (!value)
+            {
+                Py_DECREF(data);
+                return NULL;
+            }
+
+            PyList_SET_ITEM(data, (Py_ssize_t)(y * matrix->width + x), value);
+        }
+    }
+
+    return data;
+}
+
+static PyObject *NewMatrix_getImageData(NewMatrix *self)
+{
+    asig_matrix *matrix = &self->dsp.matrix;
+    size_t count = matrix->width * matrix->height;
+    if (count > PY_SSIZE_T_MAX / 3)
+    {
+        PyErr_SetString(PyExc_OverflowError, "Matrix image is too large.");
+        return NULL;
+    }
+
+    PyObject *image = PyByteArray_FromStringAndSize(NULL, (Py_ssize_t)(count * 3));
+    if (!image)
+    {
+        return NULL;
+    }
+
+    unsigned char *bytes = (unsigned char *)PyByteArray_AS_STRING(image);
+    for (size_t y = 0; y < matrix->height; y++)
+    {
+        for (size_t x = 0; x < matrix->width; x++)
+        {
+            MYFLT scaled = matrix->data[y][x] * 128 + 128;
+            double value = isfinite(scaled) ? fmod(trunc(scaled), 256) : 0;
+            unsigned char pixel = (unsigned char)(value < 0 ? value + 256 : value);
+            size_t index = (y * matrix->width + x) * 3;
+            bytes[index] = bytes[index + 1] = bytes[index + 2] = pixel;
+        }
+    }
+
+    return image;
+}
+
+static PyObject *NewMatrix_normalize(NewMatrix *self, PyObject *args, PyObject *kwds)
+{
+    MYFLT level = (MYFLT).99;
+    static char *keywords[] = {"level", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, TYPE_F, keywords, &level))
+    {
+        return NULL;
+    }
+
+    asig_matrix_normalize(&self->dsp.matrix, level);
     Py_RETURN_NONE;
 }
 
+static PyObject *NewMatrix_blur(NewMatrix *self)
+{
+    size_t count = asig_matrix_blur_scratch_size(&self->dsp.matrix);
+    if (count == 0)
+    {
+        Py_RETURN_NONE;
+    }
+
+    MYFLT *scratch = PyMem_Malloc(count * sizeof(*scratch));
+    if (!scratch)
+    {
+        return PyErr_NoMemory();
+    }
+
+    asig_matrix_blur(&self->dsp.matrix, scratch);
+    PyMem_Free(scratch);
+    Py_RETURN_NONE;
+}
+
+static PyObject *NewMatrix_boost(NewMatrix *self, PyObject *args, PyObject *kwds)
+{
+    MYFLT minimum = -1, maximum = 1, boost = (MYFLT).01;
+    static char *keywords[] = {"min", "max", "boost", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, TYPE__FFF, keywords, &minimum, &maximum, &boost))
+    {
+        return NULL;
+    }
+
+    if (minimum > maximum)
+    {
+        PyErr_SetString(PyExc_ValueError, "Minimum cannot exceed maximum.");
+        return NULL;
+    }
+
+    asig_matrix_boost(&self->dsp.matrix, minimum, maximum, boost);
+    Py_RETURN_NONE;
+}
+
+static PyObject *NewMatrix_put(NewMatrix *self, PyObject *args, PyObject *kwds)
+{
+    MYFLT value;
+    Py_ssize_t x = 0, y = 0;
+    static char *keywords[] = {"value", "x", "y", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, TYPE_F "|nn", keywords, &value, &x, &y))
+    {
+        return NULL;
+    }
+
+    if (x < 0 || y < 0 || (size_t)x >= self->dsp.matrix.width || (size_t)y >= self->dsp.matrix.height)
+    {
+        PyErr_SetString(PyExc_TypeError, "Position outside matrix boundaries.");
+        return NULL;
+    }
+
+    asig_matrix_put(&self->dsp.matrix, (size_t)x, (size_t)y, value);
+    Py_RETURN_NONE;
+}
+
+static PyObject *NewMatrix_get(NewMatrix *self, PyObject *args, PyObject *kwds)
+{
+    Py_ssize_t x, y;
+    static char *keywords[] = {"x", "y", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "nn", keywords, &x, &y))
+    {
+        return NULL;
+    }
+
+    if (x < 0 || y < 0 || (size_t)x >= self->dsp.matrix.width || (size_t)y >= self->dsp.matrix.height)
+    {
+        PyErr_SetString(PyExc_TypeError, "Position outside matrix boundaries.");
+        return NULL;
+    }
+
+    return PyFloat_FromDouble(asig_matrix_get(&self->dsp.matrix, (size_t)x, (size_t)y));
+}
+
+static PyObject *NewMatrix_getInterpolated(NewMatrix *self, PyObject *args, PyObject *kwds)
+{
+    MYFLT x = 0, y = 0;
+    static char *keywords[] = {"x", "y", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, TYPE__FF, keywords, &x, &y))
+    {
+        return NULL;
+    }
+
+    if (!isfinite(x) || !isfinite(y) || x < 0 || y < 0 || x > 1 || y > 1)
+    {
+        PyErr_SetString(PyExc_TypeError, "Position outside normalized matrix boundaries.");
+        return NULL;
+    }
+
+    return PyFloat_FromDouble(asig_matrix_interpolate(&self->dsp.matrix, x, y));
+}
+
+static PyObject *NewMatrix_genSineTerrain(NewMatrix *self, PyObject *args, PyObject *kwds)
+{
+    MYFLT frequency = 1, phase = (MYFLT).0625;
+    static char *keywords[] = {"freq", "phase", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, TYPE__FF, keywords, &frequency, &phase))
+    {
+        return NULL;
+    }
+
+    asig_matrix_sine_terrain(&self->dsp.matrix, frequency, phase);
+    Py_RETURN_NONE;
+}
+
+/* Python type metadata for the migrated object. */
 static PyMemberDef NewMatrix_members[] =
 {
     {"server", T_OBJECT_EX, offsetof(NewMatrix, server), 0, "Pyo server."},
@@ -492,6 +547,7 @@ static PyMemberDef NewMatrix_members[] =
     {NULL}  /* Sentinel */
 };
 
+/* Python type metadata for the migrated object. */
 static PyMethodDef NewMatrix_methods[] =
 {
     {"getServer", (PyCFunction)NewMatrix_getServer, METH_NOARGS, "Returns server object."},
@@ -513,6 +569,7 @@ static PyMethodDef NewMatrix_methods[] =
     {NULL}  /* Sentinel */
 };
 
+/* Python type metadata for the migrated object. */
 static PyType_Slot NewMatrixType_slots[] =
 {
     {Py_tp_dealloc, NewMatrix_dealloc},
@@ -525,6 +582,7 @@ static PyType_Slot NewMatrixType_slots[] =
     {0, NULL}
 };
 
+/* Python type metadata for the migrated object. */
 static PyType_Spec NewMatrixType_spec =
 {
     "_pyo.NewMatrix_base",
@@ -534,8 +592,7 @@ static PyType_Spec NewMatrixType_spec =
     NewMatrixType_slots
 };
 
-PyTypeObject *
-PyoCreateNewMatrixType(PyObject *module)
+PyTypeObject *PyoCreateNewMatrixType(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &NewMatrixType_spec, NULL);
 }
@@ -543,225 +600,321 @@ PyoCreateNewMatrixType(PyObject *module)
 /******************************/
 /* MatrixRec object definition */
 /******************************/
+/* Python lifetime references around native one-shot matrix recording state. */
 typedef struct
 {
-    pyo_audio_HEAD
+    asig_audio_HEAD
     PyObject *input;
     Stream *input_stream;
-    NewMatrix *matrix;
-    int pointer;
-    int active;
-    int delay;
-    int delayCount;
-    MYFLT fadetime;
-    MYFLT fadeInSample;
-    MYFLT *trigsBuffer;
+    PyObject *matrix;
+    MatrixStream *matrix_stream;
     TriggerStream *trig_stream;
+    asig_matrix_rec dsp;
 } MatrixRec;
 
-static void
-MatrixRec_compute_next_data_frame(MatrixRec *self)
+static void MatrixRec_compute_next_data_frame(MatrixRec *self)
 {
-    int i, num, num2, upBound;
-    MYFLT val;
-    int width = NewMatrix_getWidth((NewMatrix *)self->matrix);
-    int height = NewMatrix_getHeight((NewMatrix *)self->matrix);
-    int size = width * height;
-
-    int off = self->delay - self->delayCount;
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        self->trigsBuffer[i] = 0.0;
-    }
-
-    if ((size - self->pointer) >= self->bufsize)
-        num = self->bufsize;
-    else
-    {
-        num = size - self->pointer;
-
-        if (self->active == 1)
-        {
-            if (num <= 0)
-                self->trigsBuffer[0] = 1.0;
-            else
-                self->trigsBuffer[num - 1] = 1.0;
-
-            self->active = 0;
-        }
-    }
-
-    if (self->pointer < size)
-    {
-        upBound = size - self->fadeInSample;
-
-        if (off == 0)
-            num2 = num;
-        else if ((num - off) <= 0)
-            num2 = 0;
-        else
-            num2 = num - off;
-
-        MYFLT buffer[num2];
-        memset(&buffer, 0, sizeof(buffer));
-        MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-        for (i = 0; i < num; i++)
-        {
-            if (self->delayCount < self->delay)
-            {
-                self->delayCount++;
-            }
-            else
-            {
-                if (self->pointer < self->fadeInSample)
-                    val = self->pointer / self->fadeInSample;
-                else if (self->pointer > upBound)
-                    val = (size - self->pointer) / self->fadeInSample;
-                else
-                    val = 1.;
-
-                buffer[i - off] = in[i] * val;
-                self->pointer++;
-            }
-        }
-
-        NewMatrix_recordChunkAllRow((NewMatrix *)self->matrix, buffer, num2);
-    }
+    asig_matrix_rec_process(&self->dsp);
 }
 
-static int
-MatrixRec_traverse(MatrixRec *self, visitproc visit, void *arg)
+static int MatrixRec_traverse(MatrixRec *self, visitproc visit, void *arg)
 {
-    pyo_VISIT
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
     Py_VISIT(self->input);
+    Py_VISIT(self->input_stream);
     Py_VISIT(self->matrix);
+    Py_VISIT(self->matrix_stream);
+    Py_VISIT(self->trig_stream);
     return 0;
 }
 
-static int
-MatrixRec_clear(MatrixRec *self)
+static int MatrixRec_clear(MatrixRec *self)
 {
-    pyo_CLEAR
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    if (self->trig_stream)
+    {
+        self->trig_stream->data = NULL;
+        Py_CLEAR(self->trig_stream->owner);
+    }
+
+    asig_matrix_rec_destroy(&self->dsp);
+    Py_CLEAR(self->trig_stream);
+    Py_CLEAR(self->input_stream);
     Py_CLEAR(self->input);
+    Py_CLEAR(self->matrix_stream);
     Py_CLEAR(self->matrix);
+    Py_CLEAR(self->server);
     return 0;
 }
 
-static void
-MatrixRec_dealloc(MatrixRec* self)
+static void MatrixRec_dealloc(MatrixRec *self)
 {
-    pyo_DEALLOC
-    PyMem_RawFree(self->trigsBuffer);
+    pyo_GC_UNTRACK(self);
     MatrixRec_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self->trig_stream)->tp_free((PyObject*)self->trig_stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-MatrixRec_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject *MatrixRec_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
 {
-    int i;
-    PyObject *inputtmp, *input_streamtmp, *matrixtmp;
-    MatrixRec *self;
-    self = (MatrixRec *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    PyObject *input, *matrix;
+    MYFLT fade_time = 0;
+    int delay = 0;
+    static char *keywords[] = {"input", "matrix", "fadetime", "delay", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, TYPE_OO_FI, keywords, &input, &matrix, &fade_time, &delay))
+    {
         return NULL;
+    }
 
-    self->pointer = 0;
-    self->active = 1;
-    self->fadetime = 0.;
-    self->delay = self->delayCount = 0;
+    if (delay < 0 || !isfinite(fade_time) || fade_time < 0)
+    {
+        PyErr_SetString(PyExc_ValueError, "Delay and fade time must be nonnegative and fade time finite.");
+        return NULL;
+    }
 
-    INIT_OBJECT_COMMON
+    MatrixRec *self = (MatrixRec *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        return NULL;
+    }
 
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(MatrixRec_compute_next_data_frame));
-
-    static char *kwlist[] = {"input", "matrix", "fadetime", "delay", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, TYPE_OO_FI, kwlist, &inputtmp, &matrixtmp, &self->fadetime, &self->delay)) {
+    INIT_OBJECT_COMMON_DSP
+    self->matrix_stream = Asig_GetMatrix(matrix);
+    if (!self->matrix_stream)
+    {
         Py_DECREF(self);
         return NULL;
     }
 
-    INIT_INPUT_STREAM
-
-    self->matrix = (NewMatrix *)matrixtmp;
-    Py_INCREF(self->matrix);
-
-    PYO_ADD_STREAM_OR_RETURN_NULL(self);
-
-    self->trigsBuffer = (MYFLT *)PyMem_RawRealloc(self->trigsBuffer, self->bufsize * sizeof(MYFLT));
-
-    for (i = 0; i < self->bufsize; i++)
+    int frames = asig_server_get_buffer_size(&((Server *)self->server)->dsp);
+    self->input_stream = Asig_GetStream(input, frames);
+    if (!self->input_stream)
     {
-        self->trigsBuffer[i] = 0.0;
+        Py_DECREF(self);
+        return NULL;
     }
 
-    MAKE_NEW_TRIGGER_STREAM(self->trig_stream, PyoType_GetCurrent(PYO_RUNTIME_TYPE_TRIGGER_STREAM), NULL);
-    TriggerStream_setData(self->trig_stream, self->trigsBuffer);
+    Py_INCREF(input);
+    self->input = input;
+    Py_INCREF(matrix);
+    self->matrix = matrix;
+    asig_status status = asig_matrix_rec_init_from_server(&self->dsp,
+        &((Server *)self->server)->dsp, self->matrix_stream->core, self->input_stream->core,
+        fade_time, (size_t)delay, NULL);
+    if (status != ASIG_OK)
+    {
+        if (status == ASIG_OUT_OF_MEMORY)
+        {
+            PyErr_NoMemory();
+        }
+        else
+        {
+            PyErr_SetString(PyExc_ValueError, "Invalid matrix recorder configuration.");
+        }
 
-    int width = NewMatrix_getWidth((NewMatrix *)self->matrix);
-    int height = NewMatrix_getHeight((NewMatrix *)self->matrix);
-    int size = width * height;
+        Py_DECREF(self);
+        return NULL;
+    }
 
-    if ((self->fadetime * self->sr) > (size * 0.5))
-        self->fadetime = size * 0.5 / self->sr;
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(MatrixRec_compute_next_data_frame));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    PyTypeObject *trigger_type = PyoType_GetCurrent(PYO_RUNTIME_TYPE_TRIGGER_STREAM);
+    self->trig_stream = (TriggerStream *)trigger_type->tp_alloc(trigger_type, 0);
+    if (!self->trig_stream)
+    {
+        Py_DECREF(self);
+        return NULL;
+    }
 
-    self->fadeInSample = roundf(self->fadetime * self->sr + 0.5);
-
+    self->trig_stream->data = self->dsp.triggers;
+    PYO_ADD_STREAM_OR_RETURN_NULL(self);
     return (PyObject *)self;
 }
 
-static PyObject * MatrixRec_getServer(MatrixRec* self) { GET_SERVER };
-static PyObject * MatrixRec_getStream(MatrixRec* self) { GET_STREAM };
-static PyObject * MatrixRec_getTriggerStream(MatrixRec* self) { GET_TRIGGER_STREAM };
-
-static PyObject * MatrixRec_play(MatrixRec *self, PyObject *args, PyObject *kwds)
+static PyObject *MatrixRec_getServer(MatrixRec *self)
 {
-    self->pointer = 0;
-    self->active = 1;
-    self->delayCount = 0;
-    PLAY
-};
+    GET_SERVER
+}
 
-static PyObject * MatrixRec_stop(MatrixRec *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject *
-MatrixRec_setMatrix(MatrixRec *self, PyObject *arg)
+static PyObject *MatrixRec_getStream(MatrixRec *self)
 {
-    ASSERT_ARG_NOT_NULL
+    GET_STREAM
+}
 
-    Py_DECREF(self->matrix);
-    self->matrix = (NewMatrix *)arg;
-    Py_INCREF(self->matrix);
+static PyObject *MatrixRec_getTriggerStream(MatrixRec *self)
+{
+    if (!self->trig_stream)
+    {
+        PyErr_SetString(PyExc_RuntimeError, "Trigger stream is unavailable.");
+        return NULL;
+    }
 
+    if (!self->trig_stream->owner)
+    {
+        Py_INCREF(self);
+        self->trig_stream->owner = (PyObject *)self;
+    }
+
+    Py_INCREF(self->trig_stream);
+    return (PyObject *)self->trig_stream;
+}
+
+static PyObject *MatrixRec_play(MatrixRec *self, PyObject *args, PyObject *kwds)
+{
+    PyObject *result = Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 0);
+    if (result)
+    {
+        asig_matrix_rec_reset(&self->dsp);
+    }
+
+    return result;
+}
+
+static PyObject *MatrixRec_stop(MatrixRec *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Stop(&self->dsp.base, args, kwds);
+}
+
+static PyObject *MatrixRec_setMatrix(MatrixRec *self, PyObject *arg)
+{
+    MatrixStream *next = Asig_GetMatrix(arg);
+    if (!next)
+    {
+        return NULL;
+    }
+
+    if (asig_matrix_rec_set_matrix(&self->dsp, next->core) != ASIG_OK)
+    {
+        Py_DECREF(next);
+        PyErr_SetString(PyExc_ValueError, "Invalid recording matrix.");
+        return NULL;
+    }
+
+    Py_INCREF(arg);
+    Py_XSETREF(self->matrix_stream, next);
+    Py_XSETREF(self->matrix, arg);
     Py_RETURN_NONE;
 }
 
+static PyObject *MatrixRec_setInput(MatrixRec *self, PyObject *arg)
+{
+    Stream *next = Asig_GetStream(arg, self->dsp.base.bufsize);
+    if (!next)
+    {
+        return NULL;
+    }
+
+    if (asig_matrix_rec_set_input(&self->dsp, next->core) != ASIG_OK)
+    {
+        Py_DECREF(next);
+        PyErr_SetString(PyExc_ValueError, "Invalid recording input.");
+        return NULL;
+    }
+
+    Py_INCREF(arg);
+    Py_XSETREF(self->input_stream, next);
+    Py_XSETREF(self->input, arg);
+    Py_RETURN_NONE;
+}
+
+static PyObject *MatrixRec_get_input(MatrixRec *self, void *closure)
+{
+    (void)closure;
+    Py_INCREF(self->input);
+    return self->input;
+}
+
+static int MatrixRec_set_input(MatrixRec *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete a recording connection.");
+        return -1;
+    }
+
+    PyObject *result = MatrixRec_setInput(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+    return 0;
+}
+
+static PyObject *MatrixRec_get_matrix(MatrixRec *self, void *closure)
+{
+    (void)closure;
+    Py_INCREF(self->matrix);
+    return self->matrix;
+}
+
+static int MatrixRec_set_matrix(MatrixRec *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete a recording connection.");
+        return -1;
+    }
+
+    PyObject *result = MatrixRec_setMatrix(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+    return 0;
+}
+
+static PyObject *MatrixRec_get_trigger(MatrixRec *self, void *closure)
+{
+    (void)closure;
+    return MatrixRec_getTriggerStream(self);
+}
+
+/* Python properties commit native connections before releasing replaced sources. */
+static PyGetSetDef MatrixRec_getset[] = {
+    {"matrix", (getter)MatrixRec_get_matrix, (setter)MatrixRec_set_matrix, NULL, NULL},
+    {"input", (getter)MatrixRec_get_input, (setter)MatrixRec_set_input, NULL, NULL},
+    {"trig_stream", (getter)MatrixRec_get_trigger, NULL, NULL, NULL},
+    {NULL}
+};
+
+/* Python type metadata for the migrated object. */
 static PyMemberDef MatrixRec_members[] =
 {
     {"server", T_OBJECT_EX, offsetof(MatrixRec, server), 0, "Pyo server."},
     {"stream", T_OBJECT_EX, offsetof(MatrixRec, stream), 0, "Stream object."},
-    {"trig_stream", T_OBJECT_EX, offsetof(MatrixRec, trig_stream), 0, "Trigger Stream object."},
-    {"input", T_OBJECT_EX, offsetof(MatrixRec, input), 0, "Input sound object."},
-    {"matrix", T_OBJECT_EX, offsetof(MatrixRec, matrix), 0, "matrix to record in."},
     {NULL}  /* Sentinel */
 };
 
+/* Python type metadata for the migrated object. */
 static PyMethodDef MatrixRec_methods[] =
 {
     {"getServer", (PyCFunction)MatrixRec_getServer, METH_NOARGS, "Returns server object."},
     {"_getStream", (PyCFunction)MatrixRec_getStream, METH_NOARGS, "Returns stream object."},
     {"_getTriggerStream", (PyCFunction)MatrixRec_getTriggerStream, METH_NOARGS, "Returns trigger stream object."},
+    {"setInput", (PyCFunction)MatrixRec_setInput, METH_O, "Replace the recording source."},
     {"setMatrix", (PyCFunction)MatrixRec_setMatrix, METH_O, "Sets a new Matrix."},
     {"play", (PyCFunction)MatrixRec_play, METH_VARARGS | METH_KEYWORDS, "Starts computing without sending sound to soundcard."},
     {"stop", (PyCFunction)MatrixRec_stop, METH_VARARGS | METH_KEYWORDS, "Stops computing."},
     {NULL}  /* Sentinel */
 };
 
+/* Python type metadata for the migrated object. */
 static PyType_Slot MatrixRecType_slots[] =
 {
     {Py_tp_dealloc, MatrixRec_dealloc},
@@ -770,10 +923,12 @@ static PyType_Slot MatrixRecType_slots[] =
     {Py_tp_clear, MatrixRec_clear},
     {Py_tp_methods, MatrixRec_methods},
     {Py_tp_members, MatrixRec_members},
+    {Py_tp_getset, MatrixRec_getset},
     {Py_tp_new, MatrixRec_new},
     {0, NULL}
 };
 
+/* Python type metadata for the migrated object. */
 static PyType_Spec MatrixRecType_spec =
 {
     "_pyo.MatrixRec_base",
@@ -783,8 +938,7 @@ static PyType_Spec MatrixRecType_spec =
     MatrixRecType_slots
 };
 
-PyTypeObject *
-PyoCreateMatrixRecType(PyObject *module)
+PyTypeObject *PyoCreateMatrixRecType(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &MatrixRecType_spec, NULL);
 }
@@ -792,168 +946,349 @@ PyoCreateMatrixRecType(PyObject *module)
 /******************************/
 /* MatrixRecLoop object definition */
 /******************************/
+/* Translate native preparation/connection errors without committing Python owners. */
+static int matrix_writer_error(asig_status status)
+{
+    if (status == ASIG_OK)
+    {
+        return 0;
+    }
+
+    if (status == ASIG_OUT_OF_MEMORY)
+    {
+        PyErr_NoMemory();
+    }
+    else
+    {
+        PyErr_SetString(PyExc_ValueError, "Invalid matrix writer configuration, dimensions or source connection.");
+    }
+
+    return -1;
+}
+
+/* Retained matrix/input/trigger owners and concrete native looping recorder. */
 typedef struct
 {
-    pyo_audio_HEAD
+    PyObject_HEAD
+    PyObject *server;
+    Stream *stream;
     PyObject *input;
     Stream *input_stream;
-    NewMatrix *matrix;
-    int pointer;
-    MYFLT *trigsBuffer;
+    PyObject *matrix;
+    MatrixStream *matrix_stream;
     TriggerStream *trig_stream;
+    asig_matrix_rec_loop dsp;
 } MatrixRecLoop;
 
-static void
-MatrixRecLoop_compute_next_data_frame(MatrixRecLoop *self)
+static void MatrixRecLoop_compute_next_data_frame(MatrixRecLoop *self)
 {
-    int i;
-    int width = NewMatrix_getWidth((NewMatrix *)self->matrix);
-    int height = NewMatrix_getHeight((NewMatrix *)self->matrix);
-    int size = width * height;
+    asig_matrix_rec_loop_process(&self->dsp);
+}
 
-    MYFLT buffer[self->bufsize];
-    memset(&buffer, 0, sizeof(buffer));
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
+static int MatrixRecLoop_traverse(MatrixRecLoop *self, visitproc visit, void *arg)
+{
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->input);
+    Py_VISIT(self->input_stream);
+    Py_VISIT(self->matrix);
+    Py_VISIT(self->matrix_stream);
+    Py_VISIT(self->trig_stream);
 
-    for (i = 0; i < self->bufsize; i++)
+    return 0;
+}
+
+static int MatrixRecLoop_clear(MatrixRecLoop *self)
+{
+    if (self->server && self->stream)
     {
-        self->trigsBuffer[i] = 0.0;
-        buffer[i] = in[i];
-
-        if (self->pointer++ >= size)
-        {
-            self->pointer = 0;
-            self->trigsBuffer[i] = 1.0;
-        }
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
     }
 
-    NewMatrix_recordChunkAllRow((NewMatrix *)self->matrix, buffer, self->bufsize);
-}
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
 
-static int
-MatrixRecLoop_traverse(MatrixRecLoop *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->input);
-    Py_VISIT(self->matrix);
-    return 0;
-}
+    if (self->trig_stream)
+    {
+        self->trig_stream->data = NULL;
+        Py_CLEAR(self->trig_stream->owner);
+    }
 
-static int
-MatrixRecLoop_clear(MatrixRecLoop *self)
-{
-    pyo_CLEAR
+    asig_matrix_rec_loop_destroy(&self->dsp);
+    Py_CLEAR(self->trig_stream);
+    Py_CLEAR(self->input_stream);
     Py_CLEAR(self->input);
+    Py_CLEAR(self->matrix_stream);
     Py_CLEAR(self->matrix);
+    Py_CLEAR(self->server);
+
     return 0;
 }
 
-static void
-MatrixRecLoop_dealloc(MatrixRecLoop* self)
+static void MatrixRecLoop_dealloc(MatrixRecLoop *self)
 {
-    pyo_DEALLOC
-    PyMem_RawFree(self->trigsBuffer);
+    pyo_GC_UNTRACK(self);
     MatrixRecLoop_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self->trig_stream)->tp_free((PyObject*)self->trig_stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-MatrixRecLoop_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject *MatrixRecLoop_getServer(MatrixRecLoop *self)
 {
-    int i;
-    PyObject *inputtmp, *input_streamtmp, *matrixtmp;
-    MatrixRecLoop *self;
-    self = (MatrixRecLoop *)type->tp_alloc(type, 0);
-    if (self == NULL)
-        return NULL;
+    GET_SERVER
+}
 
-    self->pointer = 0;
+static PyObject *MatrixRecLoop_getStream(MatrixRecLoop *self)
+{
+    GET_STREAM
+}
 
-    INIT_OBJECT_COMMON
-
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(MatrixRecLoop_compute_next_data_frame));
-
-    static char *kwlist[] = {"input", "matrix", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "OO", kwlist, &inputtmp, &matrixtmp)) {
-        Py_DECREF(self);
+static PyObject *MatrixRecLoop_getTriggerStream(MatrixRecLoop *self)
+{
+    if (!self->trig_stream)
+    {
+        PyErr_SetString(PyExc_RuntimeError, "Trigger stream is unavailable.");
         return NULL;
     }
 
-    INIT_INPUT_STREAM
+    if (!self->trig_stream->owner)
+    {
+        Py_INCREF(self);
+        self->trig_stream->owner = (PyObject *)self;
+    }
 
-    self->matrix = (NewMatrix *)matrixtmp;
+    Py_INCREF(self->trig_stream);
+
+    return (PyObject *)self->trig_stream;
+}
+
+static PyObject *MatrixRecLoop_setMatrix(MatrixRecLoop *self, PyObject *arg)
+{
+    MatrixStream *next = Asig_GetMatrix(arg);
+    if (!next)
+    {
+        return NULL;
+    }
+
+    if (asig_matrix_rec_loop_set_matrix(&self->dsp, next->core) != ASIG_OK)
+    {
+        Py_DECREF(next);
+        PyErr_SetString(PyExc_ValueError, "Invalid recording matrix.");
+        return NULL;
+    }
+
+    Py_INCREF(arg);
+    Py_XSETREF(self->matrix_stream, next);
+    Py_XSETREF(self->matrix, arg);
+    Py_RETURN_NONE;
+}
+
+static PyObject *MatrixRecLoop_setInput(MatrixRecLoop *self, PyObject *arg)
+{
+    Stream *next = Asig_GetStream(arg, self->dsp.base.bufsize);
+    if (!next)
+    {
+        return NULL;
+    }
+
+    if (asig_matrix_rec_loop_set_input(&self->dsp, next->core) != ASIG_OK)
+    {
+        Py_DECREF(next);
+        PyErr_SetString(PyExc_ValueError, "Invalid recording input.");
+        return NULL;
+    }
+
+    Py_INCREF(arg);
+    Py_XSETREF(self->input_stream, next);
+    Py_XSETREF(self->input, arg);
+    Py_RETURN_NONE;
+}
+
+static PyObject *MatrixRecLoop_get_input(MatrixRecLoop *self, void *closure)
+{
+    (void)closure;
+    Py_INCREF(self->input);
+
+    return self->input;
+}
+
+static int MatrixRecLoop_set_input(MatrixRecLoop *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete a recording connection.");
+        return -1;
+    }
+
+    PyObject *result = MatrixRecLoop_setInput(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *MatrixRecLoop_get_matrix(MatrixRecLoop *self, void *closure)
+{
+    (void)closure;
     Py_INCREF(self->matrix);
 
-    PYO_ADD_STREAM_OR_RETURN_NULL(self);
+    return self->matrix;
+}
 
-    self->trigsBuffer = (MYFLT *)PyMem_RawRealloc(self->trigsBuffer, self->bufsize * sizeof(MYFLT));
-
-    for (i = 0; i < self->bufsize; i++)
+static int MatrixRecLoop_set_matrix(MatrixRecLoop *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
     {
-        self->trigsBuffer[i] = 0.0;
+        PyErr_SetString(PyExc_TypeError, "Cannot delete a recording connection.");
+        return -1;
     }
 
-    MAKE_NEW_TRIGGER_STREAM(self->trig_stream, PyoType_GetCurrent(PYO_RUNTIME_TYPE_TRIGGER_STREAM), NULL);
-    TriggerStream_setData(self->trig_stream, self->trigsBuffer);
+    PyObject *result = MatrixRecLoop_setMatrix(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *MatrixRecLoop_get_trigger(MatrixRecLoop *self, void *closure)
+{
+    (void)closure;
+
+    return MatrixRecLoop_getTriggerStream(self);
+}
+
+static PyObject *MatrixRecLoop_stop(MatrixRecLoop *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Stop(&self->dsp.base, args, kwds);
+}
+
+static PyObject *MatrixRecLoop_play(MatrixRecLoop *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 0);
+}
+
+static PyObject *MatrixRecLoop_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+{
+    PyObject *input, *matrix;
+    /* Existing looping recorder constructor keywords. */
+    static char *keywords[] = {"input", "matrix", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "OO", keywords, &input, &matrix))
+    {
+        return NULL;
+    }
+
+    MatrixRecLoop *self = (MatrixRecLoop *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        return NULL;
+    }
+
+    INIT_OBJECT_COMMON_DSP
+    asig_server *server = &((Server *)self->server)->dsp;
+    self->matrix_stream = Asig_GetMatrix(matrix);
+    if (!self->matrix_stream)
+    {
+        Py_DECREF(self);
+
+        return NULL;
+    }
+
+    self->input_stream = Asig_GetStream(input, asig_server_get_buffer_size(server));
+    if (!self->input_stream)
+    {
+        Py_DECREF(self);
+
+        return NULL;
+    }
+
+    self->matrix = Py_NewRef(matrix);
+    self->input = Py_NewRef(input);
+    if (matrix_writer_error(asig_matrix_rec_loop_init_from_server(
+        &self->dsp,
+        server,
+        self->matrix_stream->core,
+        self->input_stream->core,
+        NULL
+    )) < 0)
+    {
+        Py_DECREF(self);
+
+        return NULL;
+    }
+
+    PyTypeObject *trigger_type = PyoType_GetCurrent(PYO_RUNTIME_TYPE_TRIGGER_STREAM);
+    self->trig_stream = (TriggerStream *)trigger_type->tp_alloc(trigger_type, 0);
+    if (!self->trig_stream)
+    {
+        Py_DECREF(self);
+
+        return NULL;
+    }
+
+    self->trig_stream->data = self->dsp.triggers;
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(MatrixRecLoop_compute_next_data_frame));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    PYO_ADD_STREAM_OR_RETURN_NULL(self);
 
     return (PyObject *)self;
 }
 
-static PyObject * MatrixRecLoop_getServer(MatrixRecLoop* self) { GET_SERVER };
-static PyObject * MatrixRecLoop_getStream(MatrixRecLoop* self) { GET_STREAM };
-static PyObject * MatrixRecLoop_getTriggerStream(MatrixRecLoop* self) { GET_TRIGGER_STREAM };
+/* Python properties commit native connections before releasing replaced sources. */
+static PyGetSetDef MatrixRecLoop_getset[] = {
+    {"matrix", (getter)MatrixRecLoop_get_matrix, (setter)MatrixRecLoop_set_matrix, NULL, NULL},
+    {"input", (getter)MatrixRecLoop_get_input, (setter)MatrixRecLoop_set_input, NULL, NULL},
+    {"trig_stream", (getter)MatrixRecLoop_get_trigger, NULL, NULL, NULL},
+    {NULL}
+};
 
-static PyObject * MatrixRecLoop_play(MatrixRecLoop *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * MatrixRecLoop_stop(MatrixRecLoop *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject *
-MatrixRecLoop_setMatrix(MatrixRecLoop *self, PyObject *arg)
-{
-    ASSERT_ARG_NOT_NULL
-
-    Py_DECREF(self->matrix);
-    self->matrix = (NewMatrix *)arg;
-    Py_INCREF(self->matrix);
-
-    Py_RETURN_NONE;
-}
-
+/* Python type metadata for the migrated object. */
 static PyMemberDef MatrixRecLoop_members[] =
 {
-    {"server", T_OBJECT_EX, offsetof(MatrixRecLoop, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(MatrixRecLoop, stream), 0, "Stream object."},
-    {"trig_stream", T_OBJECT_EX, offsetof(MatrixRecLoop, trig_stream), 0, "Trigger Stream object."},
-    {"input", T_OBJECT_EX, offsetof(MatrixRecLoop, input), 0, "Input sound object."},
-    {"matrix", T_OBJECT_EX, offsetof(MatrixRecLoop, matrix), 0, "matrix to record in."},
+    {"server", T_OBJECT_EX, offsetof(MatrixRecLoop, server), READONLY, "Pyo server."},
+    {"stream", T_OBJECT_EX, offsetof(MatrixRecLoop, stream), READONLY, "Stream object."},
     {NULL}  /* Sentinel */
 };
 
+/* Python type metadata for the migrated object. */
 static PyMethodDef MatrixRecLoop_methods[] =
 {
     {"getServer", (PyCFunction)MatrixRecLoop_getServer, METH_NOARGS, "Returns server object."},
     {"_getStream", (PyCFunction)MatrixRecLoop_getStream, METH_NOARGS, "Returns stream object."},
     {"_getTriggerStream", (PyCFunction)MatrixRecLoop_getTriggerStream, METH_NOARGS, "Returns trigger stream object."},
+    {"setInput", (PyCFunction)MatrixRecLoop_setInput, METH_O, "Replace the recording source."},
     {"setMatrix", (PyCFunction)MatrixRecLoop_setMatrix, METH_O, "Sets a new Matrix."},
     {"play", (PyCFunction)MatrixRecLoop_play, METH_VARARGS | METH_KEYWORDS, "Starts computing without sending sound to soundcard."},
     {"stop", (PyCFunction)MatrixRecLoop_stop, METH_VARARGS | METH_KEYWORDS, "Stops computing."},
     {NULL}  /* Sentinel */
 };
 
+/* Python type metadata for the migrated object. */
 static PyType_Slot MatrixRecLoopType_slots[] =
 {
     {Py_tp_dealloc, MatrixRecLoop_dealloc},
-    {Py_tp_doc, "MatrixRecLoop objects. Record circular audio input in a Matrix object."},
+    {Py_tp_doc, "MatrixRecLoop objects. Continuously record audio into a matrix with wrap triggers."},
     {Py_tp_traverse, MatrixRecLoop_traverse},
     {Py_tp_clear, MatrixRecLoop_clear},
     {Py_tp_methods, MatrixRecLoop_methods},
     {Py_tp_members, MatrixRecLoop_members},
+    {Py_tp_getset, MatrixRecLoop_getset},
     {Py_tp_new, MatrixRecLoop_new},
     {0, NULL}
 };
 
+/* Python type metadata for the migrated object. */
 static PyType_Spec MatrixRecLoopType_spec =
 {
     "_pyo.MatrixRecLoop_base",
@@ -963,8 +1298,7 @@ static PyType_Spec MatrixRecLoopType_spec =
     MatrixRecLoopType_slots
 };
 
-PyTypeObject *
-PyoCreateMatrixRecLoopType(PyObject *module)
+PyTypeObject *PyoCreateMatrixRecLoopType(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &MatrixRecLoopType_spec, NULL);
 }
@@ -972,306 +1306,418 @@ PyoCreateMatrixRecLoopType(PyObject *module)
 /******************************/
 /* MatrixMorph object definition */
 /******************************/
-typedef struct
+/* Prepare immutable owner/stream snapshots from a list before native membership is committed. */
+static int matrix_morph_sources(
+    PyObject *sources,
+    PyObject **objects,
+    PyObject **streams,
+    const asig_matrix ***descriptors
+)
 {
-    pyo_audio_HEAD
-    PyObject *input;
-    Stream *input_stream;
-    PyObject *matrix;
-    PyObject *sources;
-    MYFLT *buffer;
-    Py_ssize_t buffer_size;
-} MatrixMorph;
-
-static Py_ssize_t
-MatrixMorph_validateDimensions(PyObject *matrix, PyObject *sources)
-{
-    Py_ssize_t i, width, height;
-    PyTypeObject *matrix_type = PyoType_GetCurrent(PYO_RUNTIME_TYPE_NEWMATRIX);
-
-    if (!PyObject_TypeCheck(matrix, matrix_type))
-    {
-        PyErr_SetString(PyExc_TypeError, "MatrixMorph destination must be a NewMatrix.");
-        return -1;
-    }
     if (!PyList_Check(sources))
     {
         PyErr_SetString(PyExc_TypeError, "MatrixMorph sources must be a list.");
-        return -1;
-    }
-    if (PyList_Size(sources) < 2)
-    {
-        PyErr_SetString(PyExc_ValueError, "MatrixMorph requires at least two sources.");
+
         return -1;
     }
 
-    width = NewMatrix_getWidth((NewMatrix *)matrix);
-    height = NewMatrix_getHeight((NewMatrix *)matrix);
-    if (width < 1 || height < 1 || width > PY_SSIZE_T_MAX / (Py_ssize_t)sizeof(MYFLT) / height)
+    if (PyList_GET_SIZE(sources) < 2 || PyList_GET_SIZE(sources) > INT_MAX ||
+        (size_t)PyList_GET_SIZE(sources) > SIZE_MAX / sizeof(asig_matrix *))
     {
-        PyErr_SetString(PyExc_ValueError, "MatrixMorph destination dimensions are invalid.");
+        PyErr_SetString(PyExc_ValueError, "MatrixMorph requires a list of at least two matrix providers.");
+
         return -1;
     }
 
-    for (i = 0; i < PyList_Size(sources); i++)
+    Py_ssize_t count = PyList_GET_SIZE(sources);
+    *objects = PyList_AsTuple(sources);
+    *streams = PyTuple_New(count);
+    *descriptors = PyMem_Malloc((size_t)count * sizeof(**descriptors));
+    if (!*objects || !*streams || !*descriptors)
     {
-        PyObject *source = PyList_GetItem(sources, i);
-        if (!PyObject_TypeCheck(source, matrix_type))
+        Py_CLEAR(*objects);
+        Py_CLEAR(*streams);
+        PyMem_Free(*descriptors);
+        *descriptors = NULL;
+        PyErr_NoMemory();
+
+        return -1;
+    }
+
+    for (Py_ssize_t i = 0; i < count; i++)
+    {
+        MatrixStream *stream = Asig_GetMatrix(PyTuple_GET_ITEM(*objects, i));
+        if (!stream)
         {
-            PyErr_SetString(PyExc_TypeError, "MatrixMorph sources must contain NewMatrix objects.");
+            Py_CLEAR(*objects);
+            Py_CLEAR(*streams);
+            PyMem_Free(*descriptors);
+            *descriptors = NULL;
+
             return -1;
         }
-        if (NewMatrix_getWidth((NewMatrix *)source) != width ||
-                NewMatrix_getHeight((NewMatrix *)source) != height)
-        {
-            PyErr_SetString(PyExc_ValueError, "MatrixMorph sources and destination must have matching dimensions.");
-            return -1;
-        }
+
+        PyTuple_SET_ITEM(*streams, i, (PyObject *)stream);
+        (*descriptors)[i] = stream->core;
     }
 
-    return width * height;
+    return 0;
 }
 
-static MYFLT
-MatrixMorph_clip(MYFLT x)
+/* Python resource ownership and prepared native morphing writer. */
+typedef struct
 {
-    if (x < 0.0)
-        return 0.0;
-    else if (x >= 0.999999)
-        return 0.999999;
-    else
-        return x;
+    PyObject_HEAD
+    PyObject *server;
+    Stream *stream;
+    PyObject *input;
+    Stream *input_stream;
+    PyObject *matrix;
+    MatrixStream *matrix_stream;
+    PyObject *sources;
+    PyObject *source_objects;
+    PyObject *source_streams;
+    asig_matrix_morph dsp;
+} MatrixMorph;
+
+static void MatrixMorph_compute_next_data_frame(MatrixMorph *self)
+{
+    asig_matrix_morph_process(&self->dsp);
 }
 
-static void
-MatrixMorph_compute_next_data_frame(MatrixMorph *self)
+static int MatrixMorph_traverse(MatrixMorph *self, visitproc visit, void *arg)
 {
-    int x, y;
-    Py_ssize_t i, j, width, height, numsamps, index;
-    MYFLT input, interp, interp1;
-
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    width = NewMatrix_getWidth((NewMatrix *)self->matrix);
-    height = NewMatrix_getHeight((NewMatrix *)self->matrix);
-    if (width < 1 || height < 1 || width > self->buffer_size / height)
-        return;
-
-    numsamps = width * height;
-    int len = PyList_Size(self->sources);
-    if (len < 2)
-        return;
-
-    input = MatrixMorph_clip(in[0]);
-
-    interp = input * (len - 1);
-    x = (int)(interp);
-    y = x + 1;
-
-    PyObject *tabobj1 = PYO_CALL_METHOD_RET((PyObject *)PyList_GET_ITEM(self->sources, x), "getMatrixStream", "");
-    PyObject *tabobj2 = PYO_CALL_METHOD_RET((PyObject *)PyList_GET_ITEM(self->sources, y), "getMatrixStream", "");
-    if (tabobj1 == NULL || tabobj2 == NULL)
-    {
-        Py_XDECREF(tabobj1);
-        Py_XDECREF(tabobj2);
-        PyErr_Clear();
-        return;
-    }
-
-    MatrixStream *tab1 = (MatrixStream *)tabobj1;
-    MatrixStream *tab2 = (MatrixStream *)tabobj2;
-    if (MatrixStream_getWidth(tab1) != width || MatrixStream_getHeight(tab1) != height ||
-            MatrixStream_getWidth(tab2) != width || MatrixStream_getHeight(tab2) != height)
-    {
-        Py_DECREF(tabobj1);
-        Py_DECREF(tabobj2);
-        return;
-    }
-
-    interp = MYFMOD(interp, 1.0);
-    interp1 = 1. - interp;
-
-    for (i = 0; i < height; i++)
-    {
-        for (j = 0; j < width; j++)
-        {
-            index = i * width + j;
-            self->buffer[index] = MatrixStream_getPointFromPos(tab1, j, i) * interp1 + MatrixStream_getPointFromPos(tab2, j, i) * interp;
-        }
-    }
-
-    Py_DECREF(tabobj1);
-    Py_DECREF(tabobj2);
-
-    NewMatrix_recordChunkAllRow((NewMatrix *)self->matrix, self->buffer, numsamps);
-}
-
-static int
-MatrixMorph_traverse(MatrixMorph *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
     Py_VISIT(self->input);
+    Py_VISIT(self->input_stream);
     Py_VISIT(self->matrix);
+    Py_VISIT(self->matrix_stream);
     Py_VISIT(self->sources);
+    Py_VISIT(self->source_objects);
+    Py_VISIT(self->source_streams);
+
     return 0;
 }
 
-static int
-MatrixMorph_clear(MatrixMorph *self)
+static int MatrixMorph_clear(MatrixMorph *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->input);
-    Py_CLEAR(self->matrix);
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_matrix_morph_destroy(&self->dsp);
     Py_CLEAR(self->sources);
+    Py_CLEAR(self->source_objects);
+    Py_CLEAR(self->source_streams);
+    Py_CLEAR(self->input_stream);
+    Py_CLEAR(self->input);
+    Py_CLEAR(self->matrix_stream);
+    Py_CLEAR(self->matrix);
+    Py_CLEAR(self->server);
+
     return 0;
 }
 
-static void
-MatrixMorph_dealloc(MatrixMorph* self)
+static void MatrixMorph_dealloc(MatrixMorph *self)
 {
-    pyo_DEALLOC
-    PyMem_RawFree(self->buffer);
+    pyo_GC_UNTRACK(self);
     MatrixMorph_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-MatrixMorph_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject *MatrixMorph_getServer(MatrixMorph *self)
 {
-    int i;
-    Py_ssize_t numsamps;
-    PyObject *inputtmp, *input_streamtmp, *matrixtmp, *sourcestmp;
-    MatrixMorph *self;
-    self = (MatrixMorph *)type->tp_alloc(type, 0);
-    if (self == NULL)
-        return NULL;
+    GET_SERVER
+}
 
-    INIT_OBJECT_COMMON
+static PyObject *MatrixMorph_getStream(MatrixMorph *self)
+{
+    GET_STREAM
+}
+
+static PyObject *MatrixMorph_play(MatrixMorph *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 0);
+}
+
+static PyObject *MatrixMorph_stop(MatrixMorph *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Stop(&self->dsp.base, args, kwds);
+}
+
+static PyObject *MatrixMorph_setMatrix(MatrixMorph *self, PyObject *arg)
+{
+    MatrixStream *next = Asig_GetMatrix(arg);
+    if (!next)
+    {
+        return NULL;
+    }
+
+    asig_status status = asig_matrix_morph_set_matrix(&self->dsp, next->core);
+    if (matrix_writer_error(status) < 0)
+    {
+        Py_DECREF(next);
+
+        return NULL;
+    }
+
+    Py_INCREF(arg);
+    Py_XSETREF(self->matrix_stream, next);
+    Py_XSETREF(self->matrix, arg);
+    Py_RETURN_NONE;
+}
+
+static PyObject *MatrixMorph_setInput(MatrixMorph *self, PyObject *arg)
+{
+    Stream *next = Asig_GetStream(arg, self->dsp.base.bufsize);
+    if (!next)
+    {
+        return NULL;
+    }
+
+    if (asig_matrix_morph_set_input(&self->dsp, next->core) != ASIG_OK)
+    {
+        Py_DECREF(next);
+        PyErr_SetString(PyExc_ValueError, "Invalid recording input.");
+        return NULL;
+    }
+
+    Py_INCREF(arg);
+    Py_XSETREF(self->input_stream, next);
+    Py_XSETREF(self->input, arg);
+    Py_RETURN_NONE;
+}
+
+static PyObject *MatrixMorph_get_input(MatrixMorph *self, void *closure)
+{
+    (void)closure;
+    Py_INCREF(self->input);
+
+    return self->input;
+}
+
+static int MatrixMorph_set_input(MatrixMorph *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete a recording connection.");
+        return -1;
+    }
+
+    PyObject *result = MatrixMorph_setInput(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *MatrixMorph_get_matrix(MatrixMorph *self, void *closure)
+{
+    (void)closure;
+    Py_INCREF(self->matrix);
+
+    return self->matrix;
+}
+
+static int MatrixMorph_set_matrix(MatrixMorph *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete a recording connection.");
+        return -1;
+    }
+
+    PyObject *result = MatrixMorph_setMatrix(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *MatrixMorph_setSources(MatrixMorph *self, PyObject *arg)
+{
+    PyObject *objects = NULL, *streams = NULL;
+    const asig_matrix **descriptors = NULL;
+    if (matrix_morph_sources(arg, &objects, &streams, &descriptors) < 0)
+    {
+        return NULL;
+    }
+
+    asig_status status = asig_matrix_morph_set_sources(&self->dsp, descriptors, (size_t)PyTuple_GET_SIZE(objects));
+    PyMem_Free(descriptors);
+    if (matrix_writer_error(status) < 0)
+    {
+        Py_DECREF(objects);
+        Py_DECREF(streams);
+
+        return NULL;
+    }
+
+    Py_XSETREF(self->sources, Py_NewRef(arg));
+    Py_XSETREF(self->source_objects, objects);
+    Py_XSETREF(self->source_streams, streams);
+    Py_RETURN_NONE;
+}
+
+static PyObject *MatrixMorph_get_sources(MatrixMorph *self, void *closure)
+{
+    return Py_NewRef(self->sources);
+}
+
+static int MatrixMorph_set_sources(MatrixMorph *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete source connections.");
+
+        return -1;
+    }
+
+    PyObject *result = MatrixMorph_setSources(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *MatrixMorph_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+{
+    PyObject *input, *matrix, *sources;
+    /* Existing morphing writer constructor keywords. */
+    static char *keywords[] = {"input", "matrix", "sources", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "OOO", keywords, &input, &matrix, &sources))
+    {
+        return NULL;
+    }
+
+    MatrixMorph *self = (MatrixMorph *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        return NULL;
+    }
+
+    INIT_OBJECT_COMMON_DSP
+    asig_server *server = &((Server *)self->server)->dsp;
+    self->matrix_stream = Asig_GetMatrix(matrix);
+    if (!self->matrix_stream)
+    {
+        Py_DECREF(self);
+
+        return NULL;
+    }
+
+    self->input_stream = Asig_GetStream(input, asig_server_get_buffer_size(server));
+    if (!self->input_stream)
+    {
+        Py_DECREF(self);
+
+        return NULL;
+    }
+
+    const asig_matrix **descriptors = NULL;
+    if (matrix_morph_sources(sources, &self->source_objects, &self->source_streams, &descriptors) < 0)
+    {
+        Py_DECREF(self);
+
+        return NULL;
+    }
+
+    self->matrix = Py_NewRef(matrix);
+    self->input = Py_NewRef(input);
+    self->sources = Py_NewRef(sources);
+    asig_status status = asig_matrix_morph_init_from_server(
+        &self->dsp,
+        server,
+        self->matrix_stream->core,
+        self->input_stream->core,
+        descriptors,
+        (size_t)PyTuple_GET_SIZE(self->source_objects),
+        NULL
+    );
+    PyMem_Free(descriptors);
+    if (matrix_writer_error(status) < 0)
+    {
+        Py_DECREF(self);
+
+        return NULL;
+    }
 
     Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(MatrixMorph_compute_next_data_frame));
-
-    static char *kwlist[] = {"input", "matrix", "sources", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "OOO", kwlist, &inputtmp, &matrixtmp, &sourcestmp)) {
-        Py_DECREF(self);
-        return NULL;
-    }
-
-    INIT_INPUT_STREAM
-
-    numsamps = MatrixMorph_validateDimensions(matrixtmp, sourcestmp);
-    if (numsamps < 0)
-    {
-        Py_DECREF(self);
-        return NULL;
-    }
-
-    self->buffer = (MYFLT *)PyMem_RawMalloc(numsamps * sizeof(MYFLT));
-    if (self->buffer == NULL)
-    {
-        PyErr_NoMemory();
-        Py_DECREF(self);
-        return NULL;
-    }
-    self->buffer_size = numsamps;
-
-    self->matrix = matrixtmp;
-    Py_INCREF(self->matrix);
-    self->sources = sourcestmp;
-    Py_INCREF(self->sources);
-
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
 
     return (PyObject *)self;
 }
 
-static PyObject * MatrixMorph_getServer(MatrixMorph* self) { GET_SERVER };
-static PyObject * MatrixMorph_getStream(MatrixMorph* self) { GET_STREAM };
-
-static PyObject * MatrixMorph_play(MatrixMorph *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * MatrixMorph_stop(MatrixMorph *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject *
-MatrixMorph_setMatrix(MatrixMorph *self, PyObject *arg)
-{
-    ASSERT_ARG_NOT_NULL
-
-    Py_ssize_t numsamps = MatrixMorph_validateDimensions(arg, self->sources);
-    if (numsamps < 0)
-        return NULL;
-
-    MYFLT *buffer = (MYFLT *)PyMem_RawRealloc(self->buffer, numsamps * sizeof(MYFLT));
-    if (buffer == NULL)
-        return PyErr_NoMemory();
-
-    self->buffer = buffer;
-    self->buffer_size = numsamps;
-    Py_INCREF(arg);
-    Py_DECREF(self->matrix);
-    self->matrix = arg;
-
-    Py_RETURN_NONE;
-}
-
-static PyObject *
-MatrixMorph_setSources(MatrixMorph *self, PyObject *arg)
-{
-    ASSERT_ARG_NOT_NULL
-
-    if (MatrixMorph_validateDimensions(self->matrix, arg) < 0)
-        return NULL;
-
-    Py_INCREF(arg);
-    Py_DECREF(self->sources);
-    self->sources = arg;
-
-    Py_RETURN_NONE;
-}
-
-static PyMemberDef MatrixMorph_members[] =
-{
-    {"server", T_OBJECT_EX, offsetof(MatrixMorph, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(MatrixMorph, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(MatrixMorph, input), 0, "Input sound object."},
-    {"matrix", T_OBJECT_EX, offsetof(MatrixMorph, matrix), 0, "Matrix to record in."},
-    {"sources", T_OBJECT_EX, offsetof(MatrixMorph, sources), 0, "list of matrixes to interpolate from."},
-    {NULL}  /* Sentinel */
+/* Checked morphing writer resource and input properties. */
+static PyGetSetDef MatrixMorph_getset[] = {
+    {"input", (getter)MatrixMorph_get_input, (setter)MatrixMorph_set_input, NULL, NULL},
+    {"matrix", (getter)MatrixMorph_get_matrix, (setter)MatrixMorph_set_matrix, NULL, NULL},
+    {"sources", (getter)MatrixMorph_get_sources, (setter)MatrixMorph_set_sources, NULL, NULL},
+    {NULL}
 };
 
-static PyMethodDef MatrixMorph_methods[] =
-{
-    {"getServer", (PyCFunction)MatrixMorph_getServer, METH_NOARGS, "Returns server object."},
-    {"_getStream", (PyCFunction)MatrixMorph_getStream, METH_NOARGS, "Returns stream object."},
-    {"setMatrix", (PyCFunction)MatrixMorph_setMatrix, METH_O, "Sets a new matrix."},
-    {"setSources", (PyCFunction)MatrixMorph_setSources, METH_O, "Changes the sources matrixs."},
-    {"play", (PyCFunction)MatrixMorph_play, METH_VARARGS | METH_KEYWORDS, "Starts computing without sending sound to soundcard."},
-    {"stop", (PyCFunction)MatrixMorph_stop, METH_VARARGS | METH_KEYWORDS, "Stops computing."},
-    {NULL}  /* Sentinel */
+/* Immutable Python server and stream identities. */
+static PyMemberDef MatrixMorph_members[] = {
+    {"server", T_OBJECT_EX, offsetof(MatrixMorph, server), READONLY, "Server."},
+    {"stream", T_OBJECT_EX, offsetof(MatrixMorph, stream), READONLY, "Stream."},
+    {NULL}
 };
 
-static PyType_Slot MatrixMorphType_slots[] =
-{
+/* Morphing writer connection and scheduling methods. */
+static PyMethodDef MatrixMorph_methods[] = {
+    {"getServer", (PyCFunction)MatrixMorph_getServer, METH_NOARGS, "Return the server."},
+    {"_getStream", (PyCFunction)MatrixMorph_getStream, METH_NOARGS, "Return the scheduling stream."},
+    {"play", (PyCFunction)MatrixMorph_play, METH_VARARGS | METH_KEYWORDS, "Start processing."},
+    {"stop", (PyCFunction)MatrixMorph_stop, METH_VARARGS | METH_KEYWORDS, "Stop processing."},
+    {"setInput", (PyCFunction)MatrixMorph_setInput, METH_O, "Replace the retained morph control."},
+    {"setMatrix", (PyCFunction)MatrixMorph_setMatrix, METH_O, "Prepare a destination connection."},
+    {"setSources", (PyCFunction)MatrixMorph_setSources, METH_O, "Snapshot source-list membership."},
+    {NULL}
+};
+
+/* Python morphing writer lifecycle and constructor. */
+static PyType_Slot MatrixMorphType_slots[] = {
+    {Py_tp_doc, "Block-rate matrix interpolation between prepared source connections."},
     {Py_tp_dealloc, MatrixMorph_dealloc},
-    {Py_tp_doc, "MatrixMorph objects. Interpolation contents of different matrix objects."},
     {Py_tp_traverse, MatrixMorph_traverse},
     {Py_tp_clear, MatrixMorph_clear},
-    {Py_tp_methods, MatrixMorph_methods},
+    {Py_tp_getset, MatrixMorph_getset},
     {Py_tp_members, MatrixMorph_members},
+    {Py_tp_methods, MatrixMorph_methods},
     {Py_tp_new, MatrixMorph_new},
     {0, NULL}
 };
 
-static PyType_Spec MatrixMorphType_spec =
-{
-    "_pyo.MatrixMorph_base",
-    sizeof(MatrixMorph),
-    0,
-    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
-    MatrixMorphType_slots
+/* Python morphing writer type definition. */
+static PyType_Spec MatrixMorphType_spec = {
+    "_pyo.MatrixMorph_base", sizeof(MatrixMorph), 0,
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC, MatrixMorphType_slots
 };
 
-PyTypeObject *
-PyoCreateMatrixMorphType(PyObject *module)
+PyTypeObject *PyoCreateMatrixMorphType(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &MatrixMorphType_spec, NULL);
 }

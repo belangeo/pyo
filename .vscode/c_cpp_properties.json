@@ -4,7 +4,7 @@
             "name": "Linux",
             "includePath": [
                 "${workspaceFolder}/**",
-                "/usr/include/python3.13/**"
+                "/usr/include/python3.14/**"
             ],
             "defines": [],
             "compilerPath": "/usr/bin/gcc",

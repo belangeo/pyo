@@ -28,8 +28,11 @@
 extern "C" {
 #endif
 
-#include "sndfile.h"
+#include "soundfile.h"
 #include "pyomodule.h"
+#include "server.h"
+#include "input_buffer.h"
+#include "midi_input.h"
 
 #ifdef __APPLE__
 #include <CoreAudio/AudioHardware.h>
@@ -43,7 +46,8 @@ typedef enum
     PyoOffline,
     PyoOfflineNB,
     PyoEmbedded,
-    PyoManual
+    PyoManual,
+    PyoPulseAudio
 } PyoAudioBackendType;
 
 typedef enum
@@ -65,11 +69,8 @@ typedef long PyoMidiTimestamp;
 #define PyoMidi_MessageData2(msg) (((msg) >> 16) & 0xFF)
 
 typedef long PyoMidiMessage;
-typedef struct
-{
-    PyoMidiMessage      message;
-    PyoMidiTimestamp    timestamp;
-} PyoMidiEvent;
+/* Shared native message layout preserves the legacy two-long transport record. */
+typedef asig_midi_message PyoMidiEvent;
 
 /************************************************/
 
@@ -95,16 +96,13 @@ struct Server
     int isJackTransportSlave;
     int jack_transport_state; /* 0 = stopped, 1 = started */
     PyoMidiEvent midiEvents[PYO_MIDI_EVENT_CAPACITY];
+    asig_midi_input midi_input_block; /* Stable borrowed descriptor published to native MIDI processors. */
     int midiin_count;
     int midiout_count;
     int midi_count;
     long midi_time_offset;
-    double samplingRate;
     int nchnls;
     int ichnls;
-    int bufferSize;
-    int currentResampling;
-    int lastResampling;
     int duplex;
     int input;
     int output;
@@ -120,8 +118,6 @@ struct Server
     int server_started;
     int server_stopped; /* for fadeout */
     int server_booted;
-    int stream_count;
-    int next_stream_id;
     int record;
     int thisServerID;       /* To keep the reference index in the array of servers */
 
@@ -132,16 +128,12 @@ struct Server
     AudioDeviceIOProcID inprocid;
 #endif
 
-    /* global amplitude */
-    MYFLT amp;
-    MYFLT resetAmp;
-    MYFLT lastAmp;
-    MYFLT currentAmp;
-    MYFLT stepVal;
-    int timeStep;
-    int timeCount;
+    asig_server dsp;
+    int rendering; /* Nonzero during a block; prevents recursive manual rendering from callbacks. */
+    MYFLT resetAmp; /* Host's nonzero target gain restored on start. */
 
     MYFLT *input_buffer;
+    asig_input_buffer capture_input; /* Live borrowed capture descriptor for native Input objects. */
     float *output_buffer; /* Has to be float since audio callbacks must use floats */
 
     /* rendering offline of the first "startoffset" seconds */
@@ -153,8 +145,9 @@ struct Server
     int recformat;
     int rectype;
     double recquality;
-    SNDFILE *recfile;
-    SF_INFO recinfo;
+    asig_soundfile *recfile;
+    asig_status rec_status; /* First write/finalization failure for the active recording. */
+    asig_status rec_start_status; /* Most recent open/replacement status, independent of the active file. */
 
     /* GUI VUMETER */
     int withGUI;
@@ -164,7 +157,6 @@ struct Server
     PyObject *GUI;
 
     /* Current time */
-    unsigned long elapsedSamples; /* time since the server was started */
     int withTIME;
     int timePass;
     int tcount;
@@ -190,6 +182,7 @@ extern unsigned int pyorand();
 extern PyObject * Server_removeStream(Server *self, int sid);
 extern MYFLT * Server_getInputBuffer(Server *self);
 extern PyoMidiEvent * Server_getMidiEventBuffer(Server *self);
+const asig_midi_input *Server_getMidiInput(Server *self);
 extern int Server_getMidiEventCount(Server *self);
 extern long Server_getMidiTimeOffset(Server *self);
 extern unsigned long Server_getElapsedTime(Server *self);

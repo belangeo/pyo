@@ -25,687 +25,550 @@
 #include "streammodule.h"
 #include "servermodule.h"
 #include "dummymodule.h"
+#include "asigmodule.h"
+#include "wg_verb.h"
+#include "st_reverb.h"
+#include "st_rev.h"
 
-#define NUM_REFS  13
-
-static const MYFLT randomScaling = 0.5;
-static const MYFLT reverbParams[8][4] =
+static int wg_error(asig_status status)
 {
-    { 2473.0, 0.0010, 3.100, 2503.0 },
-    { 2767.0, 0.0011, 3.500, 2749.0 },
-    { 3217.0, 0.0017, 1.110, 3187.0 },
-    { 3557.0, 0.0006, 3.973, 3583.0 },
-    { 3907.0, 0.0010, 2.341, 3929.0 },
-    { 4127.0, 0.0011, 1.897, 4093.0 },
-    { 2143.0, 0.0017, 0.891, 2131.0 },
-    { 1933.0, 0.0006, 3.221, 1951.0 }
-};
+    if (status == ASIG_OK)
+    {
+        return 0;
+    }
 
-static const MYFLT first_ref_delays[NUM_REFS] = {283, 467, 587, 677, 757, 911, 1117, 1223, 1307, 1429, 1553, 1613, 1783};
+    if (status == ASIG_OUT_OF_MEMORY)
+    {
+        PyErr_NoMemory();
+    }
+    else
+    {
+        PyErr_SetString(PyExc_ValueError, "Invalid reverb configuration or connection.");
+    }
 
+    return -1;
+}
+
+/* Python ownership around concrete native WGVerb state. */
 typedef struct
 {
-    pyo_audio_HEAD
-    PyObject *input;
-    Stream *input_stream;
-    PyObject *feedback;
-    Stream *feedback_stream;
-    PyObject *cutoff;
-    Stream *cutoff_stream;
-    PyObject *mix;
-    Stream *mix_stream;
-    void (*mix_func_ptr)(void *);
-    int modebuffer[5];
-    MYFLT total_signal;
-    MYFLT delays[8];
-    long size[8];
-    int in_count[8];
-    MYFLT *buffer[8];
-    // lowpass
-    MYFLT damp;
-    MYFLT lastFreq;
-    // sample memories
-    MYFLT lastSamples[8];
-    // jitters
-    MYFLT rnd[8];
-    MYFLT rnd_value[8];
-    MYFLT rnd_oldValue[8];
-    MYFLT rnd_diff[8];
-    MYFLT rnd_time[8];
-    MYFLT rnd_timeInc[8];
-    MYFLT rnd_range[8];
-    MYFLT rnd_halfRange[8];
+    asig_audio_HEAD
+    AsigParameter input;
+    AsigParameter feedback;
+    AsigParameter cutoff;
+    AsigParameter mix;
+    asig_wg_verb dsp;
 } WGVerb;
 
-static void
-WGVerb_process_ii(WGVerb *self)
+static void WGVerb_compute(WGVerb *self)
 {
-    MYFLT val, x, x1, xind, frac, junction, inval, filt;
-    int i, j, ind;
-
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT feed = PyFloat_AS_DOUBLE(self->feedback);
-    MYFLT freq = PyFloat_AS_DOUBLE(self->cutoff);
-
-    if (feed < 0)
-        feed = 0;
-    else if (feed > 1)
-        feed = 1;
-
-    if (freq != self->lastFreq)
-    {
-        self->lastFreq = freq;
-        self->damp = 2.0 - MYCOS(TWOPI * freq / self->sr);
-        self->damp = (self->damp - MYSQRT(self->damp * self->damp - 1.0));
-    }
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        inval = in[i];
-        junction = self->total_signal * .25;
-        self->total_signal = 0.0;
-
-        for (j = 0; j < 8; j++)
-        {
-            self->rnd_time[j] += self->rnd_timeInc[j];
-
-            if (self->rnd_time[j] < 0.0)
-                self->rnd_time[j] += 1.0;
-            else if (self->rnd_time[j] >= 1.0)
-            {
-                self->rnd_time[j] -= 1.0;
-                self->rnd_oldValue[j] = self->rnd_value[j];
-                self->rnd_value[j] = self->rnd_range[j] * RANDOM_UNIFORM - self->rnd_halfRange[j];
-                self->rnd_diff[j] = self->rnd_value[j] - self->rnd_oldValue[j];
-            }
-
-            self->rnd[j] = self->rnd_oldValue[j] + self->rnd_diff[j] * self->rnd_time[j];
-
-            xind = self->in_count[j] - (self->delays[j] + self->rnd[j]);
-
-            if (xind < 0)
-                xind += self->size[j];
-
-            ind = (int)xind;
-            frac = xind - ind;
-            x = self->buffer[j][ind];
-            x1 = self->buffer[j][ind + 1];
-            val = x + (x1 - x) * frac;
-            val *= feed;
-            filt = (self->lastSamples[j] - val) * self->damp + val;
-            self->total_signal += filt;
-
-            self->buffer[j][self->in_count[j]] = inval + junction - self->lastSamples[j];
-            self->lastSamples[j] = filt;
-
-            if(self->in_count[j] == 0)
-                self->buffer[j][self->size[j]] = self->buffer[j][0];
-
-            self->in_count[j]++;
-
-            if (self->in_count[j] >= self->size[j])
-                self->in_count[j] = 0;
-        }
-
-        self->data[i] = self->total_signal * 0.25;
-    }
+    asig_wg_verb_process(&self->dsp);
 }
 
-static void
-WGVerb_process_ai(WGVerb *self)
+static int WGVerb_traverse(WGVerb *self, visitproc visit, void *arg)
 {
-    MYFLT val, x, x1, xind, frac, junction, inval, filt, feed;
-    int i, j, ind;
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->input.object);
+    Py_VISIT(self->input.stream);
+    Py_VISIT(self->feedback.object);
+    Py_VISIT(self->feedback.stream);
+    Py_VISIT(self->cutoff.object);
+    Py_VISIT(self->cutoff.stream);
+    Py_VISIT(self->mix.object);
+    Py_VISIT(self->mix.stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
 
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT *feedback = Stream_getData((Stream *)self->feedback_stream);
-    MYFLT freq = PyFloat_AS_DOUBLE(self->cutoff);
-
-    if (freq != self->lastFreq)
-    {
-        self->lastFreq = freq;
-        self->damp = 2.0 - MYCOS(TWOPI * freq / self->sr);
-        self->damp = (self->damp - MYSQRT(self->damp * self->damp - 1.0));
-    }
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        inval = in[i];
-        feed = feedback[i];
-
-        if (feed < 0)
-            feed = 0;
-        else if (feed > 1)
-            feed = 1;
-
-        junction = self->total_signal * .25;
-        self->total_signal = 0.0;
-
-        for (j = 0; j < 8; j++)
-        {
-            self->rnd_time[j] += self->rnd_timeInc[j];
-
-            if (self->rnd_time[j] < 0.0)
-                self->rnd_time[j] += 1.0;
-            else if (self->rnd_time[j] >= 1.0)
-            {
-                self->rnd_time[j] -= 1.0;
-                self->rnd_oldValue[j] = self->rnd_value[j];
-                self->rnd_value[j] = self->rnd_range[j] * RANDOM_UNIFORM - self->rnd_halfRange[j];
-                self->rnd_diff[j] = self->rnd_value[j] - self->rnd_oldValue[j];
-            }
-
-            self->rnd[j] = self->rnd_oldValue[j] + self->rnd_diff[j] * self->rnd_time[j];
-
-            xind = self->in_count[j] - (self->delays[j] + self->rnd[j]);
-
-            if (xind < 0)
-                xind += self->size[j];
-
-            ind = (int)xind;
-            frac = xind - ind;
-            x = self->buffer[j][ind];
-            x1 = self->buffer[j][ind + 1];
-            val = x + (x1 - x) * frac;
-            val *= feed;
-            filt = (self->lastSamples[j] - val) * self->damp + val;
-            self->total_signal += filt;
-
-            self->buffer[j][self->in_count[j]] = inval + junction - self->lastSamples[j];
-            self->lastSamples[j] = filt;
-
-            if(self->in_count[j] == 0)
-                self->buffer[j][self->size[j]] = self->buffer[j][0];
-
-            self->in_count[j]++;
-
-            if (self->in_count[j] >= self->size[j])
-                self->in_count[j] = 0;
-        }
-
-        self->data[i] = self->total_signal * 0.25;
-    }
-}
-
-static void
-WGVerb_process_ia(WGVerb *self)
-{
-    MYFLT val, x, x1, xind, frac, junction, inval, filt, freq;
-    int i, j, ind;
-
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT feed = PyFloat_AS_DOUBLE(self->feedback);
-    MYFLT *cutoff = Stream_getData((Stream *)self->cutoff_stream);
-
-    if (feed < 0)
-        feed = 0;
-    else if (feed > 1)
-        feed = 1;
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        inval = in[i];
-        freq = cutoff[i];
-
-        if (freq != self->lastFreq)
-        {
-            self->lastFreq = freq;
-            self->damp = 2.0 - MYCOS(TWOPI * freq / self->sr);
-            self->damp = (self->damp - MYSQRT(self->damp * self->damp - 1.0));
-        }
-
-        junction = self->total_signal * .25;
-        self->total_signal = 0.0;
-
-        for (j = 0; j < 8; j++)
-        {
-            self->rnd_time[j] += self->rnd_timeInc[j];
-
-            if (self->rnd_time[j] < 0.0)
-                self->rnd_time[j] += 1.0;
-            else if (self->rnd_time[j] >= 1.0)
-            {
-                self->rnd_time[j] -= 1.0;
-                self->rnd_oldValue[j] = self->rnd_value[j];
-                self->rnd_value[j] = self->rnd_range[j] * RANDOM_UNIFORM - self->rnd_halfRange[j];
-                self->rnd_diff[j] = self->rnd_value[j] - self->rnd_oldValue[j];
-            }
-
-            self->rnd[j] = self->rnd_oldValue[j] + self->rnd_diff[j] * self->rnd_time[j];
-
-            xind = self->in_count[j] - (self->delays[j] + self->rnd[j]);
-
-            if (xind < 0)
-                xind += self->size[j];
-
-            ind = (int)xind;
-            frac = xind - ind;
-            x = self->buffer[j][ind];
-            x1 = self->buffer[j][ind + 1];
-            val = x + (x1 - x) * frac;
-            val *= feed;
-            filt = (self->lastSamples[j] - val) * self->damp + val;
-            self->total_signal += filt;
-
-            self->buffer[j][self->in_count[j]] = inval + junction - self->lastSamples[j];
-            self->lastSamples[j] = filt;
-
-            if(self->in_count[j] == 0)
-                self->buffer[j][self->size[j]] = self->buffer[j][0];
-
-            self->in_count[j]++;
-
-            if (self->in_count[j] >= self->size[j])
-                self->in_count[j] = 0;
-        }
-
-        self->data[i] = self->total_signal * 0.25;
-    }
-}
-
-static void
-WGVerb_process_aa(WGVerb *self)
-{
-    MYFLT val, x, x1, xind, frac, junction, inval, filt, feed, freq;
-    int i, j, ind;
-
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT *feedback = Stream_getData((Stream *)self->feedback_stream);
-    MYFLT *cutoff = Stream_getData((Stream *)self->cutoff_stream);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        inval = in[i];
-        feed = feedback[i];
-        freq = cutoff[i];
-
-        if (feed < 0)
-            feed = 0;
-        else if (feed > 1)
-            feed = 1;
-
-        if (freq != self->lastFreq)
-        {
-            self->lastFreq = freq;
-            self->damp = 2.0 - MYCOS(TWOPI * freq / self->sr);
-            self->damp = (self->damp - MYSQRT(self->damp * self->damp - 1.0));
-        }
-
-        junction = self->total_signal * .25;
-        self->total_signal = 0.0;
-
-        for (j = 0; j < 8; j++)
-        {
-            self->rnd_time[j] += self->rnd_timeInc[j];
-
-            if (self->rnd_time[j] < 0.0)
-                self->rnd_time[j] += 1.0;
-            else if (self->rnd_time[j] >= 1.0)
-            {
-                self->rnd_time[j] -= 1.0;
-                self->rnd_oldValue[j] = self->rnd_value[j];
-                self->rnd_value[j] = self->rnd_range[j] * RANDOM_UNIFORM - self->rnd_halfRange[j];
-                self->rnd_diff[j] = self->rnd_value[j] - self->rnd_oldValue[j];
-            }
-
-            self->rnd[j] = self->rnd_oldValue[j] + self->rnd_diff[j] * self->rnd_time[j];
-
-            xind = self->in_count[j] - (self->delays[j] + self->rnd[j]);
-
-            if (xind < 0)
-                xind += self->size[j];
-
-            ind = (int)xind;
-            frac = xind - ind;
-            x = self->buffer[j][ind];
-            x1 = self->buffer[j][ind + 1];
-            val = x + (x1 - x) * frac;
-            val *= feed;
-            filt = (self->lastSamples[j] - val) * self->damp + val;
-            self->total_signal += filt;
-
-            self->buffer[j][self->in_count[j]] = inval + junction - self->lastSamples[j];
-            self->lastSamples[j] = filt;
-
-            if(self->in_count[j] == 0)
-                self->buffer[j][self->size[j]] = self->buffer[j][0];
-
-            self->in_count[j]++;
-
-            if (self->in_count[j] >= self->size[j])
-                self->in_count[j] = 0;
-        }
-
-        self->data[i] = self->total_signal * 0.25;
-    }
-}
-
-static void
-WGVerb_mix_i(WGVerb *self)
-{
-    int i;
-    MYFLT val;
-
-    MYFLT mix = PyFloat_AS_DOUBLE(self->mix);
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    if (mix < 0.0)
-        mix = 0.0;
-    else if (mix > 1.0)
-        mix = 1.0;
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        val = in[i] * (1.0 - mix) + self->data[i] * mix;
-        self->data[i] = val;
-    }
-}
-
-static void
-WGVerb_mix_a(WGVerb *self)
-{
-    int i;
-    MYFLT mix, val;
-
-    MYFLT *mi = Stream_getData((Stream *)self->mix_stream);
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        mix = mi[i];
-
-        if (mix < 0.0)
-            mix = 0.0;
-        else if (mix > 1.0)
-            mix = 1.0;
-
-        val = in[i] * (1.0 - mix) + self->data[i] * mix;
-        self->data[i] = val;
-    }
-}
-
-static void WGVerb_postprocessing_ii(WGVerb *self) { POST_PROCESSING_II };
-static void WGVerb_postprocessing_ai(WGVerb *self) { POST_PROCESSING_AI };
-static void WGVerb_postprocessing_ia(WGVerb *self) { POST_PROCESSING_IA };
-static void WGVerb_postprocessing_aa(WGVerb *self) { POST_PROCESSING_AA };
-static void WGVerb_postprocessing_ireva(WGVerb *self) { POST_PROCESSING_IREVA };
-static void WGVerb_postprocessing_areva(WGVerb *self) { POST_PROCESSING_AREVA };
-static void WGVerb_postprocessing_revai(WGVerb *self) { POST_PROCESSING_REVAI };
-static void WGVerb_postprocessing_revaa(WGVerb *self) { POST_PROCESSING_REVAA };
-static void WGVerb_postprocessing_revareva(WGVerb *self) { POST_PROCESSING_REVAREVA };
-
-static void
-WGVerb_setProcMode(WGVerb *self)
-{
-    int procmode, muladdmode, mixmode;
-    procmode = self->modebuffer[2] + self->modebuffer[3] * 10;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
-    mixmode = self->modebuffer[4];
-
-    switch (procmode)
-    {
-        case 0:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(WGVerb_process_ii);
-            break;
-
-        case 1:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(WGVerb_process_ai);
-            break;
-
-        case 10:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(WGVerb_process_ia);
-            break;
-
-        case 11:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(WGVerb_process_aa);
-            break;
-    }
-
-    switch (mixmode)
-    {
-        case 0:
-            self->mix_func_ptr = PYO_AUDIO_CALLBACK(WGVerb_mix_i);
-            break;
-
-        case 1:
-            self->mix_func_ptr = PYO_AUDIO_CALLBACK(WGVerb_mix_a);
-            break;
-    }
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(WGVerb_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(WGVerb_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(WGVerb_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(WGVerb_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(WGVerb_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(WGVerb_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(WGVerb_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(WGVerb_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(WGVerb_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-WGVerb_compute_next_data_frame(WGVerb *self)
-{
-    (*self->proc_func_ptr)(self);
-    (*self->mix_func_ptr)(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-WGVerb_traverse(WGVerb *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->input);
-    Py_VISIT(self->feedback);
-    Py_VISIT(self->cutoff);
-    Py_VISIT(self->mix);
     return 0;
 }
 
-static int
-WGVerb_clear(WGVerb *self)
+static int WGVerb_clear(WGVerb *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->input);
-    Py_CLEAR(self->feedback);
-    Py_CLEAR(self->cutoff);
-    Py_CLEAR(self->mix);
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_wg_verb_destroy(&self->dsp);
+    Asig_ClearParameter(&self->input);
+    Asig_ClearParameter(&self->feedback);
+    Asig_ClearParameter(&self->cutoff);
+    Asig_ClearParameter(&self->mix);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Py_CLEAR(self->server);
+
     return 0;
 }
 
-static void
-WGVerb_dealloc(WGVerb* self)
+static void WGVerb_dealloc(WGVerb *self)
 {
-    int i;
-    pyo_DEALLOC
-
-    for (i = 0; i < 8; i++)
-    {
-        PyMem_RawFree(self->buffer[i]);
-    }
-
+    pyo_GC_UNTRACK(self);
     WGVerb_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-WGVerb_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject * WGVerb_getServer(WGVerb *self)
 {
-    int i, j;
-    PyObject *inputtmp, *input_streamtmp, *feedbacktmp = NULL, *cutofftmp = NULL, *mixtmp = NULL, *multmp = NULL, *addtmp = NULL;
-    WGVerb *self;
-    self = (WGVerb *)type->tp_alloc(type, 0);
-    if (self == NULL)
-        return NULL;
+    GET_SERVER
+}
 
-    self->feedback = PyFloat_FromDouble(0.5);
-    self->cutoff = PyFloat_FromDouble(5000.0);
-    self->mix = PyFloat_FromDouble(0.5);
-    self->lastFreq = self->damp = 0.0;
+static PyObject * WGVerb_getStream(WGVerb *self)
+{
+    GET_STREAM
+}
 
-    self->total_signal = 0.0;
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
-    self->modebuffer[2] = 0;
-    self->modebuffer[3] = 0;
-    self->modebuffer[4] = 0;
+static PyObject * WGVerb_play(WGVerb *self, PyObject *args, PyObject *kwds)
+{
 
-    INIT_OBJECT_COMMON
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(WGVerb_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(WGVerb_setProcMode);
+    return Asig_Play((PyObject *)self,self->server,&self->dsp.base,args,kwds,0);
+}
 
-    for (i = 0; i < 8; i++)
+static PyObject * WGVerb_stop(WGVerb *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Stop(&self->dsp.base,args,kwds);
+}
+
+static PyObject * WGVerb_out(WGVerb *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Play((PyObject *)self,self->server,&self->dsp.base,args,kwds,1);
+}
+
+static PyObject * WGVerb_setMul(WGVerb *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject * WGVerb_setAdd(WGVerb *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject * WGVerb_setSub(WGVerb *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject * WGVerb_setDiv(WGVerb *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject * WGVerb_multiply(WGVerb *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject * WGVerb_add(WGVerb *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject * WGVerb_sub(WGVerb *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject * WGVerb_div(WGVerb *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject * WGVerb_inplace_multiply(WGVerb *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject * WGVerb_inplace_add(WGVerb *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject * WGVerb_inplace_sub(WGVerb *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject * WGVerb_inplace_div(WGVerb *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject * WGVerb_get_mul(WGVerb *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int WGVerb_set_mul(WGVerb *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
     {
-        self->in_count[i] = 0;
-        self->lastSamples[i] = 0.0;
-        self->rnd[i] = self->rnd_value[i] = self->rnd_oldValue[i] = self->rnd_diff[i] = 0.0;
-        self->rnd_time[i] = 1.0;
-        self->rnd_timeInc[i] = reverbParams[i][2] * randomScaling / self->sr;
-        self->rnd_range[i] = reverbParams[i][1] * randomScaling * self->sr;
-        self->rnd_halfRange[i] = self->rnd_range[i] * 0.5;
-        self->delays[i] = reverbParams[i][0] * (self->sr / 44100.0);
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
     }
 
-    static char *kwlist[] = {"input", "feedback", "cutoff", "mix", "mul", "add", NULL};
+    PyObject *result = WGVerb_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
 
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "O|OOOOO", kwlist, &inputtmp, &feedbacktmp, &cutofftmp, &mixtmp, &multmp, &addtmp)) {
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject * WGVerb_get_add(WGVerb *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int WGVerb_set_add(WGVerb *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = WGVerb_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void WGVerb_apply_input(void *object, double value, const asig_stream *source)
+{
+    wg_error(asig_wg_verb_set_input(object, value, source));
+}
+
+static PyObject * WGVerb_setInput(WGVerb *self, PyObject *arg)
+{
+
+    return Asig_SetParameter(arg, &self->input, WGVerb_apply_input, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject * WGVerb_get_input(WGVerb *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->input, 0);
+}
+
+static int WGVerb_set_input(WGVerb *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete a reverb control.");
+        return -1;
+    }
+
+    PyObject *result = WGVerb_setInput(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void WGVerb_apply_feedback(void *object, double value, const asig_stream *source)
+{
+    wg_error(asig_wg_verb_set_feedback(object, value, source));
+}
+
+static PyObject * WGVerb_setFeedback(WGVerb *self, PyObject *arg)
+{
+
+    return Asig_SetParameter(arg, &self->feedback, WGVerb_apply_feedback, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject * WGVerb_get_feedback(WGVerb *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->feedback, self->dsp.feedback);
+}
+
+static int WGVerb_set_feedback(WGVerb *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete a reverb control.");
+        return -1;
+    }
+
+    PyObject *result = WGVerb_setFeedback(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void WGVerb_apply_cutoff(void *object, double value, const asig_stream *source)
+{
+    wg_error(asig_wg_verb_set_cutoff(object, value, source));
+}
+
+static PyObject * WGVerb_setCutoff(WGVerb *self, PyObject *arg)
+{
+
+    return Asig_SetParameter(arg, &self->cutoff, WGVerb_apply_cutoff, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject * WGVerb_get_cutoff(WGVerb *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->cutoff, self->dsp.cutoff);
+}
+
+static int WGVerb_set_cutoff(WGVerb *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete a reverb control.");
+        return -1;
+    }
+
+    PyObject *result = WGVerb_setCutoff(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void WGVerb_apply_mix(void *object, double value, const asig_stream *source)
+{
+    wg_error(asig_wg_verb_set_mix(object, value, source));
+}
+
+static PyObject * WGVerb_setMix(WGVerb *self, PyObject *arg)
+{
+
+    return Asig_SetParameter(arg, &self->mix, WGVerb_apply_mix, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject * WGVerb_get_mix(WGVerb *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->mix, self->dsp.mix);
+}
+
+static int WGVerb_set_mix(WGVerb *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete a reverb control.");
+        return -1;
+    }
+
+    PyObject *result = WGVerb_setMix(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject * WGVerb_reset(WGVerb *self)
+{
+    asig_wg_verb_reset(&self->dsp);
+    Py_RETURN_NONE;
+}
+
+static PyObject * WGVerb_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+{
+    PyObject *arg_input = NULL;
+    PyObject *arg_feedback = NULL;
+    PyObject *arg_cutoff = NULL;
+    PyObject *arg_mix = NULL;
+    PyObject *arg_mul = NULL;
+    PyObject *arg_add = NULL;
+    /* Accepted constructor keyword order. */
+    static char *keywords[] = {"input", "feedback", "cutoff", "mix", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(
+        args,
+        kwds,
+        "O|OOOOO",
+        keywords,
+        &arg_input,
+        &arg_feedback,
+        &arg_cutoff,
+        &arg_mix,
+        &arg_mul,
+        &arg_add
+    ))
+    {
+        return NULL;
+    }
+
+    WGVerb *self = (WGVerb *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        return NULL;
+    }
+
+    INIT_OBJECT_COMMON_DSP
+    if (wg_error(asig_wg_verb_init_from_server(&self->dsp, &((Server *)self->server)->dsp, NULL)) < 0)
+    {
         Py_DECREF(self);
         return NULL;
     }
 
-    INIT_INPUT_STREAM
-
-    if (feedbacktmp)
+    PyoModuleState * state = PyoState_Get();
+    if (!state)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFeedback", feedbacktmp);
+        PyErr_SetString(PyExc_RuntimeError, "Cannot access reverb random state.");
+        Py_DECREF(self);
+        return NULL;
     }
 
-    if (cutofftmp)
+    asig_wg_verb_set_random_state(&self->dsp, &state->rand_seed);
+    if (arg_input)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setCutoff", cutofftmp);
-    }
-
-    if (mixtmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMix", mixtmp);
-    }
-
-    if (multmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
-    }
-
-    if (addtmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
-    }
-
-    PYO_ADD_STREAM_OR_RETURN_NULL(self);
-
-    for (i = 0; i < 8; i++)
-    {
-        self->size[i] = reverbParams[i][0] * (self->sr / 44100.0) + (int)(reverbParams[i][1] * self->sr + 0.5);
-        self->buffer[i] = (MYFLT *)PyMem_RawRealloc(self->buffer[i], (self->size[i] + 1) * sizeof(MYFLT));
-
-        for (j = 0; j < (self->size[i] + 1); j++)
+        PyObject *result = WGVerb_setInput(self, arg_input);
+        if (!result)
         {
-            self->buffer[i][j] = 0.;
+            Py_DECREF(self);
+            return NULL;
         }
+
+        Py_DECREF(result);
     }
 
-    (*self->mode_func_ptr)(self);
+    if (arg_feedback)
+    {
+        PyObject *result = WGVerb_setFeedback(self, arg_feedback);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
+    }
+
+    if (arg_cutoff)
+    {
+        PyObject *result = WGVerb_setCutoff(self, arg_cutoff);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
+    }
+
+    if (arg_mix)
+    {
+        PyObject *result = WGVerb_setMix(self, arg_mix);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
+    }
+
+    if (arg_mul)
+    {
+        PyObject *result = WGVerb_setMul(self, arg_mul);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
+    }
+
+    if (arg_add)
+    {
+        PyObject *result = WGVerb_setAdd(self, arg_add);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
+    }
+
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(WGVerb_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    PYO_ADD_STREAM_OR_RETURN_NULL(self);
 
     return (PyObject *)self;
 }
 
-static PyObject * WGVerb_getServer(WGVerb* self) { GET_SERVER };
-static PyObject * WGVerb_getStream(WGVerb* self) { GET_STREAM };
-static PyObject * WGVerb_setMul(WGVerb *self, PyObject *arg) { SET_MUL };
-static PyObject * WGVerb_setAdd(WGVerb *self, PyObject *arg) { SET_ADD };
-static PyObject * WGVerb_setSub(WGVerb *self, PyObject *arg) { SET_SUB };
-static PyObject * WGVerb_setDiv(WGVerb *self, PyObject *arg) { SET_DIV };
-
-static PyObject * WGVerb_play(WGVerb *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * WGVerb_out(WGVerb *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * WGVerb_stop(WGVerb *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * WGVerb_multiply(WGVerb *self, PyObject *arg) { MULTIPLY };
-static PyObject * WGVerb_inplace_multiply(WGVerb *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * WGVerb_add(WGVerb *self, PyObject *arg) { ADD };
-static PyObject * WGVerb_inplace_add(WGVerb *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * WGVerb_sub(WGVerb *self, PyObject *arg) { SUB };
-static PyObject * WGVerb_inplace_sub(WGVerb *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * WGVerb_div(WGVerb *self, PyObject *arg) { DIV };
-static PyObject * WGVerb_inplace_div(WGVerb *self, PyObject *arg) { INPLACE_DIV };
-
-static PyObject *
-WGVerb_reset(WGVerb *self)
+/* Checked native source, control and arithmetic properties. */
+static PyGetSetDef WGVerb_getset[] =
 {
-    int i, j;
-
-    for (i = 0; i < 8; i++)
-    {
-        self->in_count[i] = 0;
-        self->lastSamples[i] = 0.0;
-
-        for (j = 0; j < (self->size[i] + 1); j++)
-        {
-            self->buffer[i][j] = 0.;
-        }
-    }
-
-    self->total_signal = 0.0;
-
-    Py_RETURN_NONE;
-}
-
-static PyObject * WGVerb_setFeedback(WGVerb *self, PyObject *arg) { SET_PARAM(self->feedback, self->feedback_stream, 2); }
-static PyObject * WGVerb_setCutoff(WGVerb *self, PyObject *arg) { SET_PARAM(self->cutoff, self->cutoff_stream, 3); }
-static PyObject * WGVerb_setMix(WGVerb *self, PyObject *arg) {SET_PARAM(self->mix, self->mix_stream, 4); }
-
-static PyMemberDef WGVerb_members[] =
-{
-    {"server", T_OBJECT_EX, offsetof(WGVerb, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(WGVerb, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(WGVerb, input), 0, "Input sound object."},
-    {"feedback", T_OBJECT_EX, offsetof(WGVerb, feedback), 0, "Feedback value."},
-    {"cutoff", T_OBJECT_EX, offsetof(WGVerb, cutoff), 0, "WGVerb lowpass filter cutoff."},
-    {"mix", T_OBJECT_EX, offsetof(WGVerb, mix), 0, "Balance between dry and wet signals."},
-    {"mul", T_OBJECT_EX, offsetof(WGVerb, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(WGVerb, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
+    {"input", (getter)WGVerb_get_input, (setter)WGVerb_set_input, NULL, NULL},
+    {"feedback", (getter)WGVerb_get_feedback, (setter)WGVerb_set_feedback, NULL, NULL},
+    {"cutoff", (getter)WGVerb_get_cutoff, (setter)WGVerb_set_cutoff, NULL, NULL},
+    {"mix", (getter)WGVerb_get_mix, (setter)WGVerb_set_mix, NULL, NULL},
+    {"mul", (getter)WGVerb_get_mul, (setter)WGVerb_set_mul, NULL, NULL},
+    {"add", (getter)WGVerb_get_add, (setter)WGVerb_set_add, NULL, NULL},
+    {NULL}
 };
 
+/* Python type metadata for WGVerb_members. */
+static PyMemberDef WGVerb_members[] =
+{
+    {"server", T_OBJECT_EX, offsetof(WGVerb, server), READONLY, "Pyo server."},
+    {"stream", T_OBJECT_EX, offsetof(WGVerb, stream), READONLY, "Stream object."},
+    {NULL}  /*Sentinel */
+};
+
+/* Python type metadata for WGVerb_methods. */
 static PyMethodDef WGVerb_methods[] =
 {
     {"getServer", (PyCFunction)WGVerb_getServer, METH_NOARGS, "Returns server object."},
@@ -721,9 +584,10 @@ static PyMethodDef WGVerb_methods[] =
     {"setAdd", (PyCFunction)WGVerb_setAdd, METH_O, "Sets oscillator add factor."},
     {"setSub", (PyCFunction)WGVerb_setSub, METH_O, "Sets inverse add factor."},
     {"setDiv", (PyCFunction)WGVerb_setDiv, METH_O, "Sets inverse mul factor."},
-    {NULL}  /* Sentinel */
+    {NULL}  /*Sentinel */
 };
 
+/* Python type metadata for WGVerbType_slots. */
 static PyType_Slot WGVerbType_slots[] =
 {
     {Py_tp_dealloc, WGVerb_dealloc},
@@ -732,6 +596,7 @@ static PyType_Slot WGVerbType_slots[] =
     {Py_tp_clear, WGVerb_clear},
     {Py_tp_methods, WGVerb_methods},
     {Py_tp_members, WGVerb_members},
+    {Py_tp_getset, WGVerb_getset},
     {Py_nb_add, WGVerb_add},
     {Py_nb_subtract, WGVerb_sub},
     {Py_nb_multiply, WGVerb_multiply},
@@ -744,6 +609,7 @@ static PyType_Slot WGVerbType_slots[] =
     {0, NULL}
 };
 
+/* Python type metadata for WGVerbType_spec. */
 static PyType_Spec WGVerbType_spec =
 {
     "_pyo.WGVerb_base",
@@ -753,1104 +619,493 @@ static PyType_Spec WGVerbType_spec =
     WGVerbType_slots
 };
 
-PyTypeObject *
-PyoCreateWGVerbType(PyObject *module)
+PyTypeObject * PyoCreateWGVerbType(PyObject *module)
 {
+
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &WGVerbType_spec, NULL);
 }
 
 /***************/
 /**** STRev ****/
 /***************/
+
+/* Python ownership around concrete native STReverb state. */
 typedef struct
 {
-    pyo_audio_HEAD
-    PyObject *input;
-    Stream *input_stream;
-    PyObject *inpos;
-    Stream *inpos_stream;
-    PyObject *revtime;
-    Stream *revtime_stream;
-    PyObject *cutoff;
-    Stream *cutoff_stream;
-    PyObject *mix;
-    Stream *mix_stream;
-    void (*mix_func_ptr)(void *);
-    int modebuffer[4];
-    MYFLT firstRefGain;
-    MYFLT total_signal[2];
-    MYFLT delays[2][8];
-    long size[2][8];
-    int in_count[2][8];
-    MYFLT *buffer[2][8];
-    MYFLT *ref_buffer[NUM_REFS];
-    int ref_size[NUM_REFS];
-    int ref_in_count[NUM_REFS];
-    MYFLT avg_time;
-    MYFLT srfac;
-    // lowpass
-    MYFLT damp[2];
-    MYFLT lastFreq;
-    MYFLT nyquist;
-    MYFLT lastInpos;
-    // sample memories
-    MYFLT lastSamples[2][8];
-    // jitters
-    MYFLT rnd[2][8];
-    MYFLT rnd_value[2][8];
-    MYFLT rnd_oldValue[2][8];
-    MYFLT rnd_diff[2][8];
-    MYFLT rnd_time[2][8];
-    MYFLT rnd_timeInc[2][8];
-    MYFLT rnd_range[2][8];
-    MYFLT rnd_halfRange[2][8];
-    MYFLT *buffer_streams;
-    MYFLT *input_buffer[2];
+    PyObject_HEAD
+    PyObject *server;
+    Stream *stream;
+    AsigParameter input;
+    AsigParameter inpos;
+    AsigParameter revtime;
+    AsigParameter cutoff;
+    AsigParameter mix;
+    asig_st_reverb dsp;
 } STReverb;
 
-static void
-STReverb_process_ii(STReverb *self)
+static void STReverb_compute(STReverb *self)
 {
-    int i, j, k, k2, ind, half;
-    MYFLT val, x, x1, xind, frac, junction, inval, filt, amp1, amp2, b, f, sum_ref, feed, step, invp;
-    MYFLT ref_amp_l[NUM_REFS];
-    MYFLT ref_amp_r[NUM_REFS];
-    MYFLT ref_buf[2];
-
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT inpos = PyFloat_AS_DOUBLE(self->inpos);
-
-    if (self->modebuffer[1] == 0)
-        feed = PyFloat_AS_DOUBLE(self->revtime);
-    else
-        feed = Stream_getData((Stream *)self->revtime_stream)[0];
-
-    MYFLT freq = PyFloat_AS_DOUBLE(self->cutoff);
-
-    if (inpos < 0.0)
-        inpos = 0.0;
-    else if (inpos > 1.0)
-        inpos = 1.0;
-
-    if (feed < 0.01)
-        feed = 0.01;
-
-    feed = MYPOW(100.0, -self->avg_time / feed);
-
-    if (freq < 20.0)
-        freq = 20.0;
-    else if (freq > self->nyquist)
-        freq = self->nyquist;
-
-    if (freq != self->lastFreq || inpos != self->lastInpos)
-    {
-        self->lastFreq = freq;
-        self->lastInpos = inpos;
-        f = ((1.0 - inpos) * 0.3 + 0.7) * freq;
-        b = 2.0 - MYCOS(TWOPI * f / self->sr);
-        self->damp[0] = (b - MYSQRT(b * b - 1.0));
-        f = (inpos * 0.3 + 0.7) * freq;
-        b = 2.0 - MYCOS(TWOPI * f / self->sr);
-        self->damp[1] = (b - MYSQRT(b * b - 1.0));
-    }
-
-    /* position of the source and first reflexions */
-    amp1 = 1.0 - inpos;
-    amp2 = inpos;
-    half = (NUM_REFS - 1) / 2;
-
-    if (inpos <= 0.5)
-    {
-        step = (0.5 - inpos) / half;
-        ref_amp_l[half] = ref_amp_r[half] = 0.5;
-
-        for (k = 0; k < half; k++)
-        {
-            k2 = NUM_REFS - 1 - k;
-            ref_amp_r[k] = ref_amp_l[k2] = inpos + step * k;
-            ref_amp_l[k] = ref_amp_r[k2] = 1.0 - ref_amp_r[k];
-            ref_amp_r[k2] *= inpos + 0.5;
-        }
-    }
-    else
-    {
-        invp = 1.0 - inpos;
-        step = (0.5 - invp) / half;
-        ref_amp_l[half] = ref_amp_r[half] = 0.5;
-
-        for (k = 0; k < half; k++)
-        {
-            k2 = NUM_REFS - 1 - k;
-            ref_amp_l[k] = ref_amp_r[k2] = invp + step * k;
-            ref_amp_r[k] = ref_amp_l[k2] = 1.0 - ref_amp_l[k];
-            ref_amp_l[k2] *= invp + 0.5;
-        }
-    }
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        self->input_buffer[0][i] = in[i] * amp1;
-        self->input_buffer[1][i] = in[i] * amp2;
-        ref_buf[0] = ref_buf[1] = 0.0;
-
-        for (k = 0; k < NUM_REFS; k++)
-        {
-            sum_ref = self->ref_buffer[k][self->ref_in_count[k]];
-            self->ref_buffer[k][self->ref_in_count[k]] = in[i];
-            self->ref_in_count[k]++;
-
-            if (self->ref_in_count[k] == self->ref_size[k])
-                self->ref_in_count[k] = 0;
-
-            ref_buf[0] += sum_ref * ref_amp_l[k];
-            ref_buf[1] += sum_ref * ref_amp_r[k];
-        }
-
-        for (k = 0; k < 2; k++)
-        {
-            inval = self->input_buffer[k][i] * 0.8 + self->input_buffer[1 - k][i] * 0.2 + ref_buf[k] * 0.1;
-            junction = self->total_signal[k] * .25;
-            self->total_signal[k] = ref_buf[k] * self->firstRefGain;
-
-            for (j = 0; j < 8; j++)
-            {
-                self->rnd_time[k][j] += self->rnd_timeInc[k][j];
-
-                if (self->rnd_time[k][j] < 0.0)
-                    self->rnd_time[k][j] += 1.0;
-                else if (self->rnd_time[k][j] >= 1.0)
-                {
-                    self->rnd_time[k][j] -= 1.0;
-                    self->rnd_oldValue[k][j] = self->rnd_value[k][j];
-                    self->rnd_value[k][j] = self->rnd_range[k][j] * RANDOM_UNIFORM - self->rnd_halfRange[k][j];
-                    self->rnd_diff[k][j] = self->rnd_value[k][j] - self->rnd_oldValue[k][j];
-                }
-
-                self->rnd[k][j] = self->rnd_oldValue[k][j] + self->rnd_diff[k][j] * self->rnd_time[k][j];
-
-                xind = self->in_count[k][j] - (self->delays[k][j] + self->rnd[k][j]);
-
-                if (xind < 0)
-                    xind += self->size[k][j];
-
-                ind = (int)xind;
-                frac = xind - ind;
-                x = self->buffer[k][j][ind];
-                x1 = self->buffer[k][j][ind + 1];
-                val = x + (x1 - x) * frac;
-                val *= feed;
-                filt = val + (self->lastSamples[k][j] - val) * self->damp[k];
-                self->total_signal[k] += filt;
-
-                self->buffer[k][j][self->in_count[k][j]] = inval + junction - self->lastSamples[k][j];
-                self->lastSamples[k][j] = filt;
-
-                if(self->in_count[k][j] == 0)
-                    self->buffer[k][j][self->size[k][j]] = self->buffer[k][j][0];
-
-                self->in_count[k][j]++;
-
-                if (self->in_count[k][j] >= self->size[k][j])
-                    self->in_count[k][j] = 0;
-            }
-
-            self->buffer_streams[i + k * self->bufsize] = self->total_signal[k] * 0.25;
-        }
-    }
+    asig_st_reverb_process(&self->dsp);
 }
 
-static void
-STReverb_process_ai(STReverb *self)
+static int STReverb_traverse(STReverb *self, visitproc visit, void *arg)
 {
-    MYFLT val, x, x1, xind, frac, junction, inval, filt, amp1, amp2, b, f, sum_ref, inpos, feed, step, invp;
-    MYFLT ref_amp_l[NUM_REFS];
-    MYFLT ref_amp_r[NUM_REFS];
-    MYFLT ref_buf[2];
-    int i, j, k, k2, ind, half;
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->input.object);
+    Py_VISIT(self->input.stream);
+    Py_VISIT(self->inpos.object);
+    Py_VISIT(self->inpos.stream);
+    Py_VISIT(self->revtime.object);
+    Py_VISIT(self->revtime.stream);
+    Py_VISIT(self->cutoff.object);
+    Py_VISIT(self->cutoff.stream);
+    Py_VISIT(self->mix.object);
+    Py_VISIT(self->mix.stream);
 
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT *pos = Stream_getData((Stream *)self->inpos_stream);
-
-    if (self->modebuffer[1] == 0)
-        feed = PyFloat_AS_DOUBLE(self->revtime);
-    else
-        feed = Stream_getData((Stream *)self->revtime_stream)[0];
-
-    MYFLT freq = PyFloat_AS_DOUBLE(self->cutoff);
-
-    if (feed < 0.01)
-        feed = 0.01;
-
-    feed = MYPOW(100.0, -self->avg_time / feed);
-
-    if (freq < 20.0)
-        freq = 20.0;
-    else if (freq > self->nyquist)
-        freq = self->nyquist;
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        inpos = pos[i];
-
-        if (inpos < 0.0)
-            inpos = 0.0;
-        else if (inpos > 1.0)
-            inpos = 1.0;
-
-        if (freq != self->lastFreq || inpos != self->lastInpos)
-        {
-            self->lastFreq = freq;
-            self->lastInpos = inpos;
-            f = ((1.0 - inpos) * 0.3 + 0.7) * freq;
-            b = 2.0 - MYCOS(TWOPI * f / self->sr);
-            self->damp[0] = (b - MYSQRT(b * b - 1.0));
-            f = (inpos * 0.3 + 0.7) * freq;
-            b = 2.0 - MYCOS(TWOPI * f / self->sr);
-            self->damp[1] = (b - MYSQRT(b * b - 1.0));
-        }
-
-        /* position of the source and first reflexions */
-        amp1 = 1.0 - inpos;
-        amp2 = inpos;
-        half = (NUM_REFS - 1) / 2;
-
-        if (inpos <= 0.5)
-        {
-            step = (0.5 - inpos) / half;
-            ref_amp_l[half] = ref_amp_r[half] = 0.5;
-
-            for (k = 0; k < half; k++)
-            {
-                k2 = NUM_REFS - 1 - k;
-                ref_amp_r[k] = ref_amp_l[k2] = inpos + step * k;
-                ref_amp_l[k] = ref_amp_r[k2] = 1.0 - ref_amp_r[k];
-                ref_amp_r[k2] *= inpos + 0.5;
-            }
-        }
-        else
-        {
-            invp = 1.0 - inpos;
-            step = (0.5 - invp) / half;
-            ref_amp_l[half] = ref_amp_r[half] = 0.5;
-
-            for (k = 0; k < half; k++)
-            {
-                k2 = NUM_REFS - 1 - k;
-                ref_amp_l[k] = ref_amp_r[k2] = invp + step * k;
-                ref_amp_r[k] = ref_amp_l[k2] = 1.0 - ref_amp_l[k];
-                ref_amp_l[k2] *= invp + 0.5;
-            }
-        }
-
-        self->input_buffer[0][i] = in[i] * amp1;
-        self->input_buffer[1][i] = in[i] * amp2;
-        ref_buf[0] = ref_buf[1] = 0.0;
-
-        for (k = 0; k < NUM_REFS; k++)
-        {
-            sum_ref = self->ref_buffer[k][self->ref_in_count[k]];
-            self->ref_buffer[k][self->ref_in_count[k]] = in[i];
-            self->ref_in_count[k]++;
-
-            if (self->ref_in_count[k] == self->ref_size[k])
-                self->ref_in_count[k] = 0;
-
-            ref_buf[0] += sum_ref * ref_amp_l[k];
-            ref_buf[1] += sum_ref * ref_amp_r[k];
-        }
-
-        for (k = 0; k < 2; k++)
-        {
-            inval = self->input_buffer[k][i] * 0.8 + self->input_buffer[1 - k][i] * 0.2 + ref_buf[k] * 0.1;
-            junction = self->total_signal[k] * .25;
-            self->total_signal[k] = ref_buf[k] * self->firstRefGain;
-
-            for (j = 0; j < 8; j++)
-            {
-                self->rnd_time[k][j] += self->rnd_timeInc[k][j];
-
-                if (self->rnd_time[k][j] < 0.0)
-                    self->rnd_time[k][j] += 1.0;
-                else if (self->rnd_time[k][j] >= 1.0)
-                {
-                    self->rnd_time[k][j] -= 1.0;
-                    self->rnd_oldValue[k][j] = self->rnd_value[k][j];
-                    self->rnd_value[k][j] = self->rnd_range[k][j] * RANDOM_UNIFORM - self->rnd_halfRange[k][j];
-                    self->rnd_diff[k][j] = self->rnd_value[k][j] - self->rnd_oldValue[k][j];
-                }
-
-                self->rnd[k][j] = self->rnd_oldValue[k][j] + self->rnd_diff[k][j] * self->rnd_time[k][j];
-
-                xind = self->in_count[k][j] - (self->delays[k][j] + self->rnd[k][j]);
-
-                if (xind < 0)
-                    xind += self->size[k][j];
-
-                ind = (int)xind;
-                frac = xind - ind;
-                x = self->buffer[k][j][ind];
-                x1 = self->buffer[k][j][ind + 1];
-                val = x + (x1 - x) * frac;
-                val *= feed;
-                filt = val + (self->lastSamples[k][j] - val) * self->damp[k];
-                self->total_signal[k] += filt;
-
-                self->buffer[k][j][self->in_count[k][j]] = inval + junction - self->lastSamples[k][j];
-                self->lastSamples[k][j] = filt;
-
-                if(self->in_count[k][j] == 0)
-                    self->buffer[k][j][self->size[k][j]] = self->buffer[k][j][0];
-
-                self->in_count[k][j]++;
-
-                if (self->in_count[k][j] >= self->size[k][j])
-                    self->in_count[k][j] = 0;
-            }
-
-            self->buffer_streams[i + k * self->bufsize] = self->total_signal[k] * 0.25;
-        }
-    }
-}
-
-static void
-STReverb_process_ia(STReverb *self)
-{
-    MYFLT val, x, x1, xind, frac, junction, inval, filt, amp1, amp2, b, f, sum_ref, feed, freq, step, invp;
-    MYFLT ref_amp_l[NUM_REFS];
-    MYFLT ref_amp_r[NUM_REFS];
-    MYFLT ref_buf[2];
-    int i, j, k, k2, ind, half;
-
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT inpos = PyFloat_AS_DOUBLE(self->inpos);
-
-    if (self->modebuffer[1] == 0)
-        feed = PyFloat_AS_DOUBLE(self->revtime);
-    else
-        feed = Stream_getData((Stream *)self->revtime_stream)[0];
-
-    MYFLT *fr = Stream_getData((Stream *)self->cutoff_stream);
-
-    if (inpos < 0.0)
-        inpos = 0.0;
-    else if (inpos > 1.0)
-        inpos = 1.0;
-
-    if (feed < 0.01)
-        feed = 0.01;
-
-    feed = MYPOW(100.0, -self->avg_time / feed);
-
-    /* position of the source and first reflexions */
-    amp1 = 1.0 - inpos;
-    amp2 = inpos;
-    half = (NUM_REFS - 1) / 2;
-
-    if (inpos <= 0.5)
-    {
-        step = (0.5 - inpos) / half;
-        ref_amp_l[half] = ref_amp_r[half] = 0.5;
-
-        for (k = 0; k < half; k++)
-        {
-            k2 = NUM_REFS - 1 - k;
-            ref_amp_r[k] = ref_amp_l[k2] = inpos + step * k;
-            ref_amp_l[k] = ref_amp_r[k2] = 1.0 - ref_amp_r[k];
-            ref_amp_r[k2] *= inpos + 0.5;
-        }
-    }
-    else
-    {
-        invp = 1.0 - inpos;
-        step = (0.5 - invp) / half;
-        ref_amp_l[half] = ref_amp_r[half] = 0.5;
-
-        for (k = 0; k < half; k++)
-        {
-            k2 = NUM_REFS - 1 - k;
-            ref_amp_l[k] = ref_amp_r[k2] = invp + step * k;
-            ref_amp_r[k] = ref_amp_l[k2] = 1.0 - ref_amp_l[k];
-            ref_amp_l[k2] *= invp + 0.5;
-        }
-    }
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        freq = fr[i];
-
-        if (freq < 20.0)
-            freq = 20.0;
-        else if (freq > self->nyquist)
-            freq = self->nyquist;
-
-        if (freq != self->lastFreq || inpos != self->lastInpos)
-        {
-            self->lastFreq = freq;
-            self->lastInpos = inpos;
-            f = ((1.0 - inpos) * 0.3 + 0.7) * freq;
-            b = 2.0 - MYCOS(TWOPI * f / self->sr);
-            self->damp[0] = (b - MYSQRT(b * b - 1.0));
-            f = (inpos * 0.3 + 0.7) * freq;
-            b = 2.0 - MYCOS(TWOPI * f / self->sr);
-            self->damp[1] = (b - MYSQRT(b * b - 1.0));
-        }
-
-        self->input_buffer[0][i] = in[i] * amp1;
-        self->input_buffer[1][i] = in[i] * amp2;
-        ref_buf[0] = ref_buf[1] = 0.0;
-
-        for (k = 0; k < NUM_REFS; k++)
-        {
-            sum_ref = self->ref_buffer[k][self->ref_in_count[k]];
-            self->ref_buffer[k][self->ref_in_count[k]] = in[i];
-            self->ref_in_count[k]++;
-
-            if (self->ref_in_count[k] == self->ref_size[k])
-                self->ref_in_count[k] = 0;
-
-            ref_buf[0] += sum_ref * ref_amp_l[k];
-            ref_buf[1] += sum_ref * ref_amp_r[k];
-        }
-
-        for (k = 0; k < 2; k++)
-        {
-            inval = self->input_buffer[k][i] * 0.8 + self->input_buffer[1 - k][i] * 0.2 + ref_buf[k] * 0.1;
-            junction = self->total_signal[k] * .25;
-            self->total_signal[k] = ref_buf[k] * self->firstRefGain;
-
-            for (j = 0; j < 8; j++)
-            {
-                self->rnd_time[k][j] += self->rnd_timeInc[k][j];
-
-                if (self->rnd_time[k][j] < 0.0)
-                    self->rnd_time[k][j] += 1.0;
-                else if (self->rnd_time[k][j] >= 1.0)
-                {
-                    self->rnd_time[k][j] -= 1.0;
-                    self->rnd_oldValue[k][j] = self->rnd_value[k][j];
-                    self->rnd_value[k][j] = self->rnd_range[k][j] * RANDOM_UNIFORM - self->rnd_halfRange[k][j];
-                    self->rnd_diff[k][j] = self->rnd_value[k][j] - self->rnd_oldValue[k][j];
-                }
-
-                self->rnd[k][j] = self->rnd_oldValue[k][j] + self->rnd_diff[k][j] * self->rnd_time[k][j];
-
-                xind = self->in_count[k][j] - (self->delays[k][j] + self->rnd[k][j]);
-
-                if (xind < 0)
-                    xind += self->size[k][j];
-
-                ind = (int)xind;
-                frac = xind - ind;
-                x = self->buffer[k][j][ind];
-                x1 = self->buffer[k][j][ind + 1];
-                val = x + (x1 - x) * frac;
-                val *= feed;
-                filt = val + (self->lastSamples[k][j] - val) * self->damp[k];
-                self->total_signal[k] += filt;
-
-                self->buffer[k][j][self->in_count[k][j]] = inval + junction - self->lastSamples[k][j];
-                self->lastSamples[k][j] = filt;
-
-                if(self->in_count[k][j] == 0)
-                    self->buffer[k][j][self->size[k][j]] = self->buffer[k][j][0];
-
-                self->in_count[k][j]++;
-
-                if (self->in_count[k][j] >= self->size[k][j])
-                    self->in_count[k][j] = 0;
-            }
-
-            self->buffer_streams[i + k * self->bufsize] = self->total_signal[k] * 0.25;
-        }
-    }
-}
-
-static void
-STReverb_process_aa(STReverb *self)
-{
-    MYFLT val, x, x1, xind, frac, junction, inval, filt, amp1, amp2, b, f, sum_ref, inpos, feed, freq, step, invp;
-    MYFLT ref_amp_l[NUM_REFS];
-    MYFLT ref_amp_r[NUM_REFS];
-    MYFLT ref_buf[2];
-    int i, j, k, k2, ind, half;
-
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT *pos = Stream_getData((Stream *)self->inpos_stream);
-
-    if (self->modebuffer[1] == 0)
-        feed = PyFloat_AS_DOUBLE(self->revtime);
-    else
-        feed = Stream_getData((Stream *)self->revtime_stream)[0];
-
-    MYFLT *fr = Stream_getData((Stream *)self->cutoff_stream);
-
-    if (feed < 0.01)
-        feed = 0.01;
-
-    feed = MYPOW(100.0, -self->avg_time / feed);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        inpos = pos[i];
-        freq = fr[i];
-
-        if (inpos < 0.0)
-            inpos = 0.0;
-        else if (inpos > 1.0)
-            inpos = 1.0;
-
-        if (freq < 20.0)
-            freq = 20.0;
-        else if (freq > self->nyquist)
-            freq = self->nyquist;
-
-        if (freq != self->lastFreq || inpos != self->lastInpos)
-        {
-            self->lastFreq = freq;
-            self->lastInpos = inpos;
-            f = ((1.0 - inpos) * 0.3 + 0.7) * freq;
-            b = 2.0 - MYCOS(TWOPI * f / self->sr);
-            self->damp[0] = (b - MYSQRT(b * b - 1.0));
-            f = (inpos * 0.3 + 0.7) * freq;
-            b = 2.0 - MYCOS(TWOPI * f / self->sr);
-            self->damp[1] = (b - MYSQRT(b * b - 1.0));
-        }
-
-        /* position of the source and first reflexions */
-        amp1 = 1.0 - inpos;
-        amp2 = inpos;
-        half = (NUM_REFS - 1) / 2;
-
-        if (inpos <= 0.5)
-        {
-            step = (0.5 - inpos) / half;
-            ref_amp_l[half] = ref_amp_r[half] = 0.5;
-
-            for (k = 0; k < half; k++)
-            {
-                k2 = NUM_REFS - 1 - k;
-                ref_amp_r[k] = ref_amp_l[k2] = inpos + step * k;
-                ref_amp_l[k] = ref_amp_r[k2] = 1.0 - ref_amp_r[k];
-                ref_amp_r[k2] *= inpos + 0.5;
-            }
-        }
-        else
-        {
-            invp = 1.0 - inpos;
-            step = (0.5 - invp) / half;
-            ref_amp_l[half] = ref_amp_r[half] = 0.5;
-
-            for (k = 0; k < half; k++)
-            {
-                k2 = NUM_REFS - 1 - k;
-                ref_amp_l[k] = ref_amp_r[k2] = invp + step * k;
-                ref_amp_r[k] = ref_amp_l[k2] = 1.0 - ref_amp_l[k];
-                ref_amp_l[k2] *= invp + 0.5;
-            }
-        }
-
-        self->input_buffer[0][i] = in[i] * amp1;
-        self->input_buffer[1][i] = in[i] * amp2;
-        ref_buf[0] = ref_buf[1] = 0.0;
-
-        for (k = 0; k < NUM_REFS; k++)
-        {
-            sum_ref = self->ref_buffer[k][self->ref_in_count[k]];
-            self->ref_buffer[k][self->ref_in_count[k]] = in[i];
-            self->ref_in_count[k]++;
-
-            if (self->ref_in_count[k] == self->ref_size[k])
-                self->ref_in_count[k] = 0;
-
-            ref_buf[0] += sum_ref * ref_amp_l[k];
-            ref_buf[1] += sum_ref * ref_amp_r[k];
-        }
-
-        for (k = 0; k < 2; k++)
-        {
-            inval = self->input_buffer[k][i] * 0.8 + self->input_buffer[1 - k][i] * 0.2 + ref_buf[k] * 0.1;
-            junction = self->total_signal[k] * .25;
-            self->total_signal[k] = ref_buf[k] * self->firstRefGain;
-
-            for (j = 0; j < 8; j++)
-            {
-                self->rnd_time[k][j] += self->rnd_timeInc[k][j];
-
-                if (self->rnd_time[k][j] < 0.0)
-                    self->rnd_time[k][j] += 1.0;
-                else if (self->rnd_time[k][j] >= 1.0)
-                {
-                    self->rnd_time[k][j] -= 1.0;
-                    self->rnd_oldValue[k][j] = self->rnd_value[k][j];
-                    self->rnd_value[k][j] = self->rnd_range[k][j] * RANDOM_UNIFORM - self->rnd_halfRange[k][j];
-                    self->rnd_diff[k][j] = self->rnd_value[k][j] - self->rnd_oldValue[k][j];
-                }
-
-                self->rnd[k][j] = self->rnd_oldValue[k][j] + self->rnd_diff[k][j] * self->rnd_time[k][j];
-
-                xind = self->in_count[k][j] - (self->delays[k][j] + self->rnd[k][j]);
-
-                if (xind < 0)
-                    xind += self->size[k][j];
-
-                ind = (int)xind;
-                frac = xind - ind;
-                x = self->buffer[k][j][ind];
-                x1 = self->buffer[k][j][ind + 1];
-                val = x + (x1 - x) * frac;
-                val *= feed;
-                filt = val + (self->lastSamples[k][j] - val) * self->damp[k];
-                self->total_signal[k] += filt;
-
-                self->buffer[k][j][self->in_count[k][j]] = inval + junction - self->lastSamples[k][j];
-                self->lastSamples[k][j] = filt;
-
-                if(self->in_count[k][j] == 0)
-                    self->buffer[k][j][self->size[k][j]] = self->buffer[k][j][0];
-
-                self->in_count[k][j]++;
-
-                if (self->in_count[k][j] >= self->size[k][j])
-                    self->in_count[k][j] = 0;
-            }
-
-            self->buffer_streams[i + k * self->bufsize] = self->total_signal[k] * 0.25;
-        }
-    }
-}
-
-static void
-STReverb_mix_i(STReverb *self)
-{
-    int i, k;
-    MYFLT val;
-
-    MYFLT mix = PyFloat_AS_DOUBLE(self->mix);
-
-    if (mix < 0.0)
-        mix = 0.0;
-    else if (mix > 1.0)
-        mix = 1.0;
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        for (k = 0; k < 2; k++)
-        {
-            val = self->input_buffer[k][i] + (self->buffer_streams[i + k * self->bufsize] - self->input_buffer[k][i]) * mix;
-            self->buffer_streams[i + k * self->bufsize] = val;
-        }
-    }
-}
-
-static void
-STReverb_mix_a(STReverb *self)
-{
-    int i, k;
-    MYFLT mix, val;
-
-    MYFLT *mi = Stream_getData((Stream *)self->mix_stream);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        mix = mi[i];
-
-        if (mix < 0.0)
-            mix = 0.0;
-        else if (mix > 1.0)
-            mix = 1.0;
-
-        for (k = 0; k < 2; k++)
-        {
-            val = self->input_buffer[k][i] + (self->buffer_streams[i + k * self->bufsize] - self->input_buffer[k][i]) * mix;
-            self->buffer_streams[i + k * self->bufsize] = val;
-        }
-    }
-}
-
-static void
-STReverb_setProcMode(STReverb *self)
-{
-    int procmode, mixmode;
-    procmode = self->modebuffer[0] + self->modebuffer[2] * 10;
-    mixmode = self->modebuffer[3];
-
-    switch (procmode)
-    {
-        case 0:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(STReverb_process_ii);
-            break;
-
-        case 1:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(STReverb_process_ai);
-            break;
-
-        case 10:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(STReverb_process_ia);
-            break;
-
-        case 11:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(STReverb_process_aa);
-            break;
-    }
-
-    switch (mixmode)
-    {
-        case 0:
-            self->mix_func_ptr = PYO_AUDIO_CALLBACK(STReverb_mix_i);
-            break;
-
-        case 1:
-            self->mix_func_ptr = PYO_AUDIO_CALLBACK(STReverb_mix_a);
-            break;
-    }
-}
-
-MYFLT *
-STReverb_getSamplesBuffer(STReverb *self)
-{
-    return (MYFLT *)self->buffer_streams;
-}
-
-static void
-STReverb_compute_next_data_frame(STReverb *self)
-{
-    (*self->proc_func_ptr)(self);
-    (*self->mix_func_ptr)(self);
-}
-
-static int
-STReverb_traverse(STReverb *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->input);
-    Py_VISIT(self->inpos);
-    Py_VISIT(self->revtime);
-    Py_VISIT(self->cutoff);
-    Py_VISIT(self->mix);
     return 0;
 }
 
-static int
-STReverb_clear(STReverb *self)
+static int STReverb_clear(STReverb *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->input);
-    Py_CLEAR(self->inpos);
-    Py_CLEAR(self->revtime);
-    Py_CLEAR(self->cutoff);
-    Py_CLEAR(self->mix);
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_st_reverb_destroy(&self->dsp);
+    Asig_ClearParameter(&self->input);
+    Asig_ClearParameter(&self->inpos);
+    Asig_ClearParameter(&self->revtime);
+    Asig_ClearParameter(&self->cutoff);
+    Asig_ClearParameter(&self->mix);
+    Py_CLEAR(self->server);
+
     return 0;
 }
 
-static void
-STReverb_dealloc(STReverb* self)
+static void STReverb_dealloc(STReverb *self)
 {
-    int i, k;
-    pyo_DEALLOC
-
-    for (k = 0; k < 2; k++)
-    {
-        PyMem_RawFree(self->input_buffer[k]);
-
-        for (i = 0; i < 8; i++)
-        {
-            PyMem_RawFree(self->buffer[k][i]);
-        }
-    }
-
-    for (i = 0; i < NUM_REFS; i++)
-    {
-        PyMem_RawFree(self->ref_buffer[i]);
-    }
-
-    PyMem_RawFree(self->buffer_streams);
+    pyo_GC_UNTRACK(self);
     STReverb_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-STReverb_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject * STReverb_getServer(STReverb *self)
 {
-    int i, j, k, din;
-    long maxsize;
-    MYFLT roomSize = 1.0;
-    MYFLT firstRefTmp = -3.0;
-    PyObject *inputtmp, *input_streamtmp, *inpostmp = NULL, *revtimetmp = NULL, *cutofftmp = NULL, *mixtmp = NULL;
-    STReverb *self;
-    self = (STReverb *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    GET_SERVER
+}
+
+static PyObject * STReverb_getStream(STReverb *self)
+{
+    GET_STREAM
+}
+
+static PyObject * STReverb_play(STReverb *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_PlayStream(
+        (PyObject *)self,
+        self->server,
+        &self->dsp.base.stream,
+        self->dsp.base.sr,
+        self->dsp.base.bufsize,
+        args,
+        kwds,
+        0
+    );
+}
+
+static PyObject * STReverb_stop(STReverb *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_StopStream(&self->dsp.base.stream, self->dsp.base.sr, self->dsp.base.bufsize, args, kwds);
+}
+
+static void STReverb_apply_input(void *object, double value, const asig_stream *source)
+{
+    wg_error(asig_st_reverb_set_input(object, value, source));
+}
+
+static PyObject * STReverb_setInput(STReverb *self, PyObject *arg)
+{
+
+    return Asig_SetParameter(arg, &self->input, STReverb_apply_input, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject * STReverb_get_input(STReverb *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->input, 0);
+}
+
+static int STReverb_set_input(STReverb *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete a reverb control.");
+        return -1;
+    }
+
+    PyObject *result = STReverb_setInput(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void STReverb_apply_inpos(void *object, double value, const asig_stream *source)
+{
+    wg_error(asig_st_reverb_set_inpos(object, value, source));
+}
+
+static PyObject * STReverb_setInpos(STReverb *self, PyObject *arg)
+{
+
+    return Asig_SetParameter(arg, &self->inpos, STReverb_apply_inpos, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject * STReverb_get_inpos(STReverb *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->inpos, self->dsp.inpos);
+}
+
+static int STReverb_set_inpos(STReverb *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete a reverb control.");
+        return -1;
+    }
+
+    PyObject *result = STReverb_setInpos(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void STReverb_apply_revtime(void *object, double value, const asig_stream *source)
+{
+    wg_error(asig_st_reverb_set_revtime(object, value, source));
+}
+
+static PyObject * STReverb_setRevtime(STReverb *self, PyObject *arg)
+{
+
+    return Asig_SetParameter(arg, &self->revtime, STReverb_apply_revtime, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject * STReverb_get_revtime(STReverb *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->revtime, self->dsp.revtime);
+}
+
+static int STReverb_set_revtime(STReverb *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete a reverb control.");
+        return -1;
+    }
+
+    PyObject *result = STReverb_setRevtime(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void STReverb_apply_cutoff(void *object, double value, const asig_stream *source)
+{
+    wg_error(asig_st_reverb_set_cutoff(object, value, source));
+}
+
+static PyObject * STReverb_setCutoff(STReverb *self, PyObject *arg)
+{
+
+    return Asig_SetParameter(arg, &self->cutoff, STReverb_apply_cutoff, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject * STReverb_get_cutoff(STReverb *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->cutoff, self->dsp.cutoff);
+}
+
+static int STReverb_set_cutoff(STReverb *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete a reverb control.");
+        return -1;
+    }
+
+    PyObject *result = STReverb_setCutoff(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void STReverb_apply_mix(void *object, double value, const asig_stream *source)
+{
+    wg_error(asig_st_reverb_set_mix(object, value, source));
+}
+
+static PyObject * STReverb_setMix(STReverb *self, PyObject *arg)
+{
+
+    return Asig_SetParameter(arg, &self->mix, STReverb_apply_mix, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject * STReverb_get_mix(STReverb *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->mix, self->dsp.mix);
+}
+
+static int STReverb_set_mix(STReverb *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete a reverb control.");
+        return -1;
+    }
+
+    PyObject *result = STReverb_setMix(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject * STReverb_reset(STReverb *self)
+{
+    asig_st_reverb_reset(&self->dsp);
+    Py_RETURN_NONE;
+}
+
+static PyObject * STReverb_setRoomSize(STReverb *self, PyObject *arg)
+{
+    asig_sample value = PyFloat_AsDouble(arg);
+    if (PyErr_Occurred() || wg_error(asig_st_reverb_set_room_size(&self->dsp, value)) < 0)
+    {
         return NULL;
+    }
 
-    self->inpos = PyFloat_FromDouble(0.5);
-    self->revtime = PyFloat_FromDouble(0.5);
-    self->cutoff = PyFloat_FromDouble(5000.0);
-    self->mix = PyFloat_FromDouble(0.5);
-    self->total_signal[0] = self->total_signal[1] = self->lastFreq = self->damp[0] = self->damp[1] = 0.0;
-    self->lastInpos = -1.0;
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
-    self->modebuffer[2] = 0;
-    self->modebuffer[3] = 0;
+    Py_RETURN_NONE;
+}
 
-    INIT_OBJECT_COMMON
+static PyObject * STReverb_setFirstRefGain(STReverb *self, PyObject *arg)
+{
+    asig_sample value = PyFloat_AsDouble(arg);
+    if (PyErr_Occurred() || wg_error(asig_st_reverb_set_first_ref_gain(&self->dsp, value)) < 0)
+    {
+        return NULL;
+    }
 
-    self->nyquist = self->sr * 0.49;
-    self->srfac = self->sr / 44100.0;
+    Py_RETURN_NONE;
+}
 
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(STReverb_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(STReverb_setProcMode);
+static PyObject * STReverb_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+{
+    PyObject *arg_input = NULL;
+    PyObject *arg_inpos = NULL;
+    PyObject *arg_revtime = NULL;
+    PyObject *arg_cutoff = NULL;
+    PyObject *arg_mix = NULL;
+    PyObject *arg_roomSize = NULL;
+    PyObject *arg_firstRefGain = NULL;
+    /* Accepted constructor keyword order. */
+    static char *keywords[] = {"input", "inpos", "revtime", "cutoff", "mix", "roomSize", "firstRefGain", NULL};
+    if (!PyArg_ParseTupleAndKeywords(
+        args,
+        kwds,
+        "O|OOOOOO",
+        keywords,
+        &arg_input,
+        &arg_inpos,
+        &arg_revtime,
+        &arg_cutoff,
+        &arg_mix,
+        &arg_roomSize,
+        &arg_firstRefGain
+    ))
+    {
+        return NULL;
+    }
 
-    static char *kwlist[] = {"input", "inpos", "revtime", "cutoff", "mix", "roomSize", "firstRefGain", NULL};
+    STReverb *self = (STReverb *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        return NULL;
+    }
 
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, TYPE_O_OOOOFF, kwlist, &inputtmp, &inpostmp, &revtimetmp, &cutofftmp, &mixtmp, &roomSize, &firstRefTmp)) {
+    INIT_OBJECT_COMMON_DSP
+    if (wg_error(asig_st_reverb_init_from_server(&self->dsp, &((Server *)self->server)->dsp, NULL)) < 0)
+    {
         Py_DECREF(self);
         return NULL;
     }
 
-    INIT_INPUT_STREAM
-
-    if (inpostmp)
+    PyoModuleState * state = PyoState_Get();
+    if (!state)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setInpos", inpostmp);
+        PyErr_SetString(PyExc_RuntimeError, "Cannot access reverb random state.");
+        Py_DECREF(self);
+        return NULL;
     }
 
-    if (revtimetmp)
+    asig_st_reverb_set_random_state(&self->dsp, &state->rand_seed);
+    if (arg_input)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setRevtime", revtimetmp);
+        PyObject *result = STReverb_setInput(self, arg_input);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
     }
 
-    if (cutofftmp)
+    if (arg_inpos)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setCutoff", cutofftmp);
+        PyObject *result = STReverb_setInpos(self, arg_inpos);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
     }
 
-    if (mixtmp)
+    if (arg_revtime)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMix", mixtmp);
+        PyObject *result = STReverb_setRevtime(self, arg_revtime);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
     }
 
+    if (arg_cutoff)
+    {
+        PyObject *result = STReverb_setCutoff(self, arg_cutoff);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
+    }
+
+    if (arg_mix)
+    {
+        PyObject *result = STReverb_setMix(self, arg_mix);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
+    }
+
+    if (arg_roomSize)
+    {
+        PyObject *result = STReverb_setRoomSize(self, arg_roomSize);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
+    }
+
+    if (arg_firstRefGain)
+    {
+        PyObject *result = STReverb_setFirstRefGain(self, arg_firstRefGain);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
+    }
+
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(STReverb_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
-
-    self->firstRefGain = MYPOW(10.0, firstRefTmp * 0.05);
-
-    if (roomSize < 0.25)
-        roomSize = 0.25;
-    else if (roomSize > 4.0)
-        roomSize = 4.0;
-
-    self->avg_time = 0.0;
-
-    for (k = 0; k < 2; k++)
-    {
-        din = k * 3;
-
-        for (i = 0; i < 8; i++)
-        {
-            self->in_count[k][i] = 0;
-            self->lastSamples[k][i] = 0.0;
-            self->rnd[k][i] = self->rnd_value[k][i] = self->rnd_oldValue[k][i] = self->rnd_diff[k][i] = 0.0;
-            self->rnd_time[k][i] = 1.0;
-            self->rnd_timeInc[k][i] = reverbParams[i][2] * randomScaling / self->sr;
-            self->rnd_range[k][i] = reverbParams[i][1] * randomScaling * self->sr;
-            self->rnd_halfRange[k][i] = self->rnd_range[k][i] * 0.5;
-            self->delays[k][i] = reverbParams[i][din] * self->srfac * roomSize;
-            self->avg_time += self->delays[k][i] / self->sr;
-            self->size[k][i] = reverbParams[i][din] * self->srfac * roomSize + (int)(reverbParams[i][1] * self->sr + 0.5);
-            maxsize = reverbParams[i][din] * self->srfac * 4.0 + (int)(reverbParams[i][1] * self->sr + 0.5);
-            self->buffer[k][i] = (MYFLT *)PyMem_RawRealloc(self->buffer[k][i], (maxsize + 1) * sizeof(MYFLT));
-
-            for (j = 0; j < (maxsize + 1); j++)
-            {
-                self->buffer[k][i][j] = 0.;
-            }
-        }
-    }
-
-    self->avg_time /= 16.0;
-
-    for (k = 0; k < NUM_REFS; k++)
-    {
-        self->ref_in_count[k] = 0;
-        self->ref_size[k] = (int)(first_ref_delays[k] * self->srfac * roomSize + 0.5);
-        maxsize = (int)(first_ref_delays[k] * self->srfac * 4.0 + 0.5);
-        self->ref_buffer[k] = (MYFLT *)PyMem_RawRealloc(self->ref_buffer[k], (maxsize + 1) * sizeof(MYFLT));
-
-        for (i = 0; i < (maxsize + 1); i++)
-        {
-            self->ref_buffer[k][i] = 0.0;
-        }
-    }
-
-    for (k = 0; k < 2; k++)
-    {
-        self->input_buffer[k] = (MYFLT *)PyMem_RawRealloc(self->input_buffer[k], self->bufsize * sizeof(MYFLT));
-
-        for (i = 0; i < self->bufsize; i++)
-        {
-            self->input_buffer[k][i] = 0.0;
-        }
-    }
-
-    self->buffer_streams = (MYFLT *)PyMem_RawRealloc(self->buffer_streams, 2 * self->bufsize * sizeof(MYFLT));
-
-    for (i = 0; i < (2 * self->bufsize); i++)
-    {
-        self->buffer_streams[i] = 0.0;
-    }
-
-    (*self->mode_func_ptr)(self);
 
     return (PyObject *)self;
 }
 
-static PyObject * STReverb_getServer(STReverb* self) { GET_SERVER };
-static PyObject * STReverb_getStream(STReverb* self) { GET_STREAM };
-
-static PyObject * STReverb_play(STReverb *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * STReverb_stop(STReverb *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject *
-STReverb_reset(STReverb *self)
+/* Checked native source, control and arithmetic properties. */
+static PyGetSetDef STReverb_getset[] =
 {
-    int i, j, k, maxsize;
-
-    for (k = 0; k < 2; k++)
-    {
-        for (i = 0; i < 8; i++)
-        {
-            self->in_count[k][i] = 0;
-            self->lastSamples[k][i] = 0.0;
-
-            for (j = 0; j < self->size[k][i]; j++)
-            {
-                self->buffer[k][i][j] = 0.;
-            }
-        }
-    }
-
-    for (k = 0; k < NUM_REFS; k++)
-    {
-        self->ref_in_count[k] = 0;
-        maxsize = (int)(first_ref_delays[k] * self->srfac * 4.0 + 0.5);
-
-        for (i = 0; i < (maxsize + 1); i++)
-        {
-            self->ref_buffer[k][i] = 0.0;
-        }
-    }
-
-    for (k = 0; k < 2; k++)
-    {
-        for (i = 0; i < self->bufsize; i++)
-        {
-            self->input_buffer[k][i] = 0.0;
-        }
-    }
-
-    for (i = 0; i < (2 * self->bufsize); i++)
-    {
-        self->buffer_streams[i] = 0.0;
-    }
-
-    self->total_signal[0] = self->total_signal[1] = 0.0;
-
-    Py_RETURN_NONE;
-}
-
-static PyObject * STReverb_setInpos(STReverb *self, PyObject *arg) { SET_PARAM(self->inpos, self->inpos_stream, 0); }
-static PyObject * STReverb_setRevtime(STReverb *self, PyObject *arg) { SET_PARAM(self->revtime, self->revtime_stream, 1); }
-static PyObject * STReverb_setCutoff(STReverb *self, PyObject *arg) { SET_PARAM(self->cutoff, self->cutoff_stream, 2); }
-static PyObject * STReverb_setMix(STReverb *self, PyObject *arg) {SET_PARAM(self->mix, self->mix_stream, 3); }
-
-static PyObject *
-STReverb_setRoomSize(STReverb *self, PyObject *arg)
-{
-    int i, j, k, din;
-    long maxsize;
-    MYFLT roomSize;
-
-    ASSERT_ARG_NOT_NULL
-
-    if (PyNumber_Check(arg))
-    {
-        roomSize = PyFloat_AsDouble(arg);
-
-        if (roomSize < 0.25)
-            roomSize = 0.25;
-        else if (roomSize > 4.0)
-            roomSize = 4.0;
-
-        self->avg_time = 0.0;
-
-        for (k = 0; k < 2; k++)
-        {
-            din = k * 3;
-
-            for (i = 0; i < 8; i++)
-            {
-                self->in_count[k][i] = 0;
-                self->lastSamples[k][i] = 0.0;
-                self->rnd[k][i] = self->rnd_value[k][i] = self->rnd_oldValue[k][i] = self->rnd_diff[k][i] = 0.0;
-                self->rnd_time[k][i] = 1.0;
-                self->delays[k][i] = reverbParams[i][din] * self->srfac * roomSize;
-                self->avg_time += self->delays[k][i] / self->sr;
-                self->size[k][i] = reverbParams[i][din] * self->srfac * roomSize + (int)(reverbParams[i][1] * self->sr + 0.5);
-                maxsize = reverbParams[i][din] * self->srfac * 2 + (int)(reverbParams[i][1] * self->sr + 0.5);
-
-                for (j = 0; j < (maxsize + 1); j++)
-                {
-                    self->buffer[k][i][j] = 0.;
-                }
-            }
-        }
-
-        self->avg_time /= 16.0;
-
-        for (k = 0; k < NUM_REFS; k++)
-        {
-            self->ref_in_count[k] = 0;
-            self->ref_size[k] = (int)(first_ref_delays[k] * self->srfac * roomSize + 0.5);
-            maxsize = (int)(first_ref_delays[k] * self->srfac * 2 + 0.5);
-
-            for (i = 0; i < (maxsize + 1); i++)
-            {
-                self->ref_buffer[k][i] = 0.0;
-            }
-        }
-    }
-
-    Py_RETURN_NONE;
-}
-
-static PyObject *
-STReverb_setFirstRefGain(STReverb *self, PyObject *arg)
-{
-    MYFLT tmp;
-
-    ASSERT_ARG_NOT_NULL
-
-    if (PyNumber_Check(arg))
-    {
-        tmp = PyFloat_AsDouble(arg);
-        self->firstRefGain = MYPOW(10.0, tmp * 0.05);
-    }
-
-    Py_RETURN_NONE;
-}
-
-static PyMemberDef STReverb_members[] =
-{
-    {"server", T_OBJECT_EX, offsetof(STReverb, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(STReverb, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(STReverb, input), 0, "Input sound object."},
-    {"inpos", T_OBJECT_EX, offsetof(STReverb, inpos), 0, "Position left-right of the source."},
-    {"revtime", T_OBJECT_EX, offsetof(STReverb, revtime), 0, "Reverb duration value."},
-    {"cutoff", T_OBJECT_EX, offsetof(STReverb, cutoff), 0, "STReverb lowpass filter cutoff."},
-    {"mix", T_OBJECT_EX, offsetof(STReverb, mix), 0, "Balance between dry and wet signals."},
-    {NULL}  /* Sentinel */
+    {"input", (getter)STReverb_get_input, (setter)STReverb_set_input, NULL, NULL},
+    {"inpos", (getter)STReverb_get_inpos, (setter)STReverb_set_inpos, NULL, NULL},
+    {"revtime", (getter)STReverb_get_revtime, (setter)STReverb_set_revtime, NULL, NULL},
+    {"cutoff", (getter)STReverb_get_cutoff, (setter)STReverb_set_cutoff, NULL, NULL},
+    {"mix", (getter)STReverb_get_mix, (setter)STReverb_set_mix, NULL, NULL},
+    {NULL}
 };
 
+/* Python type metadata for STReverb_members. */
+static PyMemberDef STReverb_members[] =
+{
+    {"server", T_OBJECT_EX, offsetof(STReverb, server), READONLY, "Pyo server."},
+    {"stream", T_OBJECT_EX, offsetof(STReverb, stream), READONLY, "Stream object."},
+    {NULL}  /*Sentinel */
+};
+
+/* Python type metadata for STReverb_methods. */
 static PyMethodDef STReverb_methods[] =
 {
     {"getServer", (PyCFunction)STReverb_getServer, METH_NOARGS, "Returns server object."},
@@ -1864,9 +1119,10 @@ static PyMethodDef STReverb_methods[] =
     {"setMix", (PyCFunction)STReverb_setMix, METH_O, "Sets balance between dry and wet signals."},
     {"setFirstRefGain", (PyCFunction)STReverb_setFirstRefGain, METH_O, "Sets gain of the first reflexions."},
     {"setRoomSize", (PyCFunction)STReverb_setRoomSize, METH_O, "Sets room size scaler."},
-    {NULL}  /* Sentinel */
+    {NULL}  /*Sentinel */
 };
 
+/* Python type metadata for STReverbType_slots. */
 static PyType_Slot STReverbType_slots[] =
 {
     {Py_tp_dealloc, STReverb_dealloc},
@@ -1875,10 +1131,12 @@ static PyType_Slot STReverbType_slots[] =
     {Py_tp_clear, STReverb_clear},
     {Py_tp_methods, STReverb_methods},
     {Py_tp_members, STReverb_members},
+    {Py_tp_getset, STReverb_getset},
     {Py_tp_new, STReverb_new},
     {0, NULL}
 };
 
+/* Python type metadata for STReverbType_spec. */
 static PyType_Spec STReverbType_spec =
 {
     "_pyo.STReverb_base",
@@ -1888,193 +1146,320 @@ static PyType_Spec STReverbType_spec =
     STReverbType_slots
 };
 
-PyTypeObject *
-PyoCreateSTReverbType(PyObject *module)
+PyTypeObject * PyoCreateSTReverbType(PyObject *module)
 {
+
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &STReverbType_spec, NULL);
 }
 
 /************************************************************************************************/
 /* STReverb streamer object */
 /************************************************************************************************/
+
+/* Python ownership around concrete native STRev state. */
 typedef struct
 {
-    pyo_audio_HEAD
-    STReverb *mainSplitter;
-    int modebuffer[2];
-    int chnl; // STRev order
+    asig_audio_HEAD
+    PyObject *producer;
+    asig_st_rev dsp;
 } STRev;
 
-static void STRev_postprocessing_ii(STRev *self) { POST_PROCESSING_II };
-static void STRev_postprocessing_ai(STRev *self) { POST_PROCESSING_AI };
-static void STRev_postprocessing_ia(STRev *self) { POST_PROCESSING_IA };
-static void STRev_postprocessing_aa(STRev *self) { POST_PROCESSING_AA };
-static void STRev_postprocessing_ireva(STRev *self) { POST_PROCESSING_IREVA };
-static void STRev_postprocessing_areva(STRev *self) { POST_PROCESSING_AREVA };
-static void STRev_postprocessing_revai(STRev *self) { POST_PROCESSING_REVAI };
-static void STRev_postprocessing_revaa(STRev *self) { POST_PROCESSING_REVAA };
-static void STRev_postprocessing_revareva(STRev *self) { POST_PROCESSING_REVAREVA };
-
-static void
-STRev_setProcMode(STRev *self)
+static void STRev_compute(STRev *self)
 {
-    int muladdmode;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(STRev_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(STRev_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(STRev_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(STRev_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(STRev_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(STRev_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(STRev_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(STRev_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(STRev_postprocessing_revareva);
-            break;
-    }
+    asig_st_rev_process(&self->dsp);
 }
 
-static void
-STRev_compute_next_data_frame(STRev *self)
+static int STRev_traverse(STRev *self, visitproc visit, void *arg)
 {
-    int i;
-    MYFLT *tmp;
-    int offset = self->chnl * self->bufsize;
-    tmp = STReverb_getSamplesBuffer((STReverb *)self->mainSplitter);
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->producer);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
 
-    for (i = 0; i < self->bufsize; i++)
-    {
-        self->data[i] = tmp[i + offset];
-    }
-
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-STRev_traverse(STRev *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->mainSplitter);
     return 0;
 }
 
-static int
-STRev_clear(STRev *self)
+static int STRev_clear(STRev *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->mainSplitter);
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_st_rev_destroy(&self->dsp);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Py_CLEAR(self->producer);
+    Py_CLEAR(self->server);
+
     return 0;
 }
 
-static void
-STRev_dealloc(STRev* self)
+static void STRev_dealloc(STRev *self)
 {
-    pyo_DEALLOC
+    pyo_GC_UNTRACK(self);
     STRev_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-STRev_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject * STRev_getServer(STRev *self)
 {
-    int i;
-    PyObject *maintmp = NULL, *multmp = NULL, *addtmp = NULL;
-    STRev *self;
-    self = (STRev *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    GET_SERVER
+}
+
+static PyObject * STRev_getStream(STRev *self)
+{
+    GET_STREAM
+}
+
+static PyObject * STRev_play(STRev *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Play((PyObject *)self,self->server,&self->dsp.base,args,kwds,0);
+}
+
+static PyObject * STRev_stop(STRev *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Stop(&self->dsp.base,args,kwds);
+}
+
+static PyObject * STRev_out(STRev *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Play((PyObject *)self,self->server,&self->dsp.base,args,kwds,1);
+}
+
+static PyObject * STRev_setMul(STRev *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject * STRev_setAdd(STRev *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject * STRev_setSub(STRev *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject * STRev_setDiv(STRev *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject * STRev_multiply(STRev *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject * STRev_add(STRev *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject * STRev_sub(STRev *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject * STRev_div(STRev *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject * STRev_inplace_multiply(STRev *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject * STRev_inplace_add(STRev *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject * STRev_inplace_sub(STRev *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject * STRev_inplace_div(STRev *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject * STRev_get_mul(STRev *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int STRev_set_mul(STRev *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = STRev_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject * STRev_get_add(STRev *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int STRev_set_add(STRev *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = STRev_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject * STRev_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+{
+    PyObject *arg_mainSplitter = NULL;
+    PyObject *arg_chnl = NULL;
+    PyObject *arg_mul = NULL;
+    PyObject *arg_add = NULL;
+    /* Accepted constructor keyword order. */
+    static char *keywords[] = {"mainSplitter", "chnl", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "OO|OO", keywords, &arg_mainSplitter, &arg_chnl, &arg_mul, &arg_add))
+    {
         return NULL;
+    }
 
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
+    if (!PyObject_TypeCheck(arg_mainSplitter, PyoType_GetCurrent(PYO_RUNTIME_TYPE_STREVERB)))
+    {
+        PyErr_SetString(PyExc_TypeError, "STRev requires a live STReverb producer.");
+        return NULL;
+    }
 
-    INIT_OBJECT_COMMON
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(STRev_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(STRev_setProcMode);
+    long channel = PyLong_AsLong(arg_chnl);
+    if (PyErr_Occurred() || channel < 0 || channel > 1)
+    {
+        if (!PyErr_Occurred())
+        {
+            PyErr_SetString(PyExc_ValueError, "STRev channel must be zero or one.");
+        }
 
-    static char *kwlist[] = {"mainSplitter", "chnl", "mul", "add", NULL};
+        return NULL;
+    }
 
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "Oi|OO", kwlist, &maintmp, &self->chnl, &multmp, &addtmp)) {
+    STRev *self = (STRev *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        return NULL;
+    }
+
+    INIT_OBJECT_COMMON_DSP
+    asig_server *server = &((Server *)self->server)->dsp;
+    if (wg_error(
+        asig_st_rev_init(
+            &self->dsp,
+            asig_server_get_sample_rate(server),
+            asig_server_get_buffer_size(server),
+            &((STReverb *)arg_mainSplitter)->dsp,
+            (size_t)channel,
+            NULL
+        )
+    ) < 0)
+    {
         Py_DECREF(self);
         return NULL;
     }
 
-    self->mainSplitter = (STReverb *)maintmp;
-    Py_INCREF(self->mainSplitter);
-
-    if (multmp)
+    self->producer = Py_NewRef(arg_mainSplitter);
+    if (arg_mul)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
+        PyObject *result = STRev_setMul(self, arg_mul);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
     }
 
-    if (addtmp)
+    if (arg_add)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
+        PyObject *result = STRev_setAdd(self, arg_add);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
     }
 
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(STRev_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
-
-    (*self->mode_func_ptr)(self);
 
     return (PyObject *)self;
 }
 
-static PyObject * STRev_getServer(STRev* self) { GET_SERVER };
-static PyObject * STRev_getStream(STRev* self) { GET_STREAM };
-static PyObject * STRev_setMul(STRev *self, PyObject *arg) { SET_MUL };
-static PyObject * STRev_setAdd(STRev *self, PyObject *arg) { SET_ADD };
-static PyObject * STRev_setSub(STRev *self, PyObject *arg) { SET_SUB };
-static PyObject * STRev_setDiv(STRev *self, PyObject *arg) { SET_DIV };
-
-static PyObject * STRev_play(STRev *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * STRev_out(STRev *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * STRev_stop(STRev *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * STRev_multiply(STRev *self, PyObject *arg) { MULTIPLY };
-static PyObject * STRev_inplace_multiply(STRev *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * STRev_add(STRev *self, PyObject *arg) { ADD };
-static PyObject * STRev_inplace_add(STRev *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * STRev_sub(STRev *self, PyObject *arg) { SUB };
-static PyObject * STRev_inplace_sub(STRev *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * STRev_div(STRev *self, PyObject *arg) { DIV };
-static PyObject * STRev_inplace_div(STRev *self, PyObject *arg) { INPLACE_DIV };
-
-static PyMemberDef STRev_members[] =
+/* Checked native source, control and arithmetic properties. */
+static PyGetSetDef STRev_getset[] =
 {
-    {"server", T_OBJECT_EX, offsetof(STRev, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(STRev, stream), 0, "Stream object."},
-    {"mul", T_OBJECT_EX, offsetof(STRev, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(STRev, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
+    {"mul", (getter)STRev_get_mul, (setter)STRev_set_mul, NULL, NULL},
+    {"add", (getter)STRev_get_add, (setter)STRev_set_add, NULL, NULL},
+    {NULL}
 };
 
+/* Python type metadata for STRev_members. */
+static PyMemberDef STRev_members[] =
+{
+    {"mainSplitter", T_OBJECT_EX, offsetof(STRev, producer), READONLY, "Retained stereo producer."},
+    {"server", T_OBJECT_EX, offsetof(STRev, server), READONLY, "Pyo server."},
+    {"stream", T_OBJECT_EX, offsetof(STRev, stream), READONLY, "Stream object."},
+    {NULL}  /*Sentinel */
+};
+
+/* Python type metadata for STRev_methods. */
 static PyMethodDef STRev_methods[] =
 {
     {"getServer", (PyCFunction)STRev_getServer, METH_NOARGS, "Returns server object."},
@@ -2086,9 +1471,10 @@ static PyMethodDef STRev_methods[] =
     {"setAdd", (PyCFunction)STRev_setAdd, METH_O, "Sets STRev add factor."},
     {"setSub", (PyCFunction)STRev_setSub, METH_O, "Sets inverse add factor."},
     {"setDiv", (PyCFunction)STRev_setDiv, METH_O, "Sets inverse mul factor."},
-    {NULL}  /* Sentinel */
+    {NULL}  /*Sentinel */
 };
 
+/* Python type metadata for STRevType_slots. */
 static PyType_Slot STRevType_slots[] =
 {
     {Py_tp_dealloc, STRev_dealloc},
@@ -2097,6 +1483,7 @@ static PyType_Slot STRevType_slots[] =
     {Py_tp_clear, STRev_clear},
     {Py_tp_methods, STRev_methods},
     {Py_tp_members, STRev_members},
+    {Py_tp_getset, STRev_getset},
     {Py_nb_add, STRev_add},
     {Py_nb_subtract, STRev_sub},
     {Py_nb_multiply, STRev_multiply},
@@ -2109,6 +1496,7 @@ static PyType_Slot STRevType_slots[] =
     {0, NULL}
 };
 
+/* Python type metadata for STRevType_spec. */
 static PyType_Spec STRevType_spec =
 {
     "_pyo.STRev_base",
@@ -2118,8 +1506,8 @@ static PyType_Spec STRevType_spec =
     STRevType_slots
 };
 
-PyTypeObject *
-PyoCreateSTRevType(PyObject *module)
+PyTypeObject * PyoCreateSTRevType(PyObject *module)
 {
+
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &STRevType_spec, NULL);
 }

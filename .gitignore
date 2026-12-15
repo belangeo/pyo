@@ -10,6 +10,9 @@ __pycache__/
 .Python
 env/
 build/
+asig-build/
+build-asig-f32/
+build-asig-f64/
 develop-eggs/
 dist/
 downloads/

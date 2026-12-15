@@ -1,0 +1,34 @@
+/*
+ * SPDX-License-Identifier: ISC
+ *
+ * Copyright (c) 2026 Olivier Belanger
+ *
+ * Permission to use, copy, modify, and/or distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+#include "test_support.h"
+
+/* Generated samples satisfy analytic landmarks, amplitude bounds and interpolation guard continuity. */
+int main(void)
+{
+    asig_atan_table self;
+    assert(asig_atan_table_init(&self, 32, 8000, NULL) == ASIG_OK);
+    assert(asig_atan_table_generate(&self) == ASIG_OK);
+    const asig_sample *data = self.storage.table.data;
+    test_close(data[16], 0);
+    assert(data[0] < -.9 && data[31] > .9);
+    test_close(data[32], 1);
+    asig_atan_table_destroy(&self);
+
+    return 0;
+}

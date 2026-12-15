@@ -26,204 +26,399 @@
 #include "servermodule.h"
 #include "dummymodule.h"
 #include "interpolation.h"
+#include "asigmodule.h"
+#include "print.h"
+#include "snap.h"
+#include "interp.h"
+#include "samp_hold.h"
+#include "track_hold.h"
+#include "compare.h"
+#include "between.h"
+#include "denorm.h"
+#include "db_to_a.h"
+#include "a_to_db.h"
+#include "scale.h"
+#include "cents_to_transpo.h"
+#include "transpo_to_cents.h"
+#include "m_to_f.h"
+#include "f_to_m.h"
+#include "m_to_t.h"
+#include "resample.h"
+
+#include <limits.h>
 
 /************/
 /* Print */
 /************/
+static int utils_error(asig_status status)
+{
+    if (status == ASIG_OK)
+    {
+        return 0;
+    }
+
+    if (status == ASIG_OUT_OF_MEMORY)
+    {
+        PyErr_NoMemory();
+    }
+    else
+    {
+        PyErr_SetString(PyExc_ValueError, "Invalid utility processor control, list or stream.");
+    }
+
+    return -1;
+}
+
+static MYFLT * utils_samples(PyObject *arg, Py_ssize_t * count)
+{
+    if (!PyList_Check(arg) || PyList_GET_SIZE(arg) < 1)
+    {
+        PyErr_SetString(PyExc_ValueError, "Expected a nonempty list.");
+        return NULL;
+    }
+
+    *count = PyList_GET_SIZE(arg);
+    if (*count > INT_MAX || (size_t)*count > SIZE_MAX / sizeof(MYFLT))
+    {
+        PyErr_SetString(PyExc_ValueError, "Too many choices.");
+        return NULL;
+    }
+
+    PyObject *snapshot = PyList_GetSlice(arg, 0, *count);
+    MYFLT * values = PyMem_Malloc((size_t)*count * sizeof(*values));
+    if (!snapshot || !values)
+    {
+        Py_XDECREF(snapshot);
+        PyMem_Free(values);
+        PyErr_NoMemory();
+        return NULL;
+    }
+
+    for (Py_ssize_t i = 0; i < *count; i++)
+    {
+        values[i] = PyFloat_AsDouble(PyList_GET_ITEM(snapshot, i));
+        if (PyErr_Occurred())
+        {
+            Py_DECREF(snapshot);
+            PyMem_Free(values);
+            return NULL;
+        }
+    }
+
+    Py_DECREF(snapshot);
+
+    return values;
+}
+
+/* Python provider ownership around native Print state. */
 typedef struct
 {
-    pyo_audio_HEAD
-    PyObject *input;
-    Stream *input_stream;
-    const char *message;
-    int method; // 0 -> interval, 1 -> change
-    MYFLT lastValue;
-    MYFLT time;
-    MYFLT currentTime;
-    MYFLT sampleToSec;
+    asig_audio_HEAD
+    AsigParameter input;
+    PyObject *message;
+    asig_print dsp;
 } Print;
 
-static void
-Print_process_time(Print *self)
+static void Print_compute(Print *self)
 {
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        if (self->currentTime >= self->time)
-        {
-            self->currentTime = 0.0;
-
-            if (self->message == NULL || self->message[0] == '\0')
-                PySys_WriteStdout("%f\n", in[i]);
-            else
-                PySys_WriteStdout("%s : %f\n", self->message, in[i]);
-        }
-
-        self->currentTime += self->sampleToSec;
-    }
+    PyObject *provider = Py_XNewRef(self->input.object);
+    PyObject *stream = Py_XNewRef(self->input.stream);
+    asig_print_process(&self->dsp);
+    Py_XDECREF(stream);
+    Py_XDECREF(provider);
 }
 
-static void
-Print_process_change(Print *self)
+static int Print_traverse(Print *self, visitproc visit, void *arg)
 {
-    int i;
-    MYFLT inval;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->message);
+    Py_VISIT(self->input.object);
+    Py_VISIT(self->input.stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
 
-    for (i = 0; i < self->bufsize; i++)
-    {
-        inval = in[i];
-
-        if (inval < (self->lastValue - 0.00001) || inval > (self->lastValue + 0.00001))
-        {
-            if (self->message == NULL || self->message[0] == '\0')
-                PySys_WriteStdout("%f\n", inval);
-            else
-                PySys_WriteStdout("%s : %f\n", self->message, inval);
-
-            self->lastValue = inval;
-        }
-    }
-}
-
-static void
-Print_setProcMode(Print *self)
-{
-    if (self->method < 0 || self->method > 1)
-        self->method = 0;
-
-    switch (self->method)
-    {
-        case 0:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Print_process_time);
-            break;
-
-        case 1:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Print_process_change);
-            break;
-    }
-}
-
-static void
-Print_compute_next_data_frame(Print *self)
-{
-    (*self->proc_func_ptr)(self);
-}
-
-static int
-Print_traverse(Print *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->input);
     return 0;
 }
 
-static int
-Print_clear(Print *self)
+static int Print_clear(Print *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->input);
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_print_destroy(&self->dsp);
+    Asig_ClearParameter(&self->input);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Py_CLEAR(self->message);
+    Py_CLEAR(self->server);
+
     return 0;
 }
 
-static void
-Print_dealloc(Print* self)
+static void Print_dealloc(Print *self)
 {
-    pyo_DEALLOC
+    pyo_GC_UNTRACK(self);
     Print_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-Print_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject * Print_getServer(Print *self)
 {
-    int i;
-    PyObject *inputtmp, *input_streamtmp;
-    Print *self;
-    self = (Print *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    GET_SERVER
+}
+
+static PyObject * Print_getStream(Print *self)
+{
+    GET_STREAM
+}
+
+static PyObject * Print_play(Print *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Play((PyObject *)self,self->server,&self->dsp.base,args,kwds,0);
+}
+
+static PyObject * Print_stop(Print *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Stop(&self->dsp.base,args,kwds);
+}
+
+static void Print_apply_input(void *object, double value, const asig_stream *source)
+{
+    utils_error(asig_print_set_input(object, value, source));
+}
+
+static PyObject * Print_setInput(Print *self, PyObject *arg)
+{
+
+    return Asig_SetParameter(arg, &self->input, Print_apply_input, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject * Print_get_input(Print *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->input, 0);
+}
+
+static int Print_set_input(Print *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete a utility processor control.");
+        return -1;
+    }
+
+    PyObject *result = Print_setInput(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject * Print_setMethod(Print *self, PyObject *arg)
+{
+    long mode = PyLong_AsLong(arg);
+    if (PyErr_Occurred() || mode < INT_MIN || mode > INT_MAX)
+    {
+        if (!PyErr_Occurred())
+        {
+            PyErr_SetString(PyExc_OverflowError, "Utility mode must fit signed int.");
+        }
+
         return NULL;
+    }
 
-    self->method = 0;
-    self->time = 0.25;
-    self->lastValue = -99999.0;
+    if (utils_error(asig_print_set_method(&self->dsp, (int)mode)) < 0)
+    {
+        return NULL;
+    }
 
-    INIT_OBJECT_COMMON
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Print_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(Print_setProcMode);
+    Py_RETURN_NONE;
+}
 
-    self->sampleToSec = 1. / self->sr;
-    self->currentTime = 0.;
+/* Pin message storage across arbitrary stdout callback reentry. */
+static void Print_report(void *object, asig_sample value)
+{
+    Print *self = object;
+    PyObject *message = Py_NewRef(self->message);
+    const char *text = PyUnicode_AsUTF8(message);
+    if (!text)
+    {
+        PyErr_Print();
+    }
+    else if (!text[0])
+    {
+        PySys_WriteStdout("%f\n", value);
+    }
+    else
+    {
+        PySys_WriteStdout("%s : %f\n", text, value);
+    }
 
-    static char *kwlist[] = {"input", "method", "interval", "message", NULL};
+    Py_DECREF(message);
+}
 
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, TYPE_O_IFS, kwlist, &inputtmp, &self->method, &self->time, &self->message)) {
+static PyObject * Print_setMessage(Print *self, PyObject *arg)
+{
+    if (!PyUnicode_Check(arg))
+    {
+        PyErr_SetString(PyExc_TypeError, "Print message must be a string.");
+        return NULL;
+    }
+
+    if (!PyUnicode_AsUTF8(arg))
+    {
+        return NULL;
+    }
+
+    Py_INCREF(arg);
+    Py_XSETREF(self->message, arg);
+    Py_RETURN_NONE;
+}
+
+static PyObject * Print_setInterval(Print *self, PyObject *arg)
+{
+    MYFLT seconds = PyFloat_AsDouble(arg);
+    if (PyErr_Occurred() || utils_error(asig_print_set_interval(&self->dsp, seconds)) < 0)
+    {
+        return NULL;
+    }
+
+    Py_RETURN_NONE;
+}
+
+static PyObject * Print_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+{
+    PyObject *arg_input = NULL;
+    PyObject *arg_method = NULL;
+    PyObject *arg_interval = NULL;
+    PyObject *arg_message = NULL;
+    /* Accepted Python constructor keyword order. */
+    static char *keywords[] = {"input", "method", "interval", "message", NULL};
+    if (!PyArg_ParseTupleAndKeywords(
+        args,
+        kwds,
+        "O|OOO",
+        keywords,
+        &arg_input,
+        &arg_method,
+        &arg_interval,
+        &arg_message
+    ))
+    {
+        return NULL;
+    }
+
+    Print *self = (Print *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        return NULL;
+    }
+
+    INIT_OBJECT_COMMON_DSP
+    if (utils_error(asig_print_init_from_server(&self->dsp, &((Server *)self->server)->dsp, NULL)) < 0)
+    {
         Py_DECREF(self);
         return NULL;
     }
 
-    INIT_INPUT_STREAM
+    self->message = PyUnicode_FromString("");
+    if (!self->message)
+    {
+        Py_DECREF(self);
+        return NULL;
+    }
 
+    asig_print_set_reporter(&self->dsp, Print_report, self);
+    if (arg_input)
+    {
+        PyObject *result = Print_setInput(self, arg_input);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
+    }
+
+    if (arg_method)
+    {
+        PyObject *result = Print_setMethod(self, arg_method);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
+    }
+
+    if (arg_interval)
+    {
+        PyObject *result = Print_setInterval(self, arg_interval);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
+    }
+
+    if (arg_message)
+    {
+        PyObject *result = Print_setMessage(self, arg_message);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
+    }
+
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Print_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
-
-    (*self->mode_func_ptr)(self);
 
     return (PyObject *)self;
 }
 
-static PyObject * Print_getServer(Print* self) { GET_SERVER };
-static PyObject * Print_getStream(Print* self) { GET_STREAM };
-
-static PyObject * Print_play(Print *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * Print_stop(Print *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject *
-Print_setMethod(Print *self, PyObject *arg)
+/* Checked native-backed source and arithmetic controls. */
+static PyGetSetDef Print_getset[] =
 {
-    ASSERT_ARG_NOT_NULL
-
-    if (PyNumber_Check(arg) == 1)
-    {
-        self->method = PyLong_AsLong(arg);
-        (*self->mode_func_ptr)(self);
-    }
-
-    Py_RETURN_NONE;
-}
-
-static PyObject *
-Print_setInterval(Print *self, PyObject *arg)
-{
-    ASSERT_ARG_NOT_NULL
-
-    if (PyNumber_Check(arg) == 1)
-        self->time = PyFloat_AsDouble(arg);
-
-    Py_RETURN_NONE;
-}
-
-static PyObject *
-Print_setMessage(Print *self, PyObject *arg)
-{
-    ASSERT_ARG_NOT_NULL
-
-    if (PyUnicode_Check(arg))
-        self->message = PyUnicode_AsUTF8(arg);
-
-    Py_RETURN_NONE;
-}
-
-static PyMemberDef Print_members[] =
-{
-    {"server", T_OBJECT_EX, offsetof(Print, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(Print, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(Print, input), 0, "Input sound object."},
-    {NULL}  /* Sentinel */
+    {"input", (getter)Print_get_input, (setter)Print_set_input, NULL, NULL},
+    {NULL}
 };
 
+/* Python type metadata for Print_members. */
+static PyMemberDef Print_members[] =
+{
+    {"server", T_OBJECT_EX, offsetof(Print, server), READONLY, "Pyo server."},
+    {"stream", T_OBJECT_EX, offsetof(Print, stream), READONLY, "Stream object."},
+    {NULL}  /*Sentinel */
+};
+
+/* Python type metadata for Print_methods. */
 static PyMethodDef Print_methods[] =
 {
     {"getServer", (PyCFunction)Print_getServer, METH_NOARGS, "Returns server object."},
@@ -233,9 +428,10 @@ static PyMethodDef Print_methods[] =
     {"setMethod", (PyCFunction)Print_setMethod, METH_O, "Sets the printing method."},
     {"setInterval", (PyCFunction)Print_setInterval, METH_O, "Sets the time interval."},
     {"setMessage", (PyCFunction)Print_setMessage, METH_O, "Sets the prefix message to print."},
-    {NULL}  /* Sentinel */
+    {NULL}  /*Sentinel */
 };
 
+/* Python type metadata for PrintType_slots. */
 static PyType_Slot PrintType_slots[] =
 {
     {Py_tp_dealloc, Print_dealloc},
@@ -244,10 +440,12 @@ static PyType_Slot PrintType_slots[] =
     {Py_tp_clear, Print_clear},
     {Py_tp_methods, Print_methods},
     {Py_tp_members, Print_members},
+    {Py_tp_getset, Print_getset},
     {Py_tp_new, Print_new},
     {0, NULL}
 };
 
+/* Python type metadata for PrintType_spec. */
 static PyType_Spec PrintType_spec =
 {
     "_pyo.Print_base",
@@ -257,317 +455,417 @@ static PyType_Spec PrintType_spec =
     PrintType_slots
 };
 
-PyTypeObject *
-PyoCreatePrintType(PyObject *module)
+PyTypeObject * PyoCreatePrintType(PyObject *module)
 {
+
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &PrintType_spec, NULL);
 }
 
 /*********************************************************************************************/
 /* Snap ********************************************************************************/
 /*********************************************************************************************/
+/* Python provider ownership around native Snap state. */
 typedef struct
 {
-    pyo_audio_HEAD
-    PyObject *input;
-    Stream *input_stream;
-    int scale; // 0 = Midi, 1 = frequency, 2 = transpo
-    int chSize;
-    int highbound;
-    MYFLT *choice;
-    MYFLT value;
-    MYFLT last_input;
-    int modebuffer[2]; // need at least 2 slots for mul & add
+    asig_audio_HEAD
+    AsigParameter input;
+    asig_snap dsp;
 } Snap;
 
-static MYFLT
-Snap_convert(Snap *self)
+static void Snap_compute(Snap *self)
 {
-    int midival;
-    MYFLT val;
-
-    midival = self->value;
-
-    if (self->scale == 1)
-        val = 8.1757989156437 * MYPOW(1.0594630943593, midival);
-    else if (self->scale == 2)
-        val = MYPOW(1.0594630943593, midival - 60);
-    else
-        val = midival;
-
-    return val;
+    asig_snap_process(&self->dsp);
 }
 
-static void
-Snap_generate(Snap *self)
+static int Snap_traverse(Snap *self, visitproc visit, void *arg)
 {
-    int i, j, pos;
-    MYFLT intmp, diff, difftmp;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->input.object);
+    Py_VISIT(self->input.stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
 
-    for (i = 0; i < self->bufsize; i++)
-    {
-        if (in[i] < (self->last_input - 0.001) || in[i] > (self->last_input + 0.001))
-        {
-            int oct = 0;
-            self->last_input = intmp = in[i];
-
-            while (intmp >= self->highbound)
-            {
-                oct++;
-                intmp -= self->highbound;
-            }
-
-            diff = MYFABS(self->choice[0] - intmp);
-            pos = 0;
-
-            for (j = 1; j < self->chSize; j++)
-            {
-                difftmp = MYFABS(self->choice[j] - intmp);
-
-                if (difftmp < diff)
-                {
-                    diff = difftmp;
-                    pos = j;
-                }
-            }
-
-            self->value = self->choice[pos] + (self->highbound * oct);
-            self->value = Snap_convert(self);
-        }
-
-        self->data[i] = self->value;
-    }
-}
-
-static void Snap_postprocessing_ii(Snap *self) { POST_PROCESSING_II };
-static void Snap_postprocessing_ai(Snap *self) { POST_PROCESSING_AI };
-static void Snap_postprocessing_ia(Snap *self) { POST_PROCESSING_IA };
-static void Snap_postprocessing_aa(Snap *self) { POST_PROCESSING_AA };
-static void Snap_postprocessing_ireva(Snap *self) { POST_PROCESSING_IREVA };
-static void Snap_postprocessing_areva(Snap *self) { POST_PROCESSING_AREVA };
-static void Snap_postprocessing_revai(Snap *self) { POST_PROCESSING_REVAI };
-static void Snap_postprocessing_revaa(Snap *self) { POST_PROCESSING_REVAA };
-static void Snap_postprocessing_revareva(Snap *self) { POST_PROCESSING_REVAREVA };
-
-static void
-Snap_setProcMode(Snap *self)
-{
-    int muladdmode;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
-
-    self->proc_func_ptr = PYO_AUDIO_CALLBACK(Snap_generate);
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Snap_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Snap_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Snap_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Snap_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Snap_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Snap_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Snap_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Snap_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Snap_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-Snap_compute_next_data_frame(Snap *self)
-{
-    (*self->proc_func_ptr)(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-Snap_traverse(Snap *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->input);
     return 0;
 }
 
-static int
-Snap_clear(Snap *self)
+static int Snap_clear(Snap *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->input);
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_snap_destroy(&self->dsp);
+    Asig_ClearParameter(&self->input);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Py_CLEAR(self->server);
+
     return 0;
 }
 
-static void
-Snap_dealloc(Snap* self)
+static void Snap_dealloc(Snap *self)
 {
-    pyo_DEALLOC
-    PyMem_RawFree(self->choice);
+    pyo_GC_UNTRACK(self);
     Snap_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-Snap_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject * Snap_getServer(Snap *self)
 {
-    int i;
-    PyObject *inputtmp, *input_streamtmp, *choicetmp = NULL, *multmp = NULL, *addtmp = NULL;
-    Snap *self;
-    self = (Snap *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    GET_SERVER
+}
+
+static PyObject * Snap_getStream(Snap *self)
+{
+    GET_STREAM
+}
+
+static PyObject * Snap_play(Snap *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Play((PyObject *)self,self->server,&self->dsp.base,args,kwds,0);
+}
+
+static PyObject * Snap_stop(Snap *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Stop(&self->dsp.base,args,kwds);
+}
+
+static PyObject * Snap_out(Snap *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Play((PyObject *)self,self->server,&self->dsp.base,args,kwds,1);
+}
+
+static PyObject * Snap_setMul(Snap *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject * Snap_setAdd(Snap *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject * Snap_setSub(Snap *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject * Snap_setDiv(Snap *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject * Snap_multiply(Snap *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject * Snap_add(Snap *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject * Snap_sub(Snap *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject * Snap_div(Snap *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject * Snap_inplace_multiply(Snap *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject * Snap_inplace_add(Snap *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject * Snap_inplace_sub(Snap *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject * Snap_inplace_div(Snap *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject * Snap_get_mul(Snap *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int Snap_set_mul(Snap *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = Snap_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject * Snap_get_add(Snap *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int Snap_set_add(Snap *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = Snap_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void Snap_apply_input(void *object, double value, const asig_stream *source)
+{
+    utils_error(asig_snap_set_input(object, value, source));
+}
+
+static PyObject * Snap_setInput(Snap *self, PyObject *arg)
+{
+
+    return Asig_SetParameter(arg, &self->input, Snap_apply_input, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject * Snap_get_input(Snap *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->input, 0);
+}
+
+static int Snap_set_input(Snap *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete a utility processor control.");
+        return -1;
+    }
+
+    PyObject *result = Snap_setInput(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject * Snap_setChoice(Snap *self, PyObject *arg)
+{
+    Py_ssize_t count;
+    MYFLT * values = utils_samples(arg, &count);
+    if (!values)
+    {
         return NULL;
+    }
 
-    self->value = self->last_input = 0.;
-    self->scale = 0;
-    self->highbound = 12;
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
+    asig_status status = asig_snap_set_choice(&self->dsp, values, (size_t)count);
+    PyMem_Free(values);
+    if (utils_error(status) < 0)
+    {
+        return NULL;
+    }
 
-    INIT_OBJECT_COMMON
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Snap_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(Snap_setProcMode);
+    Py_RETURN_NONE;
+}
 
-    static char *kwlist[] = {"input", "choice", "scale", "mul", "add", NULL};
+static PyObject * Snap_setScale(Snap *self, PyObject *arg)
+{
+    long mode = PyLong_AsLong(arg);
+    if (PyErr_Occurred() || mode < INT_MIN || mode > INT_MAX)
+    {
+        if (!PyErr_Occurred())
+        {
+            PyErr_SetString(PyExc_OverflowError, "Utility mode must fit signed int.");
+        }
 
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "OO|iOO", kwlist, &inputtmp, &choicetmp, &self->scale, &multmp, &addtmp)) {
+        return NULL;
+    }
+
+    if (utils_error(asig_snap_set_scale(&self->dsp, (int)mode)) < 0)
+    {
+        return NULL;
+    }
+
+    Py_RETURN_NONE;
+}
+
+static PyObject * Snap_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+{
+    PyObject *arg_input = NULL;
+    PyObject *arg_choice = NULL;
+    PyObject *arg_scale = NULL;
+    PyObject *arg_mul = NULL;
+    PyObject *arg_add = NULL;
+    /* Accepted Python constructor keyword order. */
+    static char *keywords[] = {"input", "choice", "scale", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(
+        args,
+        kwds,
+        "OO|OOO",
+        keywords,
+        &arg_input,
+        &arg_choice,
+        &arg_scale,
+        &arg_mul,
+        &arg_add
+    ))
+    {
+        return NULL;
+    }
+
+    Snap *self = (Snap *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        return NULL;
+    }
+
+    INIT_OBJECT_COMMON_DSP
+    if (utils_error(asig_snap_init_from_server(&self->dsp, &((Server *)self->server)->dsp, NULL)) < 0)
+    {
         Py_DECREF(self);
         return NULL;
     }
 
-    INIT_INPUT_STREAM
-
-    if (choicetmp)
+    if (arg_input)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setChoice", choicetmp);
+        PyObject *result = Snap_setInput(self, arg_input);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
     }
 
-    if (multmp)
+    if (arg_choice)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
+        PyObject *result = Snap_setChoice(self, arg_choice);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
     }
 
-    if (addtmp)
+    if (arg_scale)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
+        PyObject *result = Snap_setScale(self, arg_scale);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
     }
 
+    if (arg_mul)
+    {
+        PyObject *result = Snap_setMul(self, arg_mul);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
+    }
+
+    if (arg_add)
+    {
+        PyObject *result = Snap_setAdd(self, arg_add);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
+    }
+
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Snap_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
-
-    (*self->mode_func_ptr)(self);
 
     return (PyObject *)self;
 }
 
-static PyObject * Snap_getServer(Snap* self) { GET_SERVER };
-static PyObject * Snap_getStream(Snap* self) { GET_STREAM };
-static PyObject * Snap_setMul(Snap *self, PyObject *arg) { SET_MUL };
-static PyObject * Snap_setAdd(Snap *self, PyObject *arg) { SET_ADD };
-static PyObject * Snap_setSub(Snap *self, PyObject *arg) { SET_SUB };
-static PyObject * Snap_setDiv(Snap *self, PyObject *arg) { SET_DIV };
-
-static PyObject * Snap_play(Snap *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * Snap_out(Snap *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * Snap_stop(Snap *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * Snap_multiply(Snap *self, PyObject *arg) { MULTIPLY };
-static PyObject * Snap_inplace_multiply(Snap *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * Snap_add(Snap *self, PyObject *arg) { ADD };
-static PyObject * Snap_inplace_add(Snap *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * Snap_sub(Snap *self, PyObject *arg) { SUB };
-static PyObject * Snap_inplace_sub(Snap *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * Snap_div(Snap *self, PyObject *arg) { DIV };
-static PyObject * Snap_inplace_div(Snap *self, PyObject *arg) { INPLACE_DIV };
-
-static PyObject *
-Snap_setChoice(Snap *self, PyObject *arg)
+/* Checked native-backed source and arithmetic controls. */
+static PyGetSetDef Snap_getset[] =
 {
-    int i, oct;
-    MYFLT max;
-
-    if (! PyList_Check(arg))
-    {
-        PyErr_SetString(PyExc_TypeError, "The choice attribute must be a list.");
-        Py_RETURN_NONE;
-    }
-
-    self->chSize = PyList_Size(arg);
-    self->choice = (MYFLT *)PyMem_RawRealloc(self->choice, self->chSize * sizeof(MYFLT));
-
-    for (i = 0; i < self->chSize; i++)
-    {
-        self->choice[i] = PyFloat_AsDouble(PyList_GET_ITEM(arg, i));
-    }
-
-    max = self->choice[self->chSize - 1];
-
-    oct = 12;
-
-    while (max >= oct)
-    {
-        oct += 12;
-    }
-
-    self->highbound = oct;
-
-    (*self->mode_func_ptr)(self);
-
-    Py_RETURN_NONE;
-}
-
-static PyObject *
-Snap_setScale(Snap *self, PyObject *arg)
-{
-    int tmp;
-
-    ASSERT_ARG_NOT_NULL
-
-    if (PyLong_Check(arg))
-    {
-        tmp = PyLong_AsLong(arg);
-
-        if (tmp >= 0 && tmp <= 2)
-            self->scale = tmp;
-        else
-            PySys_WriteStdout("Snap: scale attribute must be an integer {0, 1, 2}\n");
-    }
-
-    Py_RETURN_NONE;
-}
-
-static PyMemberDef Snap_members[] =
-{
-    {"server", T_OBJECT_EX, offsetof(Snap, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(Snap, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(Snap, input), 0, "Input sound object."},
-    {"mul", T_OBJECT_EX, offsetof(Snap, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(Snap, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
+    {"input", (getter)Snap_get_input, (setter)Snap_set_input, NULL, NULL},
+    {"mul", (getter)Snap_get_mul, (setter)Snap_set_mul, NULL, NULL},
+    {"add", (getter)Snap_get_add, (setter)Snap_set_add, NULL, NULL},
+    {NULL}
 };
 
+/* Python type metadata for Snap_members. */
+static PyMemberDef Snap_members[] =
+{
+    {"server", T_OBJECT_EX, offsetof(Snap, server), READONLY, "Pyo server."},
+    {"stream", T_OBJECT_EX, offsetof(Snap, stream), READONLY, "Stream object."},
+    {NULL}  /*Sentinel */
+};
+
+/* Python type metadata for Snap_methods. */
 static PyMethodDef Snap_methods[] =
 {
     {"getServer", (PyCFunction)Snap_getServer, METH_NOARGS, "Returns server object."},
@@ -581,9 +879,10 @@ static PyMethodDef Snap_methods[] =
     {"setAdd", (PyCFunction)Snap_setAdd, METH_O, "Sets oscillator add factor."},
     {"setSub", (PyCFunction)Snap_setSub, METH_O, "Sets inverse add factor."},
     {"setDiv", (PyCFunction)Snap_setDiv, METH_O, "Sets inverse mul factor."},
-    {NULL}  /* Sentinel */
+    {NULL}  /*Sentinel */
 };
 
+/* Python type metadata for SnapType_slots. */
 static PyType_Slot SnapType_slots[] =
 {
     {Py_tp_dealloc, Snap_dealloc},
@@ -600,10 +899,12 @@ static PyType_Slot SnapType_slots[] =
     {Py_nb_inplace_subtract, Snap_inplace_sub},
     {Py_nb_inplace_multiply, Snap_inplace_multiply},
     {Py_nb_inplace_true_divide, Snap_inplace_div},
+    {Py_tp_getset, Snap_getset},
     {Py_tp_new, Snap_new},
     {0, NULL}
 };
 
+/* Python type metadata for SnapType_spec. */
 static PyType_Spec SnapType_spec =
 {
     "_pyo.Snap_base",
@@ -613,262 +914,463 @@ static PyType_Spec SnapType_spec =
     SnapType_slots
 };
 
-PyTypeObject *
-PyoCreateSnapType(PyObject *module)
+PyTypeObject * PyoCreateSnapType(PyObject *module)
 {
+
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &SnapType_spec, NULL);
 }
 
 /************/
 /* Interp */
 /************/
+/* Python provider ownership around native Interp state. */
 typedef struct
 {
-    pyo_audio_HEAD
-    PyObject *input;
-    Stream *input_stream;
-    PyObject *input2;
-    Stream *input2_stream;
-    PyObject *interp;
-    Stream *interp_stream;
-    int modebuffer[3]; // need at least 2 slots for mul & add
+    asig_audio_HEAD
+    AsigParameter input;
+    AsigParameter input2;
+    AsigParameter interp;
+    asig_interp dsp;
 } Interp;
 
-static void
-Interp_filters_i(Interp *self)
+static void Interp_compute(Interp *self)
 {
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT *in2 = Stream_getData((Stream *)self->input2_stream);
-    MYFLT inter = PyFloat_AS_DOUBLE(self->interp);
-
-    if (inter < 0.0)
-        inter = 0.0;
-    else if (inter > 1.0)
-        inter = 1.0;
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        self->data[i] = in[i] + (in2[i] - in[i]) * inter;
-    }
+    asig_interp_process(&self->dsp);
 }
 
-static void
-Interp_filters_a(Interp *self)
+static int Interp_traverse(Interp *self, visitproc visit, void *arg)
 {
-    MYFLT amp1;
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT *in2 = Stream_getData((Stream *)self->input2_stream);
-    MYFLT *inter = Stream_getData((Stream *)self->interp_stream);
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->input.object);
+    Py_VISIT(self->input.stream);
+    Py_VISIT(self->input2.object);
+    Py_VISIT(self->input2.stream);
+    Py_VISIT(self->interp.object);
+    Py_VISIT(self->interp.stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
 
-    for (i = 0; i < self->bufsize; i++)
-    {
-        amp1 = inter[i];
-
-        if (amp1 < 0.0)
-            amp1 = 0.0;
-        else if (amp1 > 1.0)
-            amp1 = 1.0;
-
-        self->data[i] = in[i] + (in2[i] - in[i]) * amp1;
-    }
-}
-
-static void Interp_postprocessing_ii(Interp *self) { POST_PROCESSING_II };
-static void Interp_postprocessing_ai(Interp *self) { POST_PROCESSING_AI };
-static void Interp_postprocessing_ia(Interp *self) { POST_PROCESSING_IA };
-static void Interp_postprocessing_aa(Interp *self) { POST_PROCESSING_AA };
-static void Interp_postprocessing_ireva(Interp *self) { POST_PROCESSING_IREVA };
-static void Interp_postprocessing_areva(Interp *self) { POST_PROCESSING_AREVA };
-static void Interp_postprocessing_revai(Interp *self) { POST_PROCESSING_REVAI };
-static void Interp_postprocessing_revaa(Interp *self) { POST_PROCESSING_REVAA };
-static void Interp_postprocessing_revareva(Interp *self) { POST_PROCESSING_REVAREVA };
-
-static void
-Interp_setProcMode(Interp *self)
-{
-    int procmode, muladdmode;
-    procmode = self->modebuffer[2];
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
-
-    switch (procmode)
-    {
-        case 0:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Interp_filters_i);
-            break;
-
-        case 1:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Interp_filters_a);
-            break;
-    }
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Interp_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Interp_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Interp_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Interp_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Interp_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Interp_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Interp_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Interp_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Interp_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-Interp_compute_next_data_frame(Interp *self)
-{
-    (*self->proc_func_ptr)(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-Interp_traverse(Interp *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->input);
-    Py_VISIT(self->input2);
-    Py_VISIT(self->interp);
     return 0;
 }
 
-static int
-Interp_clear(Interp *self)
+static int Interp_clear(Interp *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->input);
-    Py_CLEAR(self->input2);
-    Py_CLEAR(self->interp);
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_interp_destroy(&self->dsp);
+    Asig_ClearParameter(&self->input);
+    Asig_ClearParameter(&self->input2);
+    Asig_ClearParameter(&self->interp);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Py_CLEAR(self->server);
+
     return 0;
 }
 
-static void
-Interp_dealloc(Interp* self)
+static void Interp_dealloc(Interp *self)
 {
-    pyo_DEALLOC
+    pyo_GC_UNTRACK(self);
     Interp_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-Interp_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject * Interp_getServer(Interp *self)
 {
-    int i;
-    PyObject *inputtmp, *input_streamtmp, *input2tmp, *input2_streamtmp, *interptmp = NULL, *multmp = NULL, *addtmp = NULL;
-    Interp *self;
-    self = (Interp *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    GET_SERVER
+}
+
+static PyObject * Interp_getStream(Interp *self)
+{
+    GET_STREAM
+}
+
+static PyObject * Interp_play(Interp *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Play((PyObject *)self,self->server,&self->dsp.base,args,kwds,0);
+}
+
+static PyObject * Interp_stop(Interp *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Stop(&self->dsp.base,args,kwds);
+}
+
+static PyObject * Interp_out(Interp *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Play((PyObject *)self,self->server,&self->dsp.base,args,kwds,1);
+}
+
+static PyObject * Interp_setMul(Interp *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject * Interp_setAdd(Interp *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject * Interp_setSub(Interp *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject * Interp_setDiv(Interp *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject * Interp_multiply(Interp *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject * Interp_add(Interp *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject * Interp_sub(Interp *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject * Interp_div(Interp *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject * Interp_inplace_multiply(Interp *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject * Interp_inplace_add(Interp *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject * Interp_inplace_sub(Interp *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject * Interp_inplace_div(Interp *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject * Interp_get_mul(Interp *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int Interp_set_mul(Interp *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = Interp_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject * Interp_get_add(Interp *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int Interp_set_add(Interp *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = Interp_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void Interp_apply_input(void *object, double value, const asig_stream *source)
+{
+    utils_error(asig_interp_set_input(object, value, source));
+}
+
+static PyObject * Interp_setInput(Interp *self, PyObject *arg)
+{
+
+    return Asig_SetParameter(arg, &self->input, Interp_apply_input, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject * Interp_get_input(Interp *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->input, 0);
+}
+
+static int Interp_set_input(Interp *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete a utility processor control.");
+        return -1;
+    }
+
+    PyObject *result = Interp_setInput(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void Interp_apply_input2(void *object, double value, const asig_stream *source)
+{
+    utils_error(asig_interp_set_input2(object, value, source));
+}
+
+static PyObject * Interp_setInput2(Interp *self, PyObject *arg)
+{
+
+    return Asig_SetParameter(arg, &self->input2, Interp_apply_input2, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject * Interp_get_input2(Interp *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->input2, 0);
+}
+
+static int Interp_set_input2(Interp *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete a utility processor control.");
+        return -1;
+    }
+
+    PyObject *result = Interp_setInput2(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void Interp_apply_interp(void *object, double value, const asig_stream *source)
+{
+    utils_error(asig_interp_set_interp(object, value, source));
+}
+
+static PyObject * Interp_setInterp(Interp *self, PyObject *arg)
+{
+
+    return Asig_SetParameter(arg, &self->interp, Interp_apply_interp, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject * Interp_get_interp(Interp *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->interp, self->dsp.interp);
+}
+
+static int Interp_set_interp(Interp *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete a utility processor control.");
+        return -1;
+    }
+
+    PyObject *result = Interp_setInterp(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject * Interp_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+{
+    PyObject *arg_input = NULL;
+    PyObject *arg_input2 = NULL;
+    PyObject *arg_interp = NULL;
+    PyObject *arg_mul = NULL;
+    PyObject *arg_add = NULL;
+    /* Accepted Python constructor keyword order. */
+    static char *keywords[] = {"input", "input2", "interp", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(
+        args,
+        kwds,
+        "OO|OOO",
+        keywords,
+        &arg_input,
+        &arg_input2,
+        &arg_interp,
+        &arg_mul,
+        &arg_add
+    ))
+    {
         return NULL;
+    }
 
-    self->interp = PyFloat_FromDouble(.5);
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
-    self->modebuffer[2] = 0;
+    Interp *self = (Interp *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        return NULL;
+    }
 
-    INIT_OBJECT_COMMON
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Interp_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(Interp_setProcMode);
-
-    static char *kwlist[] = {"input", "input2", "interp", "mul", "add", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "OO|OOO", kwlist, &inputtmp, &input2tmp, &interptmp, &multmp, &addtmp)) {
+    INIT_OBJECT_COMMON_DSP
+    if (utils_error(asig_interp_init_from_server(&self->dsp, &((Server *)self->server)->dsp, NULL)) < 0)
+    {
         Py_DECREF(self);
         return NULL;
     }
 
-    INIT_INPUT_STREAM
-
-    self->input2 = input2tmp;
-    Py_INCREF(self->input2);
-    input2_streamtmp = PYO_CALL_METHOD_RET((PyObject *)self->input2, "_getStream", NULL);
-    self->input2_stream = (Stream *)input2_streamtmp;
-    Py_INCREF(self->input2_stream);
-
-    if (interptmp)
+    if (arg_input)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setInterp", interptmp);
+        PyObject *result = Interp_setInput(self, arg_input);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
     }
 
-    if (multmp)
+    if (arg_input2)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
+        PyObject *result = Interp_setInput2(self, arg_input2);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
     }
 
-    if (addtmp)
+    if (arg_interp)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
+        PyObject *result = Interp_setInterp(self, arg_interp);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
     }
 
+    if (arg_mul)
+    {
+        PyObject *result = Interp_setMul(self, arg_mul);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
+    }
+
+    if (arg_add)
+    {
+        PyObject *result = Interp_setAdd(self, arg_add);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
+    }
+
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Interp_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
-
-    (*self->mode_func_ptr)(self);
 
     return (PyObject *)self;
 }
 
-static PyObject * Interp_getServer(Interp* self) { GET_SERVER };
-static PyObject * Interp_getStream(Interp* self) { GET_STREAM };
-static PyObject * Interp_setMul(Interp *self, PyObject *arg) { SET_MUL };
-static PyObject * Interp_setAdd(Interp *self, PyObject *arg) { SET_ADD };
-static PyObject * Interp_setSub(Interp *self, PyObject *arg) { SET_SUB };
-static PyObject * Interp_setDiv(Interp *self, PyObject *arg) { SET_DIV };
-
-static PyObject * Interp_play(Interp *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * Interp_out(Interp *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * Interp_stop(Interp *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * Interp_multiply(Interp *self, PyObject *arg) { MULTIPLY };
-static PyObject * Interp_inplace_multiply(Interp *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * Interp_add(Interp *self, PyObject *arg) { ADD };
-static PyObject * Interp_inplace_add(Interp *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * Interp_sub(Interp *self, PyObject *arg) { SUB };
-static PyObject * Interp_inplace_sub(Interp *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * Interp_div(Interp *self, PyObject *arg) { DIV };
-static PyObject * Interp_inplace_div(Interp *self, PyObject *arg) { INPLACE_DIV };
-
-static PyObject * Interp_setInterp(Interp *self, PyObject *arg) { SET_PARAM(self->interp, self->interp_stream, 2); }
-
-static PyMemberDef Interp_members[] =
+/* Checked native-backed source and arithmetic controls. */
+static PyGetSetDef Interp_getset[] =
 {
-    {"server", T_OBJECT_EX, offsetof(Interp, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(Interp, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(Interp, input), 0, "Input sound object."},
-    {"input2", T_OBJECT_EX, offsetof(Interp, input2), 0, "Second input sound object."},
-    {"interp", T_OBJECT_EX, offsetof(Interp, interp), 0, "Cutoff interpuency in cycle per second."},
-    {"mul", T_OBJECT_EX, offsetof(Interp, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(Interp, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
+    {"input", (getter)Interp_get_input, (setter)Interp_set_input, NULL, NULL},
+    {"input2", (getter)Interp_get_input2, (setter)Interp_set_input2, NULL, NULL},
+    {"interp", (getter)Interp_get_interp, (setter)Interp_set_interp, NULL, NULL},
+    {"mul", (getter)Interp_get_mul, (setter)Interp_set_mul, NULL, NULL},
+    {"add", (getter)Interp_get_add, (setter)Interp_set_add, NULL, NULL},
+    {NULL}
 };
 
+/* Python type metadata for Interp_members. */
+static PyMemberDef Interp_members[] =
+{
+    {"server", T_OBJECT_EX, offsetof(Interp, server), READONLY, "Pyo server."},
+    {"stream", T_OBJECT_EX, offsetof(Interp, stream), READONLY, "Stream object."},
+    {NULL}  /*Sentinel */
+};
+
+/* Python type metadata for Interp_methods. */
 static PyMethodDef Interp_methods[] =
 {
     {"getServer", (PyCFunction)Interp_getServer, METH_NOARGS, "Returns server object."},
@@ -881,9 +1383,10 @@ static PyMethodDef Interp_methods[] =
     {"setAdd", (PyCFunction)Interp_setAdd, METH_O, "Sets oscillator add factor."},
     {"setSub", (PyCFunction)Interp_setSub, METH_O, "Sets inverse add factor."},
     {"setDiv", (PyCFunction)Interp_setDiv, METH_O, "Sets inverse mul factor."},
-    {NULL}  /* Sentinel */
+    {NULL}  /*Sentinel */
 };
 
+/* Python type metadata for InterpType_slots. */
 static PyType_Slot InterpType_slots[] =
 {
     {Py_tp_dealloc, Interp_dealloc},
@@ -900,10 +1403,12 @@ static PyType_Slot InterpType_slots[] =
     {Py_nb_inplace_subtract, Interp_inplace_sub},
     {Py_nb_inplace_multiply, Interp_inplace_multiply},
     {Py_nb_inplace_true_divide, Interp_inplace_div},
+    {Py_tp_getset, Interp_getset},
     {Py_tp_new, Interp_new},
     {0, NULL}
 };
 
+/* Python type metadata for InterpType_spec. */
 static PyType_Spec InterpType_spec =
 {
     "_pyo.Interp_base",
@@ -913,282 +1418,463 @@ static PyType_Spec InterpType_spec =
     InterpType_slots
 };
 
-PyTypeObject *
-PyoCreateInterpType(PyObject *module)
+PyTypeObject * PyoCreateInterpType(PyObject *module)
 {
+
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &InterpType_spec, NULL);
 }
 
 /************/
 /* SampHold */
 /************/
+/* Python provider ownership around native SampHold state. */
 typedef struct
 {
-    pyo_audio_HEAD
-    PyObject *input;
-    Stream *input_stream;
-    PyObject *controlsig;
-    Stream *controlsig_stream;
-    PyObject *value;
-    Stream *value_stream;
-    MYFLT currentValue;
-    int flag;
-    int modebuffer[3]; // need at least 2 slots for mul & add
+    asig_audio_HEAD
+    AsigParameter input;
+    AsigParameter controlsig;
+    AsigParameter value;
+    asig_samp_hold dsp;
 } SampHold;
 
-static void
-SampHold_filters_i(SampHold *self)
+static void SampHold_compute(SampHold *self)
 {
-    MYFLT ctrl;
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT *ctrlsig = Stream_getData((Stream *)self->controlsig_stream);
-    MYFLT val = PyFloat_AS_DOUBLE(self->value);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        ctrl = ctrlsig[i];
-
-        if (ctrl > (val - 0.001) && ctrl < (val + 0.001))
-        {
-            if (self->flag == 1)
-            {
-                self->currentValue = in[i];
-                self->flag = 0;
-            }
-        }
-        else
-            self->flag = 1;
-
-        self->data[i] = self->currentValue;
-    }
+    asig_samp_hold_process(&self->dsp);
 }
 
-static void
-SampHold_filters_a(SampHold *self)
+static int SampHold_traverse(SampHold *self, visitproc visit, void *arg)
 {
-    MYFLT ctrl, val;
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT *ctrlsig = Stream_getData((Stream *)self->controlsig_stream);
-    MYFLT *valsig = Stream_getData((Stream *)self->value_stream);
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->input.object);
+    Py_VISIT(self->input.stream);
+    Py_VISIT(self->controlsig.object);
+    Py_VISIT(self->controlsig.stream);
+    Py_VISIT(self->value.object);
+    Py_VISIT(self->value.stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
 
-    for (i = 0; i < self->bufsize; i++)
-    {
-        ctrl = ctrlsig[i];
-        val = valsig[i];
-
-        if (ctrl > (val - 0.001) && ctrl < (val + 0.001))
-        {
-            if (self->flag == 1)
-            {
-                self->currentValue = in[i];
-                self->flag = 0;
-            }
-        }
-        else
-            self->flag = 1;
-
-        self->data[i] = self->currentValue;
-    }
-}
-
-static void SampHold_postprocessing_ii(SampHold *self) { POST_PROCESSING_II };
-static void SampHold_postprocessing_ai(SampHold *self) { POST_PROCESSING_AI };
-static void SampHold_postprocessing_ia(SampHold *self) { POST_PROCESSING_IA };
-static void SampHold_postprocessing_aa(SampHold *self) { POST_PROCESSING_AA };
-static void SampHold_postprocessing_ireva(SampHold *self) { POST_PROCESSING_IREVA };
-static void SampHold_postprocessing_areva(SampHold *self) { POST_PROCESSING_AREVA };
-static void SampHold_postprocessing_revai(SampHold *self) { POST_PROCESSING_REVAI };
-static void SampHold_postprocessing_revaa(SampHold *self) { POST_PROCESSING_REVAA };
-static void SampHold_postprocessing_revareva(SampHold *self) { POST_PROCESSING_REVAREVA };
-
-static void
-SampHold_setProcMode(SampHold *self)
-{
-    int procmode, muladdmode;
-    procmode = self->modebuffer[2];
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
-
-    switch (procmode)
-    {
-        case 0:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(SampHold_filters_i);
-            break;
-
-        case 1:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(SampHold_filters_a);
-            break;
-    }
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(SampHold_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(SampHold_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(SampHold_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(SampHold_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(SampHold_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(SampHold_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(SampHold_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(SampHold_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(SampHold_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-SampHold_compute_next_data_frame(SampHold *self)
-{
-    (*self->proc_func_ptr)(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-SampHold_traverse(SampHold *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->input);
-    Py_VISIT(self->controlsig);
-    Py_VISIT(self->value);
     return 0;
 }
 
-static int
-SampHold_clear(SampHold *self)
+static int SampHold_clear(SampHold *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->input);
-    Py_CLEAR(self->controlsig);
-    Py_CLEAR(self->value);
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_samp_hold_destroy(&self->dsp);
+    Asig_ClearParameter(&self->input);
+    Asig_ClearParameter(&self->controlsig);
+    Asig_ClearParameter(&self->value);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Py_CLEAR(self->server);
+
     return 0;
 }
 
-static void
-SampHold_dealloc(SampHold* self)
+static void SampHold_dealloc(SampHold *self)
 {
-    pyo_DEALLOC
+    pyo_GC_UNTRACK(self);
     SampHold_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-SampHold_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject * SampHold_getServer(SampHold *self)
 {
-    int i;
-    PyObject *inputtmp, *input_streamtmp, *controlsigtmp, *controlsig_streamtmp, *valuetmp = NULL, *multmp = NULL, *addtmp = NULL;
-    SampHold *self;
-    self = (SampHold *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    GET_SERVER
+}
+
+static PyObject * SampHold_getStream(SampHold *self)
+{
+    GET_STREAM
+}
+
+static PyObject * SampHold_play(SampHold *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Play((PyObject *)self,self->server,&self->dsp.base,args,kwds,0);
+}
+
+static PyObject * SampHold_stop(SampHold *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Stop(&self->dsp.base,args,kwds);
+}
+
+static PyObject * SampHold_out(SampHold *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Play((PyObject *)self,self->server,&self->dsp.base,args,kwds,1);
+}
+
+static PyObject * SampHold_setMul(SampHold *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject * SampHold_setAdd(SampHold *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject * SampHold_setSub(SampHold *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject * SampHold_setDiv(SampHold *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject * SampHold_multiply(SampHold *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject * SampHold_add(SampHold *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject * SampHold_sub(SampHold *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject * SampHold_div(SampHold *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject * SampHold_inplace_multiply(SampHold *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject * SampHold_inplace_add(SampHold *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject * SampHold_inplace_sub(SampHold *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject * SampHold_inplace_div(SampHold *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject * SampHold_get_mul(SampHold *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int SampHold_set_mul(SampHold *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = SampHold_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject * SampHold_get_add(SampHold *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int SampHold_set_add(SampHold *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = SampHold_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void SampHold_apply_input(void *object, double value, const asig_stream *source)
+{
+    utils_error(asig_samp_hold_set_input(object, value, source));
+}
+
+static PyObject * SampHold_setInput(SampHold *self, PyObject *arg)
+{
+
+    return Asig_SetParameter(arg, &self->input, SampHold_apply_input, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject * SampHold_get_input(SampHold *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->input, 0);
+}
+
+static int SampHold_set_input(SampHold *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete a utility processor control.");
+        return -1;
+    }
+
+    PyObject *result = SampHold_setInput(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void SampHold_apply_controlsig(void *object, double value, const asig_stream *source)
+{
+    utils_error(asig_samp_hold_set_control(object, value, source));
+}
+
+static PyObject * SampHold_setControlSig(SampHold *self, PyObject *arg)
+{
+
+    return Asig_SetParameter(arg, &self->controlsig, SampHold_apply_controlsig, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject * SampHold_get_controlsig(SampHold *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->controlsig, 0);
+}
+
+static int SampHold_set_controlsig(SampHold *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete a utility processor control.");
+        return -1;
+    }
+
+    PyObject *result = SampHold_setControlSig(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void SampHold_apply_value(void *object, double value, const asig_stream *source)
+{
+    utils_error(asig_samp_hold_set_value(object, value, source));
+}
+
+static PyObject * SampHold_setValue(SampHold *self, PyObject *arg)
+{
+
+    return Asig_SetParameter(arg, &self->value, SampHold_apply_value, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject * SampHold_get_value(SampHold *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->value, self->dsp.value);
+}
+
+static int SampHold_set_value(SampHold *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete a utility processor control.");
+        return -1;
+    }
+
+    PyObject *result = SampHold_setValue(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject * SampHold_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+{
+    PyObject *arg_input = NULL;
+    PyObject *arg_controlsig = NULL;
+    PyObject *arg_value = NULL;
+    PyObject *arg_mul = NULL;
+    PyObject *arg_add = NULL;
+    /* Accepted Python constructor keyword order. */
+    static char *keywords[] = {"input", "controlsig", "value", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(
+        args,
+        kwds,
+        "OO|OOO",
+        keywords,
+        &arg_input,
+        &arg_controlsig,
+        &arg_value,
+        &arg_mul,
+        &arg_add
+    ))
+    {
         return NULL;
+    }
 
-    self->value = PyFloat_FromDouble(0.0);
-    self->currentValue = 0.0;
-    self->flag = 1;
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
-    self->modebuffer[2] = 0;
+    SampHold *self = (SampHold *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        return NULL;
+    }
 
-    INIT_OBJECT_COMMON
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(SampHold_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(SampHold_setProcMode);
-
-    static char *kwlist[] = {"input", "controlsig", "value", "mul", "add", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "OO|OOO", kwlist, &inputtmp, &controlsigtmp, &valuetmp, &multmp, &addtmp)) {
+    INIT_OBJECT_COMMON_DSP
+    if (utils_error(asig_samp_hold_init_from_server(&self->dsp, &((Server *)self->server)->dsp, NULL)) < 0)
+    {
         Py_DECREF(self);
         return NULL;
     }
 
-    INIT_INPUT_STREAM
-
-    self->controlsig = controlsigtmp;
-    Py_INCREF(self->controlsig);
-    controlsig_streamtmp = PYO_CALL_METHOD_RET((PyObject *)self->controlsig, "_getStream", NULL);
-    self->controlsig_stream = (Stream *)controlsig_streamtmp;
-    Py_INCREF(self->controlsig_stream);
-
-    if (valuetmp)
+    if (arg_input)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setValue", valuetmp);
+        PyObject *result = SampHold_setInput(self, arg_input);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
     }
 
-    if (multmp)
+    if (arg_controlsig)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
+        PyObject *result = SampHold_setControlSig(self, arg_controlsig);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
     }
 
-    if (addtmp)
+    if (arg_value)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
+        PyObject *result = SampHold_setValue(self, arg_value);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
     }
 
+    if (arg_mul)
+    {
+        PyObject *result = SampHold_setMul(self, arg_mul);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
+    }
+
+    if (arg_add)
+    {
+        PyObject *result = SampHold_setAdd(self, arg_add);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
+    }
+
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(SampHold_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
-
-    (*self->mode_func_ptr)(self);
 
     return (PyObject *)self;
 }
 
-static PyObject * SampHold_getServer(SampHold* self) { GET_SERVER };
-static PyObject * SampHold_getStream(SampHold* self) { GET_STREAM };
-static PyObject * SampHold_setMul(SampHold *self, PyObject *arg) { SET_MUL };
-static PyObject * SampHold_setAdd(SampHold *self, PyObject *arg) { SET_ADD };
-static PyObject * SampHold_setSub(SampHold *self, PyObject *arg) { SET_SUB };
-static PyObject * SampHold_setDiv(SampHold *self, PyObject *arg) { SET_DIV };
-
-static PyObject * SampHold_play(SampHold *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * SampHold_out(SampHold *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * SampHold_stop(SampHold *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * SampHold_multiply(SampHold *self, PyObject *arg) { MULTIPLY };
-static PyObject * SampHold_inplace_multiply(SampHold *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * SampHold_add(SampHold *self, PyObject *arg) { ADD };
-static PyObject * SampHold_inplace_add(SampHold *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * SampHold_sub(SampHold *self, PyObject *arg) { SUB };
-static PyObject * SampHold_inplace_sub(SampHold *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * SampHold_div(SampHold *self, PyObject *arg) { DIV };
-static PyObject * SampHold_inplace_div(SampHold *self, PyObject *arg) { INPLACE_DIV };
-
-static PyObject * SampHold_setValue(SampHold *self, PyObject *arg) { SET_PARAM(self->value, self->value_stream, 2); }
-
-static PyMemberDef SampHold_members[] =
+/* Checked native-backed source and arithmetic controls. */
+static PyGetSetDef SampHold_getset[] =
 {
-    {"server", T_OBJECT_EX, offsetof(SampHold, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(SampHold, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(SampHold, input), 0, "Input sound object."},
-    {"controlsig", T_OBJECT_EX, offsetof(SampHold, controlsig), 0, "Control input object."},
-    {"value", T_OBJECT_EX, offsetof(SampHold, value), 0, "Trigger value."},
-    {"mul", T_OBJECT_EX, offsetof(SampHold, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(SampHold, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
+    {"input", (getter)SampHold_get_input, (setter)SampHold_set_input, NULL, NULL},
+    {"controlsig", (getter)SampHold_get_controlsig, (setter)SampHold_set_controlsig, NULL, NULL},
+    {"value", (getter)SampHold_get_value, (setter)SampHold_set_value, NULL, NULL},
+    {"mul", (getter)SampHold_get_mul, (setter)SampHold_set_mul, NULL, NULL},
+    {"add", (getter)SampHold_get_add, (setter)SampHold_set_add, NULL, NULL},
+    {NULL}
 };
 
+/* Python type metadata for SampHold_members. */
+static PyMemberDef SampHold_members[] =
+{
+    {"server", T_OBJECT_EX, offsetof(SampHold, server), READONLY, "Pyo server."},
+    {"stream", T_OBJECT_EX, offsetof(SampHold, stream), READONLY, "Stream object."},
+    {NULL}  /*Sentinel */
+};
+
+/* Python type metadata for SampHold_methods. */
 static PyMethodDef SampHold_methods[] =
 {
     {"getServer", (PyCFunction)SampHold_getServer, METH_NOARGS, "Returns server object."},
@@ -1201,9 +1887,10 @@ static PyMethodDef SampHold_methods[] =
     {"setAdd", (PyCFunction)SampHold_setAdd, METH_O, "Sets oscillator add factor."},
     {"setSub", (PyCFunction)SampHold_setSub, METH_O, "Sets inverse add factor."},
     {"setDiv", (PyCFunction)SampHold_setDiv, METH_O, "Sets inverse mul factor."},
-    {NULL}  /* Sentinel */
+    {NULL}  /*Sentinel */
 };
 
+/* Python type metadata for SampHoldType_slots. */
 static PyType_Slot SampHoldType_slots[] =
 {
     {Py_tp_dealloc, SampHold_dealloc},
@@ -1220,10 +1907,12 @@ static PyType_Slot SampHoldType_slots[] =
     {Py_nb_inplace_subtract, SampHold_inplace_sub},
     {Py_nb_inplace_multiply, SampHold_inplace_multiply},
     {Py_nb_inplace_true_divide, SampHold_inplace_div},
+    {Py_tp_getset, SampHold_getset},
     {Py_tp_new, SampHold_new},
     {0, NULL}
 };
 
+/* Python type metadata for SampHoldType_spec. */
 static PyType_Spec SampHoldType_spec =
 {
     "_pyo.SampHold_base",
@@ -1233,288 +1922,463 @@ static PyType_Spec SampHoldType_spec =
     SampHoldType_slots
 };
 
-PyTypeObject *
-PyoCreateSampHoldType(PyObject *module)
+PyTypeObject * PyoCreateSampHoldType(PyObject *module)
 {
+
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &SampHoldType_spec, NULL);
 }
 
 /************/
 /* TrackHold */
 /************/
+/* Python provider ownership around native TrackHold state. */
 typedef struct
 {
-    pyo_audio_HEAD
-    PyObject *input;
-    Stream *input_stream;
-    PyObject *controlsig;
-    Stream *controlsig_stream;
-    PyObject *value;
-    Stream *value_stream;
-    MYFLT currentValue;
-    int flag;
-    int modebuffer[3]; // need at least 2 slots for mul & add
+    asig_audio_HEAD
+    AsigParameter input;
+    AsigParameter controlsig;
+    AsigParameter value;
+    asig_track_hold dsp;
 } TrackHold;
 
-static void
-TrackHold_filters_i(TrackHold *self)
+static void TrackHold_compute(TrackHold *self)
 {
-    MYFLT ctrl;
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT *ctrlsig = Stream_getData((Stream *)self->controlsig_stream);
-    MYFLT val = PyFloat_AS_DOUBLE(self->value);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        ctrl = ctrlsig[i];
-
-        if (ctrl > (val - 0.0001) && ctrl < (val + 0.0001))
-        {
-            if (self->flag == 1)
-            {
-                self->currentValue = in[i];
-                self->flag = 0;
-            }
-        }
-        else
-        {
-            self->currentValue = in[i];
-            self->flag = 1;
-        }
-
-        self->data[i] = self->currentValue;
-    }
+    asig_track_hold_process(&self->dsp);
 }
 
-static void
-TrackHold_filters_a(TrackHold *self)
+static int TrackHold_traverse(TrackHold *self, visitproc visit, void *arg)
 {
-    MYFLT ctrl, val;
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT *ctrlsig = Stream_getData((Stream *)self->controlsig_stream);
-    MYFLT *valsig = Stream_getData((Stream *)self->value_stream);
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->input.object);
+    Py_VISIT(self->input.stream);
+    Py_VISIT(self->controlsig.object);
+    Py_VISIT(self->controlsig.stream);
+    Py_VISIT(self->value.object);
+    Py_VISIT(self->value.stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
 
-    for (i = 0; i < self->bufsize; i++)
-    {
-        ctrl = ctrlsig[i];
-        val = valsig[i];
-
-        if (ctrl > (val - 0.0001) && ctrl < (val + 0.0001))
-        {
-            if (self->flag == 1)
-            {
-                self->currentValue = in[i];
-                self->flag = 0;
-            }
-        }
-        else
-        {
-            self->currentValue = in[i];
-            self->flag = 1;
-        }
-
-        self->data[i] = self->currentValue;
-    }
-}
-
-static void TrackHold_postprocessing_ii(TrackHold *self) { POST_PROCESSING_II };
-static void TrackHold_postprocessing_ai(TrackHold *self) { POST_PROCESSING_AI };
-static void TrackHold_postprocessing_ia(TrackHold *self) { POST_PROCESSING_IA };
-static void TrackHold_postprocessing_aa(TrackHold *self) { POST_PROCESSING_AA };
-static void TrackHold_postprocessing_ireva(TrackHold *self) { POST_PROCESSING_IREVA };
-static void TrackHold_postprocessing_areva(TrackHold *self) { POST_PROCESSING_AREVA };
-static void TrackHold_postprocessing_revai(TrackHold *self) { POST_PROCESSING_REVAI };
-static void TrackHold_postprocessing_revaa(TrackHold *self) { POST_PROCESSING_REVAA };
-static void TrackHold_postprocessing_revareva(TrackHold *self) { POST_PROCESSING_REVAREVA };
-
-static void
-TrackHold_setProcMode(TrackHold *self)
-{
-    int procmode, muladdmode;
-    procmode = self->modebuffer[2];
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
-
-    switch (procmode)
-    {
-        case 0:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(TrackHold_filters_i);
-            break;
-
-        case 1:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(TrackHold_filters_a);
-            break;
-    }
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(TrackHold_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(TrackHold_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(TrackHold_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(TrackHold_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(TrackHold_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(TrackHold_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(TrackHold_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(TrackHold_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(TrackHold_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-TrackHold_compute_next_data_frame(TrackHold *self)
-{
-    (*self->proc_func_ptr)(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-TrackHold_traverse(TrackHold *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->input);
-    Py_VISIT(self->controlsig);
-    Py_VISIT(self->value);
     return 0;
 }
 
-static int
-TrackHold_clear(TrackHold *self)
+static int TrackHold_clear(TrackHold *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->input);
-    Py_CLEAR(self->controlsig);
-    Py_CLEAR(self->value);
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_track_hold_destroy(&self->dsp);
+    Asig_ClearParameter(&self->input);
+    Asig_ClearParameter(&self->controlsig);
+    Asig_ClearParameter(&self->value);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Py_CLEAR(self->server);
+
     return 0;
 }
 
-static void
-TrackHold_dealloc(TrackHold* self)
+static void TrackHold_dealloc(TrackHold *self)
 {
-    pyo_DEALLOC
+    pyo_GC_UNTRACK(self);
     TrackHold_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-TrackHold_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject * TrackHold_getServer(TrackHold *self)
 {
-    int i;
-    PyObject *inputtmp, *input_streamtmp, *controlsigtmp, *controlsig_streamtmp, *valuetmp = NULL, *multmp = NULL, *addtmp = NULL;
-    TrackHold *self;
-    self = (TrackHold *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    GET_SERVER
+}
+
+static PyObject * TrackHold_getStream(TrackHold *self)
+{
+    GET_STREAM
+}
+
+static PyObject * TrackHold_play(TrackHold *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Play((PyObject *)self,self->server,&self->dsp.base,args,kwds,0);
+}
+
+static PyObject * TrackHold_stop(TrackHold *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Stop(&self->dsp.base,args,kwds);
+}
+
+static PyObject * TrackHold_out(TrackHold *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Play((PyObject *)self,self->server,&self->dsp.base,args,kwds,1);
+}
+
+static PyObject * TrackHold_setMul(TrackHold *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject * TrackHold_setAdd(TrackHold *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject * TrackHold_setSub(TrackHold *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject * TrackHold_setDiv(TrackHold *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject * TrackHold_multiply(TrackHold *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject * TrackHold_add(TrackHold *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject * TrackHold_sub(TrackHold *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject * TrackHold_div(TrackHold *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject * TrackHold_inplace_multiply(TrackHold *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject * TrackHold_inplace_add(TrackHold *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject * TrackHold_inplace_sub(TrackHold *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject * TrackHold_inplace_div(TrackHold *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject * TrackHold_get_mul(TrackHold *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int TrackHold_set_mul(TrackHold *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = TrackHold_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject * TrackHold_get_add(TrackHold *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int TrackHold_set_add(TrackHold *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = TrackHold_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void TrackHold_apply_input(void *object, double value, const asig_stream *source)
+{
+    utils_error(asig_track_hold_set_input(object, value, source));
+}
+
+static PyObject * TrackHold_setInput(TrackHold *self, PyObject *arg)
+{
+
+    return Asig_SetParameter(arg, &self->input, TrackHold_apply_input, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject * TrackHold_get_input(TrackHold *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->input, 0);
+}
+
+static int TrackHold_set_input(TrackHold *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete a utility processor control.");
+        return -1;
+    }
+
+    PyObject *result = TrackHold_setInput(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void TrackHold_apply_controlsig(void *object, double value, const asig_stream *source)
+{
+    utils_error(asig_track_hold_set_control(object, value, source));
+}
+
+static PyObject * TrackHold_setControlSig(TrackHold *self, PyObject *arg)
+{
+
+    return Asig_SetParameter(arg, &self->controlsig, TrackHold_apply_controlsig, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject * TrackHold_get_controlsig(TrackHold *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->controlsig, 0);
+}
+
+static int TrackHold_set_controlsig(TrackHold *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete a utility processor control.");
+        return -1;
+    }
+
+    PyObject *result = TrackHold_setControlSig(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void TrackHold_apply_value(void *object, double value, const asig_stream *source)
+{
+    utils_error(asig_track_hold_set_value(object, value, source));
+}
+
+static PyObject * TrackHold_setValue(TrackHold *self, PyObject *arg)
+{
+
+    return Asig_SetParameter(arg, &self->value, TrackHold_apply_value, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject * TrackHold_get_value(TrackHold *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->value, self->dsp.value);
+}
+
+static int TrackHold_set_value(TrackHold *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete a utility processor control.");
+        return -1;
+    }
+
+    PyObject *result = TrackHold_setValue(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject * TrackHold_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+{
+    PyObject *arg_input = NULL;
+    PyObject *arg_controlsig = NULL;
+    PyObject *arg_value = NULL;
+    PyObject *arg_mul = NULL;
+    PyObject *arg_add = NULL;
+    /* Accepted Python constructor keyword order. */
+    static char *keywords[] = {"input", "controlsig", "value", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(
+        args,
+        kwds,
+        "OO|OOO",
+        keywords,
+        &arg_input,
+        &arg_controlsig,
+        &arg_value,
+        &arg_mul,
+        &arg_add
+    ))
+    {
         return NULL;
+    }
 
-    self->value = PyFloat_FromDouble(0.0);
-    self->currentValue = 0.0;
-    self->flag = 1;
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
-    self->modebuffer[2] = 0;
+    TrackHold *self = (TrackHold *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        return NULL;
+    }
 
-    INIT_OBJECT_COMMON
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(TrackHold_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(TrackHold_setProcMode);
-
-    static char *kwlist[] = {"input", "controlsig", "value", "mul", "add", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "OO|OOO", kwlist, &inputtmp, &controlsigtmp, &valuetmp, &multmp, &addtmp)) {
+    INIT_OBJECT_COMMON_DSP
+    if (utils_error(asig_track_hold_init_from_server(&self->dsp, &((Server *)self->server)->dsp, NULL)) < 0)
+    {
         Py_DECREF(self);
         return NULL;
     }
 
-    INIT_INPUT_STREAM
-
-    self->controlsig = controlsigtmp;
-    Py_INCREF(self->controlsig);
-    controlsig_streamtmp = PYO_CALL_METHOD_RET((PyObject *)self->controlsig, "_getStream", NULL);
-    self->controlsig_stream = (Stream *)controlsig_streamtmp;
-    Py_INCREF(self->controlsig_stream);
-
-    if (valuetmp)
+    if (arg_input)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setValue", valuetmp);
+        PyObject *result = TrackHold_setInput(self, arg_input);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
     }
 
-    if (multmp)
+    if (arg_controlsig)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
+        PyObject *result = TrackHold_setControlSig(self, arg_controlsig);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
     }
 
-    if (addtmp)
+    if (arg_value)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
+        PyObject *result = TrackHold_setValue(self, arg_value);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
     }
 
+    if (arg_mul)
+    {
+        PyObject *result = TrackHold_setMul(self, arg_mul);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
+    }
+
+    if (arg_add)
+    {
+        PyObject *result = TrackHold_setAdd(self, arg_add);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
+    }
+
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(TrackHold_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
-
-    (*self->mode_func_ptr)(self);
 
     return (PyObject *)self;
 }
 
-static PyObject * TrackHold_getServer(TrackHold* self) { GET_SERVER };
-static PyObject * TrackHold_getStream(TrackHold* self) { GET_STREAM };
-static PyObject * TrackHold_setMul(TrackHold *self, PyObject *arg) { SET_MUL };
-static PyObject * TrackHold_setAdd(TrackHold *self, PyObject *arg) { SET_ADD };
-static PyObject * TrackHold_setSub(TrackHold *self, PyObject *arg) { SET_SUB };
-static PyObject * TrackHold_setDiv(TrackHold *self, PyObject *arg) { SET_DIV };
-
-static PyObject * TrackHold_play(TrackHold *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * TrackHold_out(TrackHold *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * TrackHold_stop(TrackHold *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * TrackHold_multiply(TrackHold *self, PyObject *arg) { MULTIPLY };
-static PyObject * TrackHold_inplace_multiply(TrackHold *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * TrackHold_add(TrackHold *self, PyObject *arg) { ADD };
-static PyObject * TrackHold_inplace_add(TrackHold *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * TrackHold_sub(TrackHold *self, PyObject *arg) { SUB };
-static PyObject * TrackHold_inplace_sub(TrackHold *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * TrackHold_div(TrackHold *self, PyObject *arg) { DIV };
-static PyObject * TrackHold_inplace_div(TrackHold *self, PyObject *arg) { INPLACE_DIV };
-
-static PyObject * TrackHold_setValue(TrackHold *self, PyObject *arg) { SET_PARAM(self->value, self->value_stream, 2); }
-
-static PyMemberDef TrackHold_members[] =
+/* Checked native-backed source and arithmetic controls. */
+static PyGetSetDef TrackHold_getset[] =
 {
-    {"server", T_OBJECT_EX, offsetof(TrackHold, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(TrackHold, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(TrackHold, input), 0, "Input sound object."},
-    {"controlsig", T_OBJECT_EX, offsetof(TrackHold, controlsig), 0, "Control input object."},
-    {"value", T_OBJECT_EX, offsetof(TrackHold, value), 0, "Trigger value."},
-    {"mul", T_OBJECT_EX, offsetof(TrackHold, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(TrackHold, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
+    {"input", (getter)TrackHold_get_input, (setter)TrackHold_set_input, NULL, NULL},
+    {"controlsig", (getter)TrackHold_get_controlsig, (setter)TrackHold_set_controlsig, NULL, NULL},
+    {"value", (getter)TrackHold_get_value, (setter)TrackHold_set_value, NULL, NULL},
+    {"mul", (getter)TrackHold_get_mul, (setter)TrackHold_set_mul, NULL, NULL},
+    {"add", (getter)TrackHold_get_add, (setter)TrackHold_set_add, NULL, NULL},
+    {NULL}
 };
 
+/* Python type metadata for TrackHold_members. */
+static PyMemberDef TrackHold_members[] =
+{
+    {"server", T_OBJECT_EX, offsetof(TrackHold, server), READONLY, "Pyo server."},
+    {"stream", T_OBJECT_EX, offsetof(TrackHold, stream), READONLY, "Stream object."},
+    {NULL}  /*Sentinel */
+};
+
+/* Python type metadata for TrackHold_methods. */
 static PyMethodDef TrackHold_methods[] =
 {
     {"getServer", (PyCFunction)TrackHold_getServer, METH_NOARGS, "Returns server object."},
@@ -1527,9 +2391,10 @@ static PyMethodDef TrackHold_methods[] =
     {"setAdd", (PyCFunction)TrackHold_setAdd, METH_O, "Sets oscillator add factor."},
     {"setSub", (PyCFunction)TrackHold_setSub, METH_O, "Sets inverse add factor."},
     {"setDiv", (PyCFunction)TrackHold_setDiv, METH_O, "Sets inverse mul factor."},
-    {NULL}  /* Sentinel */
+    {NULL}  /*Sentinel */
 };
 
+/* Python type metadata for TrackHoldType_slots. */
 static PyType_Slot TrackHoldType_slots[] =
 {
     {Py_tp_dealloc, TrackHold_dealloc},
@@ -1546,10 +2411,12 @@ static PyType_Slot TrackHoldType_slots[] =
     {Py_nb_inplace_subtract, TrackHold_inplace_sub},
     {Py_nb_inplace_multiply, TrackHold_inplace_multiply},
     {Py_nb_inplace_true_divide, TrackHold_inplace_div},
+    {Py_tp_getset, TrackHold_getset},
     {Py_tp_new, TrackHold_new},
     {0, NULL}
 };
 
+/* Python type metadata for TrackHoldType_spec. */
 static PyType_Spec TrackHoldType_spec =
 {
     "_pyo.TrackHold_base",
@@ -1559,314 +2426,435 @@ static PyType_Spec TrackHoldType_spec =
     TrackHoldType_slots
 };
 
-PyTypeObject *
-PyoCreateTrackHoldType(PyObject *module)
+PyTypeObject * PyoCreateTrackHoldType(PyObject *module)
 {
+
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &TrackHoldType_spec, NULL);
 }
 
 /************/
 /* Compare */
 /************/
+/* Python provider ownership around native Compare state. */
 typedef struct
 {
-    pyo_audio_HEAD
-    PyObject *input;
-    Stream *input_stream;
-    PyObject *comp;
-    Stream *comp_stream;
-    MYFLT (*compare_func_ptr)(MYFLT, MYFLT); // true = 1.0, false = 0.0
-    int modebuffer[3]; // need at least 2 slots for mul & add
+    asig_audio_HEAD
+    AsigParameter input;
+    AsigParameter comp;
+    asig_compare dsp;
 } Compare;
 
-static MYFLT
-Compare_lt(MYFLT in, MYFLT comp)
+static void Compare_compute(Compare *self)
 {
-    if (in < comp) { return 1.0; }
-    else { return 0.0; }
+    asig_compare_process(&self->dsp);
 }
 
-static MYFLT
-Compare_elt(MYFLT in, MYFLT comp)
+static int Compare_traverse(Compare *self, visitproc visit, void *arg)
 {
-    if (in <= comp) { return 1.0; }
-    else { return 0.0; }
-}
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->input.object);
+    Py_VISIT(self->input.stream);
+    Py_VISIT(self->comp.object);
+    Py_VISIT(self->comp.stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
 
-static MYFLT
-Compare_gt(MYFLT in, MYFLT comp)
-{
-    if (in > comp) { return 1.0; }
-    else { return 0.0; }
-}
-
-static MYFLT
-Compare_egt(MYFLT in, MYFLT comp)
-{
-    if (in >= comp) { return 1.0; }
-    else { return 0.0; }
-}
-
-static MYFLT
-Compare_eq(MYFLT in, MYFLT comp)
-{
-    if (in >= (comp - 0.0001) && in <= (comp + 0.0001)) { return 1.0; }
-    else { return 0.0; }
-}
-
-static MYFLT
-Compare_neq(MYFLT in, MYFLT comp)
-{
-    if (in <= (comp - 0.0001) || in >= (comp + 0.0001)) { return 1.0; }
-    else { return 0.0; }
-}
-
-static void
-Compare_process_i(Compare *self)
-{
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT comp = PyFloat_AS_DOUBLE(self->comp);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        self->data[i] = (*self->compare_func_ptr)(in[i], comp);
-    }
-}
-
-static void
-Compare_process_a(Compare *self)
-{
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT *comp = Stream_getData((Stream *)self->comp_stream);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        self->data[i] = (*self->compare_func_ptr)(in[i], comp[i]);
-    }
-}
-
-static void Compare_postprocessing_ii(Compare *self) { POST_PROCESSING_II };
-static void Compare_postprocessing_ai(Compare *self) { POST_PROCESSING_AI };
-static void Compare_postprocessing_ia(Compare *self) { POST_PROCESSING_IA };
-static void Compare_postprocessing_aa(Compare *self) { POST_PROCESSING_AA };
-static void Compare_postprocessing_ireva(Compare *self) { POST_PROCESSING_IREVA };
-static void Compare_postprocessing_areva(Compare *self) { POST_PROCESSING_AREVA };
-static void Compare_postprocessing_revai(Compare *self) { POST_PROCESSING_REVAI };
-static void Compare_postprocessing_revaa(Compare *self) { POST_PROCESSING_REVAA };
-static void Compare_postprocessing_revareva(Compare *self) { POST_PROCESSING_REVAREVA };
-
-static void
-Compare_setProcMode(Compare *self)
-{
-    int procmode, muladdmode;
-    procmode = self->modebuffer[2];
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
-
-    switch (procmode)
-    {
-        case 0:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Compare_process_i);
-            break;
-
-        case 1:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Compare_process_a);
-            break;
-    }
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Compare_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Compare_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Compare_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Compare_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Compare_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Compare_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Compare_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Compare_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Compare_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-Compare_compute_next_data_frame(Compare *self)
-{
-    (*self->proc_func_ptr)(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-Compare_traverse(Compare *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->input);
-    Py_VISIT(self->comp);
     return 0;
 }
 
-static int
-Compare_clear(Compare *self)
+static int Compare_clear(Compare *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->input);
-    Py_CLEAR(self->comp);
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_compare_destroy(&self->dsp);
+    Asig_ClearParameter(&self->input);
+    Asig_ClearParameter(&self->comp);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Py_CLEAR(self->server);
+
     return 0;
 }
 
-static void
-Compare_dealloc(Compare* self)
+static void Compare_dealloc(Compare *self)
 {
-    pyo_DEALLOC
+    pyo_GC_UNTRACK(self);
     Compare_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-Compare_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject * Compare_getServer(Compare *self)
 {
-    int i;
-    PyObject *inputtmp, *input_streamtmp, *comptmp, *modetmp = NULL, *multmp = NULL, *addtmp = NULL;
-    Compare *self;
-    self = (Compare *)type->tp_alloc(type, 0);
-    if (self == NULL)
-        return NULL;
-
-    self->comp = PyFloat_FromDouble(0.0);
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
-    self->modebuffer[2] = 0;
-
-    self->compare_func_ptr = Compare_lt;
-
-    INIT_OBJECT_COMMON
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Compare_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(Compare_setProcMode);
-
-    static char *kwlist[] = {"input", "comp", "mode", "mul", "add", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "OO|OOO", kwlist, &inputtmp, &comptmp, &modetmp, &multmp, &addtmp)) {
-        Py_DECREF(self);
-        return NULL;
-    }
-
-    INIT_INPUT_STREAM
-
-    if (comptmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setComp", comptmp);
-    }
-
-    if (modetmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMode", modetmp);
-    }
-
-    if (multmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
-    }
-
-    if (addtmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
-    }
-
-    PYO_ADD_STREAM_OR_RETURN_NULL(self);
-
-    (*self->mode_func_ptr)(self);
-
-    return (PyObject *)self;
+    GET_SERVER
 }
 
-static PyObject * Compare_getServer(Compare* self) { GET_SERVER };
-static PyObject * Compare_getStream(Compare* self) { GET_STREAM };
-static PyObject * Compare_setMul(Compare *self, PyObject *arg) { SET_MUL };
-static PyObject * Compare_setAdd(Compare *self, PyObject *arg) { SET_ADD };
-static PyObject * Compare_setSub(Compare *self, PyObject *arg) { SET_SUB };
-static PyObject * Compare_setDiv(Compare *self, PyObject *arg) { SET_DIV };
-
-static PyObject * Compare_play(Compare *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * Compare_stop(Compare *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * Compare_multiply(Compare *self, PyObject *arg) { MULTIPLY };
-static PyObject * Compare_inplace_multiply(Compare *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * Compare_add(Compare *self, PyObject *arg) { ADD };
-static PyObject * Compare_inplace_add(Compare *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * Compare_sub(Compare *self, PyObject *arg) { SUB };
-static PyObject * Compare_inplace_sub(Compare *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * Compare_div(Compare *self, PyObject *arg) { DIV };
-static PyObject * Compare_inplace_div(Compare *self, PyObject *arg) { INPLACE_DIV };
-
-static PyObject * Compare_setComp(Compare *self, PyObject *arg) { SET_PARAM(self->comp, self->comp_stream, 2); }
-
-static PyObject *
-Compare_setMode(Compare *self, PyObject *arg)
+static PyObject * Compare_getStream(Compare *self)
 {
-    ASSERT_ARG_NOT_NULL
+    GET_STREAM
+}
 
-    if (! PyLong_Check(arg))
+static PyObject * Compare_play(Compare *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Play((PyObject *)self,self->server,&self->dsp.base,args,kwds,0);
+}
+
+static PyObject * Compare_stop(Compare *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Stop(&self->dsp.base,args,kwds);
+}
+
+static PyObject * Compare_setMul(Compare *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject * Compare_setAdd(Compare *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject * Compare_setSub(Compare *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject * Compare_setDiv(Compare *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject * Compare_multiply(Compare *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject * Compare_add(Compare *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject * Compare_sub(Compare *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject * Compare_div(Compare *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject * Compare_inplace_multiply(Compare *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject * Compare_inplace_add(Compare *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject * Compare_inplace_sub(Compare *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject * Compare_inplace_div(Compare *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject * Compare_get_mul(Compare *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int Compare_set_mul(Compare *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
     {
-        PySys_WriteStdout("Compare: mode attribute should be a comparison operator as a string\n");
-        Py_RETURN_NONE;
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
     }
 
-    int tmp = PyLong_AsLong(arg);
+    PyObject *result = Compare_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
 
-    if (tmp == 0)
-        self->compare_func_ptr = Compare_lt;
-    else if (tmp == 1)
-        self->compare_func_ptr = Compare_elt;
-    else if (tmp == 2)
-        self->compare_func_ptr = Compare_gt;
-    else if (tmp == 3)
-        self->compare_func_ptr = Compare_egt;
-    else if (tmp == 4)
-        self->compare_func_ptr = Compare_eq;
-    else if (tmp == 5)
-        self->compare_func_ptr = Compare_neq;
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject * Compare_get_add(Compare *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int Compare_set_add(Compare *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = Compare_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void Compare_apply_input(void *object, double value, const asig_stream *source)
+{
+    utils_error(asig_compare_set_input(object, value, source));
+}
+
+static PyObject * Compare_setInput(Compare *self, PyObject *arg)
+{
+
+    return Asig_SetParameter(arg, &self->input, Compare_apply_input, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject * Compare_get_input(Compare *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->input, 0);
+}
+
+static int Compare_set_input(Compare *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete a utility processor control.");
+        return -1;
+    }
+
+    PyObject *result = Compare_setInput(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void Compare_apply_comp(void *object, double value, const asig_stream *source)
+{
+    utils_error(asig_compare_set_comp(object, value, source));
+}
+
+static PyObject * Compare_setComp(Compare *self, PyObject *arg)
+{
+
+    return Asig_SetParameter(arg, &self->comp, Compare_apply_comp, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject * Compare_get_comp(Compare *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->comp, self->dsp.comp);
+}
+
+static int Compare_set_comp(Compare *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete a utility processor control.");
+        return -1;
+    }
+
+    PyObject *result = Compare_setComp(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject * Compare_setMode(Compare *self, PyObject *arg)
+{
+    long mode = PyLong_AsLong(arg);
+    if (PyErr_Occurred() || mode < INT_MIN || mode > INT_MAX)
+    {
+        if (!PyErr_Occurred())
+        {
+            PyErr_SetString(PyExc_OverflowError, "Utility mode must fit signed int.");
+        }
+
+        return NULL;
+    }
+
+    if (utils_error(asig_compare_set_mode(&self->dsp, (int)mode)) < 0)
+    {
+        return NULL;
+    }
 
     Py_RETURN_NONE;
 }
 
-static PyMemberDef Compare_members[] =
+static PyObject * Compare_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
 {
-    {"server", T_OBJECT_EX, offsetof(Compare, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(Compare, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(Compare, input), 0, "Input sound object."},
-    {"comp", T_OBJECT_EX, offsetof(Compare, comp), 0, "Comparison object."},
-    {"mul", T_OBJECT_EX, offsetof(Compare, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(Compare, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
+    PyObject *arg_input = NULL;
+    PyObject *arg_comp = NULL;
+    PyObject *arg_mode = NULL;
+    PyObject *arg_mul = NULL;
+    PyObject *arg_add = NULL;
+    /* Accepted Python constructor keyword order. */
+    static char *keywords[] = {"input", "comp", "mode", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(
+        args,
+        kwds,
+        "OO|OOO",
+        keywords,
+        &arg_input,
+        &arg_comp,
+        &arg_mode,
+        &arg_mul,
+        &arg_add
+    ))
+    {
+        return NULL;
+    }
+
+    Compare *self = (Compare *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        return NULL;
+    }
+
+    INIT_OBJECT_COMMON_DSP
+    if (utils_error(asig_compare_init_from_server(&self->dsp, &((Server *)self->server)->dsp, NULL)) < 0)
+    {
+        Py_DECREF(self);
+        return NULL;
+    }
+
+    if (arg_input)
+    {
+        PyObject *result = Compare_setInput(self, arg_input);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
+    }
+
+    if (arg_comp)
+    {
+        PyObject *result = Compare_setComp(self, arg_comp);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
+    }
+
+    if (arg_mode)
+    {
+        PyObject *result = Compare_setMode(self, arg_mode);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
+    }
+
+    if (arg_mul)
+    {
+        PyObject *result = Compare_setMul(self, arg_mul);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
+    }
+
+    if (arg_add)
+    {
+        PyObject *result = Compare_setAdd(self, arg_add);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
+    }
+
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Compare_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    PYO_ADD_STREAM_OR_RETURN_NULL(self);
+
+    return (PyObject *)self;
+}
+
+/* Checked native-backed source and arithmetic controls. */
+static PyGetSetDef Compare_getset[] =
+{
+    {"input", (getter)Compare_get_input, (setter)Compare_set_input, NULL, NULL},
+    {"comp", (getter)Compare_get_comp, (setter)Compare_set_comp, NULL, NULL},
+    {"mul", (getter)Compare_get_mul, (setter)Compare_set_mul, NULL, NULL},
+    {"add", (getter)Compare_get_add, (setter)Compare_set_add, NULL, NULL},
+    {NULL}
 };
 
+/* Python type metadata for Compare_members. */
+static PyMemberDef Compare_members[] =
+{
+    {"server", T_OBJECT_EX, offsetof(Compare, server), READONLY, "Pyo server."},
+    {"stream", T_OBJECT_EX, offsetof(Compare, stream), READONLY, "Stream object."},
+    {NULL}  /*Sentinel */
+};
+
+/* Python type metadata for Compare_methods. */
 static PyMethodDef Compare_methods[] =
 {
     {"getServer", (PyCFunction)Compare_getServer, METH_NOARGS, "Returns server object."},
@@ -1879,9 +2867,10 @@ static PyMethodDef Compare_methods[] =
     {"setAdd", (PyCFunction)Compare_setAdd, METH_O, "Sets add factor."},
     {"setSub", (PyCFunction)Compare_setSub, METH_O, "Sets inverse add factor."},
     {"setDiv", (PyCFunction)Compare_setDiv, METH_O, "Sets inverse mul factor."},
-    {NULL}  /* Sentinel */
+    {NULL}  /*Sentinel */
 };
 
+/* Python type metadata for CompareType_slots. */
 static PyType_Slot CompareType_slots[] =
 {
     {Py_tp_dealloc, Compare_dealloc},
@@ -1898,10 +2887,12 @@ static PyType_Slot CompareType_slots[] =
     {Py_nb_inplace_subtract, Compare_inplace_sub},
     {Py_nb_inplace_multiply, Compare_inplace_multiply},
     {Py_nb_inplace_true_divide, Compare_inplace_div},
+    {Py_tp_getset, Compare_getset},
     {Py_tp_new, Compare_new},
     {0, NULL}
 };
 
+/* Python type metadata for CompareType_spec. */
 static PyType_Spec CompareType_spec =
 {
     "_pyo.Compare_base",
@@ -1911,9 +2902,9 @@ static PyType_Spec CompareType_spec =
     CompareType_slots
 };
 
-PyTypeObject *
-PyoCreateCompareType(PyObject *module)
+PyTypeObject * PyoCreateCompareType(PyObject *module)
 {
+
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &CompareType_spec, NULL);
 }
 
@@ -1921,302 +2912,454 @@ PyoCreateCompareType(PyObject *module)
 /** Between object **/
 /*****************/
 
+/* Python provider ownership around native Between state. */
 typedef struct
 {
-    pyo_audio_HEAD
-    PyObject *input;
-    Stream *input_stream;
-    PyObject *min;
-    Stream *min_stream;
-    PyObject *max;
-    Stream *max_stream;
-    int modebuffer[4];
+    asig_audio_HEAD
+    AsigParameter input;
+    AsigParameter min;
+    AsigParameter max;
+    asig_between dsp;
 } Between;
 
-static void
-Between_transform_ii(Between *self)
+static void Between_compute(Between *self)
 {
-    MYFLT val;
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT mi = PyFloat_AS_DOUBLE(self->min);
-    MYFLT ma = PyFloat_AS_DOUBLE(self->max);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        val = in[i];
-
-        if(val >= mi && val < ma)
-            self->data[i] = 1.0;
-        else
-            self->data[i] = 0.0;
-    }
+    asig_between_process(&self->dsp);
 }
 
-static void
-Between_transform_ai(Between *self)
+static int Between_traverse(Between *self, visitproc visit, void *arg)
 {
-    MYFLT val;
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT *mi = Stream_getData((Stream *)self->min_stream);
-    MYFLT ma = PyFloat_AS_DOUBLE(self->max);
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->input.object);
+    Py_VISIT(self->input.stream);
+    Py_VISIT(self->min.object);
+    Py_VISIT(self->min.stream);
+    Py_VISIT(self->max.object);
+    Py_VISIT(self->max.stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
 
-    for (i = 0; i < self->bufsize; i++)
-    {
-        val = in[i];
-
-        if(val >= mi[i] && val < ma)
-            self->data[i] = 1.0;
-        else
-            self->data[i] = 0.0;
-    }
-}
-
-static void
-Between_transform_ia(Between *self)
-{
-    MYFLT val;
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT mi = PyFloat_AS_DOUBLE(self->min);
-    MYFLT *ma = Stream_getData((Stream *)self->max_stream);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        val = in[i];
-
-        if(val >= mi && val < ma[i])
-            self->data[i] = 1.0;
-        else
-            self->data[i] = 0.0;
-    }
-}
-
-static void
-Between_transform_aa(Between *self)
-{
-    MYFLT val;
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT *mi = Stream_getData((Stream *)self->min_stream);
-    MYFLT *ma = Stream_getData((Stream *)self->max_stream);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        val = in[i];
-
-        if(val >= mi[i] && val < ma[i])
-            self->data[i] = 1.0;
-        else
-            self->data[i] = 0.0;
-    }
-}
-
-static void Between_postprocessing_ii(Between *self) { POST_PROCESSING_II };
-static void Between_postprocessing_ai(Between *self) { POST_PROCESSING_AI };
-static void Between_postprocessing_ia(Between *self) { POST_PROCESSING_IA };
-static void Between_postprocessing_aa(Between *self) { POST_PROCESSING_AA };
-static void Between_postprocessing_ireva(Between *self) { POST_PROCESSING_IREVA };
-static void Between_postprocessing_areva(Between *self) { POST_PROCESSING_AREVA };
-static void Between_postprocessing_revai(Between *self) { POST_PROCESSING_REVAI };
-static void Between_postprocessing_revaa(Between *self) { POST_PROCESSING_REVAA };
-static void Between_postprocessing_revareva(Between *self) { POST_PROCESSING_REVAREVA };
-
-static void
-Between_setProcMode(Between *self)
-{
-    int procmode, muladdmode;
-    procmode = self->modebuffer[2] + self->modebuffer[3] * 10;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
-
-    switch (procmode)
-    {
-        case 0:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Between_transform_ii);
-            break;
-
-        case 1:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Between_transform_ai);
-            break;
-
-        case 10:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Between_transform_ia);
-            break;
-
-        case 11:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Between_transform_aa);
-            break;
-    }
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Between_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Between_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Between_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Between_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Between_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Between_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Between_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Between_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Between_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-Between_compute_next_data_frame(Between *self)
-{
-    (*self->proc_func_ptr)(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-Between_traverse(Between *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->input);
-    Py_VISIT(self->min);
-    Py_VISIT(self->max);
     return 0;
 }
 
-static int
-Between_clear(Between *self)
+static int Between_clear(Between *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->input);
-    Py_CLEAR(self->min);
-    Py_CLEAR(self->max);
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_between_destroy(&self->dsp);
+    Asig_ClearParameter(&self->input);
+    Asig_ClearParameter(&self->min);
+    Asig_ClearParameter(&self->max);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Py_CLEAR(self->server);
+
     return 0;
 }
 
-static void
-Between_dealloc(Between* self)
+static void Between_dealloc(Between *self)
 {
-    pyo_DEALLOC
+    pyo_GC_UNTRACK(self);
     Between_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-Between_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject * Between_getServer(Between *self)
 {
-    int i;
-    PyObject *inputtmp, *input_streamtmp, *mintmp = NULL, *maxtmp = NULL, *multmp = NULL, *addtmp = NULL;
-    Between *self;
-    self = (Between *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    GET_SERVER
+}
+
+static PyObject * Between_getStream(Between *self)
+{
+    GET_STREAM
+}
+
+static PyObject * Between_play(Between *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Play((PyObject *)self,self->server,&self->dsp.base,args,kwds,0);
+}
+
+static PyObject * Between_stop(Between *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Stop(&self->dsp.base,args,kwds);
+}
+
+static PyObject * Between_out(Between *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Play((PyObject *)self,self->server,&self->dsp.base,args,kwds,1);
+}
+
+static PyObject * Between_setMul(Between *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject * Between_setAdd(Between *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject * Between_setSub(Between *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject * Between_setDiv(Between *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject * Between_multiply(Between *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject * Between_add(Between *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject * Between_sub(Between *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject * Between_div(Between *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject * Between_inplace_multiply(Between *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject * Between_inplace_add(Between *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject * Between_inplace_sub(Between *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject * Between_inplace_div(Between *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject * Between_get_mul(Between *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int Between_set_mul(Between *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = Between_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject * Between_get_add(Between *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int Between_set_add(Between *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = Between_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void Between_apply_input(void *object, double value, const asig_stream *source)
+{
+    utils_error(asig_between_set_input(object, value, source));
+}
+
+static PyObject * Between_setInput(Between *self, PyObject *arg)
+{
+
+    return Asig_SetParameter(arg, &self->input, Between_apply_input, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject * Between_get_input(Between *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->input, 0);
+}
+
+static int Between_set_input(Between *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete a utility processor control.");
+        return -1;
+    }
+
+    PyObject *result = Between_setInput(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void Between_apply_min(void *object, double value, const asig_stream *source)
+{
+    utils_error(asig_between_set_min(object, value, source));
+}
+
+static PyObject * Between_setMin(Between *self, PyObject *arg)
+{
+
+    return Asig_SetParameter(arg, &self->min, Between_apply_min, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject * Between_get_min(Between *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->min, self->dsp.min);
+}
+
+static int Between_set_min(Between *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete a utility processor control.");
+        return -1;
+    }
+
+    PyObject *result = Between_setMin(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void Between_apply_max(void *object, double value, const asig_stream *source)
+{
+    utils_error(asig_between_set_max(object, value, source));
+}
+
+static PyObject * Between_setMax(Between *self, PyObject *arg)
+{
+
+    return Asig_SetParameter(arg, &self->max, Between_apply_max, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject * Between_get_max(Between *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->max, self->dsp.max);
+}
+
+static int Between_set_max(Between *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete a utility processor control.");
+        return -1;
+    }
+
+    PyObject *result = Between_setMax(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject * Between_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+{
+    PyObject *arg_input = NULL;
+    PyObject *arg_min = NULL;
+    PyObject *arg_max = NULL;
+    PyObject *arg_mul = NULL;
+    PyObject *arg_add = NULL;
+    /* Accepted Python constructor keyword order. */
+    static char *keywords[] = {"input", "min", "max", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(
+        args,
+        kwds,
+        "O|OOOO",
+        keywords,
+        &arg_input,
+        &arg_min,
+        &arg_max,
+        &arg_mul,
+        &arg_add
+    ))
+    {
         return NULL;
+    }
 
-    self->min = PyFloat_FromDouble(0.0);
-    self->max = PyFloat_FromDouble(1.0);
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
-    self->modebuffer[2] = 0;
-    self->modebuffer[3] = 0;
+    Between *self = (Between *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        return NULL;
+    }
 
-    INIT_OBJECT_COMMON
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Between_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(Between_setProcMode);
-
-    static char *kwlist[] = {"input", "min", "max", "mul", "add", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "O|OOOO", kwlist, &inputtmp, &mintmp, &maxtmp, &multmp, &addtmp)) {
+    INIT_OBJECT_COMMON_DSP
+    if (utils_error(asig_between_init_from_server(&self->dsp, &((Server *)self->server)->dsp, NULL)) < 0)
+    {
         Py_DECREF(self);
         return NULL;
     }
 
-    INIT_INPUT_STREAM
-
-    if (mintmp)
+    if (arg_input)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMin", mintmp);
+        PyObject *result = Between_setInput(self, arg_input);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
     }
 
-    if (maxtmp)
+    if (arg_min)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMax", maxtmp);
+        PyObject *result = Between_setMin(self, arg_min);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
     }
 
-    if (multmp)
+    if (arg_max)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
+        PyObject *result = Between_setMax(self, arg_max);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
     }
 
-    if (addtmp)
+    if (arg_mul)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
+        PyObject *result = Between_setMul(self, arg_mul);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
     }
 
+    if (arg_add)
+    {
+        PyObject *result = Between_setAdd(self, arg_add);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
+    }
+
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Between_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
-
-    (*self->mode_func_ptr)(self);
 
     return (PyObject *)self;
 }
 
-static PyObject * Between_getServer(Between* self) { GET_SERVER };
-static PyObject * Between_getStream(Between* self) { GET_STREAM };
-static PyObject * Between_setMul(Between *self, PyObject *arg) { SET_MUL };
-static PyObject * Between_setAdd(Between *self, PyObject *arg) { SET_ADD };
-static PyObject * Between_setSub(Between *self, PyObject *arg) { SET_SUB };
-static PyObject * Between_setDiv(Between *self, PyObject *arg) { SET_DIV };
-
-static PyObject * Between_play(Between *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * Between_out(Between *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * Between_stop(Between *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * Between_multiply(Between *self, PyObject *arg) { MULTIPLY };
-static PyObject * Between_inplace_multiply(Between *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * Between_add(Between *self, PyObject *arg) { ADD };
-static PyObject * Between_inplace_add(Between *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * Between_sub(Between *self, PyObject *arg) { SUB };
-static PyObject * Between_inplace_sub(Between *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * Between_div(Between *self, PyObject *arg) { DIV };
-static PyObject * Between_inplace_div(Between *self, PyObject *arg) { INPLACE_DIV };
-
-static PyObject * Between_setMin(Between *self, PyObject *arg) { SET_PARAM(self->min, self->min_stream, 2); }
-static PyObject * Between_setMax(Between *self, PyObject *arg) { SET_PARAM(self->max, self->max_stream, 3); }
-
-static PyMemberDef Between_members[] =
+/* Checked native-backed source and arithmetic controls. */
+static PyGetSetDef Between_getset[] =
 {
-    {"server", T_OBJECT_EX, offsetof(Between, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(Between, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(Between, input), 0, "Input sound object."},
-    {"min", T_OBJECT_EX, offsetof(Between, min), 0, "Minimum possible value."},
-    {"max", T_OBJECT_EX, offsetof(Between, max), 0, "Maximum possible value."},
-    {"mul", T_OBJECT_EX, offsetof(Between, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(Between, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
+    {"input", (getter)Between_get_input, (setter)Between_set_input, NULL, NULL},
+    {"min", (getter)Between_get_min, (setter)Between_set_min, NULL, NULL},
+    {"max", (getter)Between_get_max, (setter)Between_set_max, NULL, NULL},
+    {"mul", (getter)Between_get_mul, (setter)Between_set_mul, NULL, NULL},
+    {"add", (getter)Between_get_add, (setter)Between_set_add, NULL, NULL},
+    {NULL}
 };
 
+/* Python type metadata for Between_members. */
+static PyMemberDef Between_members[] =
+{
+    {"server", T_OBJECT_EX, offsetof(Between, server), READONLY, "Pyo server."},
+    {"stream", T_OBJECT_EX, offsetof(Between, stream), READONLY, "Stream object."},
+    {NULL}  /*Sentinel */
+};
+
+/* Python type metadata for Between_methods. */
 static PyMethodDef Between_methods[] =
 {
     {"getServer", (PyCFunction)Between_getServer, METH_NOARGS, "Returns server object."},
@@ -2230,13 +3373,17 @@ static PyMethodDef Between_methods[] =
     {"setAdd", (PyCFunction)Between_setAdd, METH_O, "Sets oscillator add factor."},
     {"setSub", (PyCFunction)Between_setSub, METH_O, "Sets inverse add factor."},
     {"setDiv", (PyCFunction)Between_setDiv, METH_O, "Sets inverse mul factor."},
-    {NULL}  /* Sentinel */
+    {NULL}  /*Sentinel */
 };
 
+/* Python type metadata for BetweenType_slots. */
 static PyType_Slot BetweenType_slots[] =
 {
     {Py_tp_dealloc, Between_dealloc},
-    {Py_tp_doc, "Between objects. Outputs a trig if signal is between min and max values."},
+    {
+        Py_tp_doc, "Between objects. Outputs a trig if signal is between min and max values."
+    }
+    ,
     {Py_tp_traverse, Between_traverse},
     {Py_tp_clear, Between_clear},
     {Py_tp_methods, Between_methods},
@@ -2249,10 +3396,12 @@ static PyType_Slot BetweenType_slots[] =
     {Py_nb_inplace_subtract, Between_inplace_sub},
     {Py_nb_inplace_multiply, Between_inplace_multiply},
     {Py_nb_inplace_true_divide, Between_inplace_div},
+    {Py_tp_getset, Between_getset},
     {Py_tp_new, Between_new},
     {0, NULL}
 };
 
+/* Python type metadata for BetweenType_spec. */
 static PyType_Spec BetweenType_spec =
 {
     "_pyo.Between_base",
@@ -2262,207 +3411,350 @@ static PyType_Spec BetweenType_spec =
     BetweenType_slots
 };
 
-PyTypeObject *
-PyoCreateBetweenType(PyObject *module)
+PyTypeObject * PyoCreateBetweenType(PyObject *module)
 {
+
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &BetweenType_spec, NULL);
 }
-
 
 /************/
 /* Denorm */
 /************/
-#ifndef USE_DOUBLE
-#define DENORM_RAND  ((MYFLT) ((pyorand()/((MYFLT)(PYO_RAND_MAX)*0.5+1) - 1.0) * (MYFLT)(1.0e-24)))
-#else
-#define DENORM_RAND  ((MYFLT) ((pyorand()/((MYFLT)(PYO_RAND_MAX)*0.5+1) - 1.0) * (MYFLT)(1.0e-60)))
-#endif
-
+/* Python provider ownership around native Denorm state. */
 typedef struct
 {
-    pyo_audio_HEAD
-    PyObject *input;
-    Stream *input_stream;
-    int modebuffer[2]; // need at least 2 slots for mul & add
+    asig_audio_HEAD
+    AsigParameter input;
+    asig_denorm dsp;
 } Denorm;
 
-static void
-Denorm_filters(Denorm *self)
+static void Denorm_compute(Denorm *self)
 {
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        self->data[i] = in[i] + DENORM_RAND;
-    }
+    asig_denorm_process(&self->dsp);
 }
 
-static void Denorm_postprocessing_ii(Denorm *self) { POST_PROCESSING_II };
-static void Denorm_postprocessing_ai(Denorm *self) { POST_PROCESSING_AI };
-static void Denorm_postprocessing_ia(Denorm *self) { POST_PROCESSING_IA };
-static void Denorm_postprocessing_aa(Denorm *self) { POST_PROCESSING_AA };
-static void Denorm_postprocessing_ireva(Denorm *self) { POST_PROCESSING_IREVA };
-static void Denorm_postprocessing_areva(Denorm *self) { POST_PROCESSING_AREVA };
-static void Denorm_postprocessing_revai(Denorm *self) { POST_PROCESSING_REVAI };
-static void Denorm_postprocessing_revaa(Denorm *self) { POST_PROCESSING_REVAA };
-static void Denorm_postprocessing_revareva(Denorm *self) { POST_PROCESSING_REVAREVA };
-
-static void
-Denorm_setProcMode(Denorm *self)
+static int Denorm_traverse(Denorm *self, visitproc visit, void *arg)
 {
-    int muladdmode;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->input.object);
+    Py_VISIT(self->input.stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
 
-    self->proc_func_ptr = PYO_AUDIO_CALLBACK(Denorm_filters);
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Denorm_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Denorm_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Denorm_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Denorm_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Denorm_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Denorm_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Denorm_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Denorm_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Denorm_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-Denorm_compute_next_data_frame(Denorm *self)
-{
-    (*self->proc_func_ptr)(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-Denorm_traverse(Denorm *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->input);
     return 0;
 }
 
-static int
-Denorm_clear(Denorm *self)
+static int Denorm_clear(Denorm *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->input);
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_denorm_destroy(&self->dsp);
+    Asig_ClearParameter(&self->input);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Py_CLEAR(self->server);
+
     return 0;
 }
 
-static void
-Denorm_dealloc(Denorm* self)
+static void Denorm_dealloc(Denorm *self)
 {
-    pyo_DEALLOC
+    pyo_GC_UNTRACK(self);
     Denorm_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-Denorm_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject * Denorm_getServer(Denorm *self)
 {
-    int i;
-    PyObject *inputtmp, *input_streamtmp, *multmp = NULL, *addtmp = NULL;
-    Denorm *self;
-    self = (Denorm *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    GET_SERVER
+}
+
+static PyObject * Denorm_getStream(Denorm *self)
+{
+    GET_STREAM
+}
+
+static PyObject * Denorm_play(Denorm *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Play((PyObject *)self,self->server,&self->dsp.base,args,kwds,0);
+}
+
+static PyObject * Denorm_stop(Denorm *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Stop(&self->dsp.base,args,kwds);
+}
+
+static PyObject * Denorm_out(Denorm *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Play((PyObject *)self,self->server,&self->dsp.base,args,kwds,1);
+}
+
+static PyObject * Denorm_setMul(Denorm *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject * Denorm_setAdd(Denorm *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject * Denorm_setSub(Denorm *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject * Denorm_setDiv(Denorm *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject * Denorm_multiply(Denorm *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject * Denorm_add(Denorm *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject * Denorm_sub(Denorm *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject * Denorm_div(Denorm *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject * Denorm_inplace_multiply(Denorm *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject * Denorm_inplace_add(Denorm *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject * Denorm_inplace_sub(Denorm *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject * Denorm_inplace_div(Denorm *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject * Denorm_get_mul(Denorm *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int Denorm_set_mul(Denorm *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = Denorm_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject * Denorm_get_add(Denorm *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int Denorm_set_add(Denorm *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = Denorm_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void Denorm_apply_input(void *object, double value, const asig_stream *source)
+{
+    utils_error(asig_denorm_set_input(object, value, source));
+}
+
+static PyObject * Denorm_setInput(Denorm *self, PyObject *arg)
+{
+
+    return Asig_SetParameter(arg, &self->input, Denorm_apply_input, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject * Denorm_get_input(Denorm *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->input, 0);
+}
+
+static int Denorm_set_input(Denorm *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete a utility processor control.");
+        return -1;
+    }
+
+    PyObject *result = Denorm_setInput(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject * Denorm_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+{
+    PyObject *arg_input = NULL;
+    PyObject *arg_mul = NULL;
+    PyObject *arg_add = NULL;
+    /* Accepted Python constructor keyword order. */
+    static char *keywords[] = {"input", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "O|OO", keywords, &arg_input, &arg_mul, &arg_add))
+    {
         return NULL;
+    }
 
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
+    Denorm *self = (Denorm *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        return NULL;
+    }
 
-    INIT_OBJECT_COMMON
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Denorm_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(Denorm_setProcMode);
-
-    static char *kwlist[] = {"input", "mul", "add", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "O|OO", kwlist, &inputtmp, &multmp, &addtmp)) {
+    INIT_OBJECT_COMMON_DSP
+    if (utils_error(asig_denorm_init_from_server(&self->dsp, &((Server *)self->server)->dsp, NULL)) < 0)
+    {
         Py_DECREF(self);
         return NULL;
     }
 
-    INIT_INPUT_STREAM
-
-    if (multmp)
+    if (arg_input)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
+        PyObject *result = Denorm_setInput(self, arg_input);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
     }
 
-    if (addtmp)
+    if (arg_mul)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
+        PyObject *result = Denorm_setMul(self, arg_mul);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
     }
 
-    PYO_ADD_STREAM_OR_RETURN_NULL(self);
+    if (arg_add)
+    {
+        PyObject *result = Denorm_setAdd(self, arg_add);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
+    }
+
+    PyoModuleState * state = PyoState_Get();
+    if (!state)
+    {
+        Py_DECREF(self);
+        return NULL;
+    }
 
     Server_generateSeed((Server *)self->server, DENORM_ID);
-
-    (*self->mode_func_ptr)(self);
+    asig_denorm_set_random_state(&self->dsp, &state->rand_seed);
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Denorm_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    PYO_ADD_STREAM_OR_RETURN_NULL(self);
 
     return (PyObject *)self;
 }
 
-static PyObject * Denorm_getServer(Denorm* self) { GET_SERVER };
-static PyObject * Denorm_getStream(Denorm* self) { GET_STREAM };
-static PyObject * Denorm_setMul(Denorm *self, PyObject *arg) { SET_MUL };
-static PyObject * Denorm_setAdd(Denorm *self, PyObject *arg) { SET_ADD };
-static PyObject * Denorm_setSub(Denorm *self, PyObject *arg) { SET_SUB };
-static PyObject * Denorm_setDiv(Denorm *self, PyObject *arg) { SET_DIV };
-
-static PyObject * Denorm_play(Denorm *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * Denorm_out(Denorm *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * Denorm_stop(Denorm *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * Denorm_multiply(Denorm *self, PyObject *arg) { MULTIPLY };
-static PyObject * Denorm_inplace_multiply(Denorm *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * Denorm_add(Denorm *self, PyObject *arg) { ADD };
-static PyObject * Denorm_inplace_add(Denorm *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * Denorm_sub(Denorm *self, PyObject *arg) { SUB };
-static PyObject * Denorm_inplace_sub(Denorm *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * Denorm_div(Denorm *self, PyObject *arg) { DIV };
-static PyObject * Denorm_inplace_div(Denorm *self, PyObject *arg) { INPLACE_DIV };
-
-static PyMemberDef Denorm_members[] =
+/* Checked native-backed source and arithmetic controls. */
+static PyGetSetDef Denorm_getset[] =
 {
-    {"server", T_OBJECT_EX, offsetof(Denorm, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(Denorm, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(Denorm, input), 0, "Input sound object."},
-    {"mul", T_OBJECT_EX, offsetof(Denorm, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(Denorm, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
+    {"input", (getter)Denorm_get_input, (setter)Denorm_set_input, NULL, NULL},
+    {"mul", (getter)Denorm_get_mul, (setter)Denorm_set_mul, NULL, NULL},
+    {"add", (getter)Denorm_get_add, (setter)Denorm_set_add, NULL, NULL},
+    {NULL}
 };
 
+/* Python type metadata for Denorm_members. */
+static PyMemberDef Denorm_members[] =
+{
+    {"server", T_OBJECT_EX, offsetof(Denorm, server), READONLY, "Pyo server."},
+    {"stream", T_OBJECT_EX, offsetof(Denorm, stream), READONLY, "Stream object."},
+    {NULL}  /*Sentinel */
+};
+
+/* Python type metadata for Denorm_methods. */
 static PyMethodDef Denorm_methods[] =
 {
     {"getServer", (PyCFunction)Denorm_getServer, METH_NOARGS, "Returns server object."},
@@ -2474,9 +3766,10 @@ static PyMethodDef Denorm_methods[] =
     {"setAdd", (PyCFunction)Denorm_setAdd, METH_O, "Sets oscillator add factor."},
     {"setSub", (PyCFunction)Denorm_setSub, METH_O, "Sets inverse add factor."},
     {"setDiv", (PyCFunction)Denorm_setDiv, METH_O, "Sets inverse mul factor."},
-    {NULL}  /* Sentinel */
+    {NULL}  /*Sentinel */
 };
 
+/* Python type metadata for DenormType_slots. */
 static PyType_Slot DenormType_slots[] =
 {
     {Py_tp_dealloc, Denorm_dealloc},
@@ -2493,10 +3786,12 @@ static PyType_Slot DenormType_slots[] =
     {Py_nb_inplace_subtract, Denorm_inplace_sub},
     {Py_nb_inplace_multiply, Denorm_inplace_multiply},
     {Py_nb_inplace_true_divide, Denorm_inplace_div},
+    {Py_tp_getset, Denorm_getset},
     {Py_tp_new, Denorm_new},
     {0, NULL}
 };
 
+/* Python type metadata for DenormType_spec. */
 static PyType_Spec DenormType_spec =
 {
     "_pyo.Denorm_base",
@@ -2506,216 +3801,341 @@ static PyType_Spec DenormType_spec =
     DenormType_slots
 };
 
-PyTypeObject *
-PyoCreateDenormType(PyObject *module)
+PyTypeObject * PyoCreateDenormType(PyObject *module)
 {
+
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &DenormType_spec, NULL);
 }
 
 /************/
 /* DBToA */
 /************/
+/* Python provider ownership around native DBToA state. */
 typedef struct
 {
-    pyo_audio_HEAD
-    PyObject *input;
-    Stream *input_stream;
-    MYFLT lastdb;
-    MYFLT currentamp;
-    int modebuffer[2]; // need at least 2 slots for mul & add
+    asig_audio_HEAD
+    AsigParameter input;
+    asig_db_to_a dsp;
 } DBToA;
 
-static void
-DBToA_process(DBToA *self)
+static void DBToA_compute(DBToA *self)
 {
-    int i;
-    MYFLT db;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        db = in[i];
-
-        if (db <= -120.0)
-        {
-            self->data[i] = self->currentamp = 0.0;
-            self->lastdb = -120.0;
-        }
-        else if (db != self->lastdb)
-        {
-            self->data[i] = self->currentamp = MYPOW(10.0, db * 0.05);
-            self->lastdb = db;
-        }
-        else
-            self->data[i] = self->currentamp;
-    }
+    asig_db_to_a_process(&self->dsp);
 }
 
-static void DBToA_postprocessing_ii(DBToA *self) { POST_PROCESSING_II };
-static void DBToA_postprocessing_ai(DBToA *self) { POST_PROCESSING_AI };
-static void DBToA_postprocessing_ia(DBToA *self) { POST_PROCESSING_IA };
-static void DBToA_postprocessing_aa(DBToA *self) { POST_PROCESSING_AA };
-static void DBToA_postprocessing_ireva(DBToA *self) { POST_PROCESSING_IREVA };
-static void DBToA_postprocessing_areva(DBToA *self) { POST_PROCESSING_AREVA };
-static void DBToA_postprocessing_revai(DBToA *self) { POST_PROCESSING_REVAI };
-static void DBToA_postprocessing_revaa(DBToA *self) { POST_PROCESSING_REVAA };
-static void DBToA_postprocessing_revareva(DBToA *self) { POST_PROCESSING_REVAREVA };
-
-static void
-DBToA_setProcMode(DBToA *self)
+static int DBToA_traverse(DBToA *self, visitproc visit, void *arg)
 {
-    int muladdmode;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->input.object);
+    Py_VISIT(self->input.stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
 
-    self->proc_func_ptr = PYO_AUDIO_CALLBACK(DBToA_process);
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(DBToA_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(DBToA_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(DBToA_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(DBToA_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(DBToA_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(DBToA_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(DBToA_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(DBToA_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(DBToA_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-DBToA_compute_next_data_frame(DBToA *self)
-{
-    (*self->proc_func_ptr)(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-DBToA_traverse(DBToA *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->input);
     return 0;
 }
 
-static int
-DBToA_clear(DBToA *self)
+static int DBToA_clear(DBToA *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->input);
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_db_to_a_destroy(&self->dsp);
+    Asig_ClearParameter(&self->input);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Py_CLEAR(self->server);
+
     return 0;
 }
 
-static void
-DBToA_dealloc(DBToA* self)
+static void DBToA_dealloc(DBToA *self)
 {
-    pyo_DEALLOC
+    pyo_GC_UNTRACK(self);
     DBToA_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-DBToA_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject * DBToA_getServer(DBToA *self)
 {
-    int i;
-    PyObject *inputtmp, *input_streamtmp, *multmp = NULL, *addtmp = NULL;
-    DBToA *self;
-    self = (DBToA *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    GET_SERVER
+}
+
+static PyObject * DBToA_getStream(DBToA *self)
+{
+    GET_STREAM
+}
+
+static PyObject * DBToA_play(DBToA *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Play((PyObject *)self,self->server,&self->dsp.base,args,kwds,0);
+}
+
+static PyObject * DBToA_stop(DBToA *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Stop(&self->dsp.base,args,kwds);
+}
+
+static PyObject * DBToA_out(DBToA *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Play((PyObject *)self,self->server,&self->dsp.base,args,kwds,1);
+}
+
+static PyObject * DBToA_setMul(DBToA *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject * DBToA_setAdd(DBToA *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject * DBToA_setSub(DBToA *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject * DBToA_setDiv(DBToA *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject * DBToA_multiply(DBToA *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject * DBToA_add(DBToA *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject * DBToA_sub(DBToA *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject * DBToA_div(DBToA *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject * DBToA_inplace_multiply(DBToA *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject * DBToA_inplace_add(DBToA *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject * DBToA_inplace_sub(DBToA *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject * DBToA_inplace_div(DBToA *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject * DBToA_get_mul(DBToA *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int DBToA_set_mul(DBToA *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = DBToA_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject * DBToA_get_add(DBToA *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int DBToA_set_add(DBToA *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = DBToA_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void DBToA_apply_input(void *object, double value, const asig_stream *source)
+{
+    utils_error(asig_db_to_a_set_input(object, value, source));
+}
+
+static PyObject * DBToA_setInput(DBToA *self, PyObject *arg)
+{
+
+    return Asig_SetParameter(arg, &self->input, DBToA_apply_input, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject * DBToA_get_input(DBToA *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->input, 0);
+}
+
+static int DBToA_set_input(DBToA *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete a utility processor control.");
+        return -1;
+    }
+
+    PyObject *result = DBToA_setInput(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject * DBToA_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+{
+    PyObject *arg_input = NULL;
+    PyObject *arg_mul = NULL;
+    PyObject *arg_add = NULL;
+    /* Accepted Python constructor keyword order. */
+    static char *keywords[] = {"input", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "O|OO", keywords, &arg_input, &arg_mul, &arg_add))
+    {
         return NULL;
+    }
 
-    self->lastdb = -120.0;
-    self->currentamp = MYPOW(10.0, self->lastdb * 0.05);
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
+    DBToA *self = (DBToA *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        return NULL;
+    }
 
-    INIT_OBJECT_COMMON
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(DBToA_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(DBToA_setProcMode);
-
-    static char *kwlist[] = {"input", "mul", "add", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "O|OO", kwlist, &inputtmp, &multmp, &addtmp)) {
+    INIT_OBJECT_COMMON_DSP
+    if (utils_error(asig_db_to_a_init_from_server(&self->dsp, &((Server *)self->server)->dsp, NULL)) < 0)
+    {
         Py_DECREF(self);
         return NULL;
     }
 
-    INIT_INPUT_STREAM
-
-    if (multmp)
+    if (arg_input)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
+        PyObject *result = DBToA_setInput(self, arg_input);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
     }
 
-    if (addtmp)
+    if (arg_mul)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
+        PyObject *result = DBToA_setMul(self, arg_mul);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
     }
 
+    if (arg_add)
+    {
+        PyObject *result = DBToA_setAdd(self, arg_add);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
+    }
+
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(DBToA_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
-
-    (*self->mode_func_ptr)(self);
 
     return (PyObject *)self;
 }
 
-static PyObject * DBToA_getServer(DBToA* self) { GET_SERVER };
-static PyObject * DBToA_getStream(DBToA* self) { GET_STREAM };
-static PyObject * DBToA_setMul(DBToA *self, PyObject *arg) { SET_MUL };
-static PyObject * DBToA_setAdd(DBToA *self, PyObject *arg) { SET_ADD };
-static PyObject * DBToA_setSub(DBToA *self, PyObject *arg) { SET_SUB };
-static PyObject * DBToA_setDiv(DBToA *self, PyObject *arg) { SET_DIV };
-
-static PyObject * DBToA_play(DBToA *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * DBToA_out(DBToA *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * DBToA_stop(DBToA *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * DBToA_multiply(DBToA *self, PyObject *arg) { MULTIPLY };
-static PyObject * DBToA_inplace_multiply(DBToA *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * DBToA_add(DBToA *self, PyObject *arg) { ADD };
-static PyObject * DBToA_inplace_add(DBToA *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * DBToA_sub(DBToA *self, PyObject *arg) { SUB };
-static PyObject * DBToA_inplace_sub(DBToA *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * DBToA_div(DBToA *self, PyObject *arg) { DIV };
-static PyObject * DBToA_inplace_div(DBToA *self, PyObject *arg) { INPLACE_DIV };
-
-static PyMemberDef DBToA_members[] =
+/* Checked native-backed source and arithmetic controls. */
+static PyGetSetDef DBToA_getset[] =
 {
-    {"server", T_OBJECT_EX, offsetof(DBToA, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(DBToA, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(DBToA, input), 0, "Input sound object."},
-    {"mul", T_OBJECT_EX, offsetof(DBToA, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(DBToA, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
+    {"input", (getter)DBToA_get_input, (setter)DBToA_set_input, NULL, NULL},
+    {"mul", (getter)DBToA_get_mul, (setter)DBToA_set_mul, NULL, NULL},
+    {"add", (getter)DBToA_get_add, (setter)DBToA_set_add, NULL, NULL},
+    {NULL}
 };
 
+/* Python type metadata for DBToA_members. */
+static PyMemberDef DBToA_members[] =
+{
+    {"server", T_OBJECT_EX, offsetof(DBToA, server), READONLY, "Pyo server."},
+    {"stream", T_OBJECT_EX, offsetof(DBToA, stream), READONLY, "Stream object."},
+    {NULL}  /*Sentinel */
+};
+
+/* Python type metadata for DBToA_methods. */
 static PyMethodDef DBToA_methods[] =
 {
     {"getServer", (PyCFunction)DBToA_getServer, METH_NOARGS, "Returns server object."},
@@ -2727,9 +4147,10 @@ static PyMethodDef DBToA_methods[] =
     {"setAdd", (PyCFunction)DBToA_setAdd, METH_O, "Sets oscillator add factor."},
     {"setSub", (PyCFunction)DBToA_setSub, METH_O, "Sets inverse add factor."},
     {"setDiv", (PyCFunction)DBToA_setDiv, METH_O, "Sets inverse mul factor."},
-    {NULL}  /* Sentinel */
+    {NULL}  /*Sentinel */
 };
 
+/* Python type metadata for DBToAType_slots. */
 static PyType_Slot DBToAType_slots[] =
 {
     {Py_tp_dealloc, DBToA_dealloc},
@@ -2746,10 +4167,12 @@ static PyType_Slot DBToAType_slots[] =
     {Py_nb_inplace_subtract, DBToA_inplace_sub},
     {Py_nb_inplace_multiply, DBToA_inplace_multiply},
     {Py_nb_inplace_true_divide, DBToA_inplace_div},
+    {Py_tp_getset, DBToA_getset},
     {Py_tp_new, DBToA_new},
     {0, NULL}
 };
 
+/* Python type metadata for DBToAType_spec. */
 static PyType_Spec DBToAType_spec =
 {
     "_pyo.DBToA_base",
@@ -2759,216 +4182,341 @@ static PyType_Spec DBToAType_spec =
     DBToAType_slots
 };
 
-PyTypeObject *
-PyoCreateDBToAType(PyObject *module)
+PyTypeObject * PyoCreateDBToAType(PyObject *module)
 {
+
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &DBToAType_spec, NULL);
 }
 
 /************/
 /* AToDB */
 /************/
+/* Python provider ownership around native AToDB state. */
 typedef struct
 {
-    pyo_audio_HEAD
-    PyObject *input;
-    Stream *input_stream;
-    MYFLT lastamp;
-    MYFLT currentdb;
-    int modebuffer[2]; // need at least 2 slots for mul & add
+    asig_audio_HEAD
+    AsigParameter input;
+    asig_a_to_db dsp;
 } AToDB;
 
-static void
-AToDB_process(AToDB *self)
+static void AToDB_compute(AToDB *self)
 {
-    int i;
-    MYFLT amp;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        amp = in[i];
-
-        if (amp <= 0.000001)
-        {
-            self->data[i] = self->currentdb = -120.0;
-            self->lastamp = 0.000001;
-        }
-        else if (amp != self->lastamp)
-        {
-            self->data[i] = self->currentdb = 20.0 * MYLOG10(amp);
-            self->lastamp = amp;
-        }
-        else
-            self->data[i] = self->currentdb;
-    }
+    asig_a_to_db_process(&self->dsp);
 }
 
-static void AToDB_postprocessing_ii(AToDB *self) { POST_PROCESSING_II };
-static void AToDB_postprocessing_ai(AToDB *self) { POST_PROCESSING_AI };
-static void AToDB_postprocessing_ia(AToDB *self) { POST_PROCESSING_IA };
-static void AToDB_postprocessing_aa(AToDB *self) { POST_PROCESSING_AA };
-static void AToDB_postprocessing_ireva(AToDB *self) { POST_PROCESSING_IREVA };
-static void AToDB_postprocessing_areva(AToDB *self) { POST_PROCESSING_AREVA };
-static void AToDB_postprocessing_revai(AToDB *self) { POST_PROCESSING_REVAI };
-static void AToDB_postprocessing_revaa(AToDB *self) { POST_PROCESSING_REVAA };
-static void AToDB_postprocessing_revareva(AToDB *self) { POST_PROCESSING_REVAREVA };
-
-static void
-AToDB_setProcMode(AToDB *self)
+static int AToDB_traverse(AToDB *self, visitproc visit, void *arg)
 {
-    int muladdmode;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->input.object);
+    Py_VISIT(self->input.stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
 
-    self->proc_func_ptr = PYO_AUDIO_CALLBACK(AToDB_process);
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(AToDB_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(AToDB_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(AToDB_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(AToDB_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(AToDB_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(AToDB_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(AToDB_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(AToDB_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(AToDB_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-AToDB_compute_next_data_frame(AToDB *self)
-{
-    (*self->proc_func_ptr)(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-AToDB_traverse(AToDB *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->input);
     return 0;
 }
 
-static int
-AToDB_clear(AToDB *self)
+static int AToDB_clear(AToDB *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->input);
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_a_to_db_destroy(&self->dsp);
+    Asig_ClearParameter(&self->input);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Py_CLEAR(self->server);
+
     return 0;
 }
 
-static void
-AToDB_dealloc(AToDB* self)
+static void AToDB_dealloc(AToDB *self)
 {
-    pyo_DEALLOC
+    pyo_GC_UNTRACK(self);
     AToDB_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-AToDB_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject * AToDB_getServer(AToDB *self)
 {
-    int i;
-    PyObject *inputtmp, *input_streamtmp, *multmp = NULL, *addtmp = NULL;
-    AToDB *self;
-    self = (AToDB *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    GET_SERVER
+}
+
+static PyObject * AToDB_getStream(AToDB *self)
+{
+    GET_STREAM
+}
+
+static PyObject * AToDB_play(AToDB *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Play((PyObject *)self,self->server,&self->dsp.base,args,kwds,0);
+}
+
+static PyObject * AToDB_stop(AToDB *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Stop(&self->dsp.base,args,kwds);
+}
+
+static PyObject * AToDB_out(AToDB *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Play((PyObject *)self,self->server,&self->dsp.base,args,kwds,1);
+}
+
+static PyObject * AToDB_setMul(AToDB *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject * AToDB_setAdd(AToDB *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject * AToDB_setSub(AToDB *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject * AToDB_setDiv(AToDB *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject * AToDB_multiply(AToDB *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject * AToDB_add(AToDB *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject * AToDB_sub(AToDB *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject * AToDB_div(AToDB *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject * AToDB_inplace_multiply(AToDB *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject * AToDB_inplace_add(AToDB *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject * AToDB_inplace_sub(AToDB *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject * AToDB_inplace_div(AToDB *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject * AToDB_get_mul(AToDB *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int AToDB_set_mul(AToDB *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = AToDB_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject * AToDB_get_add(AToDB *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int AToDB_set_add(AToDB *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = AToDB_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void AToDB_apply_input(void *object, double value, const asig_stream *source)
+{
+    utils_error(asig_a_to_db_set_input(object, value, source));
+}
+
+static PyObject * AToDB_setInput(AToDB *self, PyObject *arg)
+{
+
+    return Asig_SetParameter(arg, &self->input, AToDB_apply_input, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject * AToDB_get_input(AToDB *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->input, 0);
+}
+
+static int AToDB_set_input(AToDB *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete a utility processor control.");
+        return -1;
+    }
+
+    PyObject *result = AToDB_setInput(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject * AToDB_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+{
+    PyObject *arg_input = NULL;
+    PyObject *arg_mul = NULL;
+    PyObject *arg_add = NULL;
+    /* Accepted Python constructor keyword order. */
+    static char *keywords[] = {"input", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "O|OO", keywords, &arg_input, &arg_mul, &arg_add))
+    {
         return NULL;
+    }
 
-    self->lastamp = 0.000001;
-    self->currentdb = 20.0 * MYLOG10(self->lastamp);
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
+    AToDB *self = (AToDB *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        return NULL;
+    }
 
-    INIT_OBJECT_COMMON
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(AToDB_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(AToDB_setProcMode);
-
-    static char *kwlist[] = {"input", "mul", "add", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "O|OO", kwlist, &inputtmp, &multmp, &addtmp)) {
+    INIT_OBJECT_COMMON_DSP
+    if (utils_error(asig_a_to_db_init_from_server(&self->dsp, &((Server *)self->server)->dsp, NULL)) < 0)
+    {
         Py_DECREF(self);
         return NULL;
     }
 
-    INIT_INPUT_STREAM
-
-    if (multmp)
+    if (arg_input)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
+        PyObject *result = AToDB_setInput(self, arg_input);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
     }
 
-    if (addtmp)
+    if (arg_mul)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
+        PyObject *result = AToDB_setMul(self, arg_mul);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
     }
 
+    if (arg_add)
+    {
+        PyObject *result = AToDB_setAdd(self, arg_add);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
+    }
+
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(AToDB_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
-
-    (*self->mode_func_ptr)(self);
 
     return (PyObject *)self;
 }
 
-static PyObject * AToDB_getServer(AToDB* self) { GET_SERVER };
-static PyObject * AToDB_getStream(AToDB* self) { GET_STREAM };
-static PyObject * AToDB_setMul(AToDB *self, PyObject *arg) { SET_MUL };
-static PyObject * AToDB_setAdd(AToDB *self, PyObject *arg) { SET_ADD };
-static PyObject * AToDB_setSub(AToDB *self, PyObject *arg) { SET_SUB };
-static PyObject * AToDB_setDiv(AToDB *self, PyObject *arg) { SET_DIV };
-
-static PyObject * AToDB_play(AToDB *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * AToDB_out(AToDB *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * AToDB_stop(AToDB *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * AToDB_multiply(AToDB *self, PyObject *arg) { MULTIPLY };
-static PyObject * AToDB_inplace_multiply(AToDB *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * AToDB_add(AToDB *self, PyObject *arg) { ADD };
-static PyObject * AToDB_inplace_add(AToDB *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * AToDB_sub(AToDB *self, PyObject *arg) { SUB };
-static PyObject * AToDB_inplace_sub(AToDB *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * AToDB_div(AToDB *self, PyObject *arg) { DIV };
-static PyObject * AToDB_inplace_div(AToDB *self, PyObject *arg) { INPLACE_DIV };
-
-static PyMemberDef AToDB_members[] =
+/* Checked native-backed source and arithmetic controls. */
+static PyGetSetDef AToDB_getset[] =
 {
-    {"server", T_OBJECT_EX, offsetof(AToDB, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(AToDB, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(AToDB, input), 0, "Input sound object."},
-    {"mul", T_OBJECT_EX, offsetof(AToDB, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(AToDB, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
+    {"input", (getter)AToDB_get_input, (setter)AToDB_set_input, NULL, NULL},
+    {"mul", (getter)AToDB_get_mul, (setter)AToDB_set_mul, NULL, NULL},
+    {"add", (getter)AToDB_get_add, (setter)AToDB_set_add, NULL, NULL},
+    {NULL}
 };
 
+/* Python type metadata for AToDB_members. */
+static PyMemberDef AToDB_members[] =
+{
+    {"server", T_OBJECT_EX, offsetof(AToDB, server), READONLY, "Pyo server."},
+    {"stream", T_OBJECT_EX, offsetof(AToDB, stream), READONLY, "Stream object."},
+    {NULL}  /*Sentinel */
+};
+
+/* Python type metadata for AToDB_methods. */
 static PyMethodDef AToDB_methods[] =
 {
     {"getServer", (PyCFunction)AToDB_getServer, METH_NOARGS, "Returns server object."},
@@ -2980,9 +4528,10 @@ static PyMethodDef AToDB_methods[] =
     {"setAdd", (PyCFunction)AToDB_setAdd, METH_O, "Sets oscillator add factor."},
     {"setSub", (PyCFunction)AToDB_setSub, METH_O, "Sets inverse add factor."},
     {"setDiv", (PyCFunction)AToDB_setDiv, METH_O, "Sets inverse mul factor."},
-    {NULL}  /* Sentinel */
+    {NULL}  /*Sentinel */
 };
 
+/* Python type metadata for AToDBType_slots. */
 static PyType_Slot AToDBType_slots[] =
 {
     {Py_tp_dealloc, AToDB_dealloc},
@@ -2999,10 +4548,12 @@ static PyType_Slot AToDBType_slots[] =
     {Py_nb_inplace_subtract, AToDB_inplace_sub},
     {Py_nb_inplace_multiply, AToDB_inplace_multiply},
     {Py_nb_inplace_true_divide, AToDB_inplace_div},
+    {Py_tp_getset, AToDB_getset},
     {Py_tp_new, AToDB_new},
     {0, NULL}
 };
 
+/* Python type metadata for AToDBType_spec. */
 static PyType_Spec AToDBType_spec =
 {
     "_pyo.AToDB_base",
@@ -3012,404 +4563,634 @@ static PyType_Spec AToDBType_spec =
     AToDBType_slots
 };
 
-PyTypeObject *
-PyoCreateAToDBType(PyObject *module)
+PyTypeObject * PyoCreateAToDBType(PyObject *module)
 {
+
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &AToDBType_spec, NULL);
 }
 
 /*********************************************************************************************/
 /* Scale ********************************************************************************/
 /*********************************************************************************************/
+/* Python provider ownership around native Scale state. */
 typedef struct
 {
-    pyo_audio_HEAD
-    PyObject *input;
-    Stream *input_stream;
-    PyObject *inmin;
-    Stream *inmin_stream;
-    PyObject *inmax;
-    Stream *inmax_stream;
-    PyObject *outmin;
-    Stream *outmin_stream;
-    PyObject *outmax;
-    Stream *outmax_stream;
-    PyObject *exp;
-    Stream *exp_stream;
-    int modebuffer[7]; // need at least 2 slots for mul & add
+    asig_audio_HEAD
+    AsigParameter input;
+    AsigParameter inmin;
+    AsigParameter inmax;
+    AsigParameter outmin;
+    AsigParameter outmax;
+    AsigParameter exp;
+    asig_scale dsp;
 } Scale;
 
-static MYFLT
-_scale_clip(MYFLT x, MYFLT min, MYFLT max)
+static void Scale_compute(Scale *self)
 {
-    if (x < min)
-        return min;
-    else if (x > max)
-        return max;
-    else
-        return x;
+    asig_scale_process(&self->dsp);
 }
 
-static void
-Scale_generate(Scale *self)
+static int Scale_traverse(Scale *self, visitproc visit, void *arg)
 {
-    int i, inrev, outrev;
-    MYFLT tmp, inrange, outrange, normin;
-    MYFLT inmin, inmax, outmin, outmax, exp;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->input.object);
+    Py_VISIT(self->input.stream);
+    Py_VISIT(self->inmin.object);
+    Py_VISIT(self->inmin.stream);
+    Py_VISIT(self->inmax.object);
+    Py_VISIT(self->inmax.stream);
+    Py_VISIT(self->outmin.object);
+    Py_VISIT(self->outmin.stream);
+    Py_VISIT(self->outmax.object);
+    Py_VISIT(self->outmax.stream);
+    Py_VISIT(self->exp.object);
+    Py_VISIT(self->exp.stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
 
-    if (self->modebuffer[2] == 0)
-        inmin = PyFloat_AS_DOUBLE(self->inmin);
-    else
-        inmin = Stream_getData((Stream *)self->inmin_stream)[0];
-
-    if (self->modebuffer[3] == 0)
-        inmax = PyFloat_AS_DOUBLE(self->inmax);
-    else
-        inmax = Stream_getData((Stream *)self->inmax_stream)[0];
-
-    if (inmin < inmax)
-    {
-        inrev = 0;
-    }
-    else
-    {
-        tmp = inmin;
-        inmin = inmax;
-        inmax = tmp;
-        inrev = 1;
-    }
-
-    inrange = inmax - inmin;
-
-    if (self->modebuffer[4] == 0)
-        outmin = PyFloat_AS_DOUBLE(self->outmin);
-    else
-        outmin = Stream_getData((Stream *)self->outmin_stream)[0];
-
-    if (self->modebuffer[5] == 0)
-        outmax = PyFloat_AS_DOUBLE(self->outmax);
-    else
-        outmax = Stream_getData((Stream *)self->outmax_stream)[0];
-
-    if (outmin < outmax)
-    {
-        outrev = 0;
-    }
-    else
-    {
-        tmp = outmin;
-        outmin = outmax;
-        outmax = tmp;
-        outrev = 1;
-    }
-
-    outrange = outmax - outmin;
-
-    if (self->modebuffer[6] == 0)
-        exp = PyFloat_AS_DOUBLE(self->exp);
-    else
-        exp = Stream_getData((Stream *)self->exp_stream)[0];
-
-    if (exp < 0.0)
-        exp = 0.0;
-
-    /* Handle case where input or output range equal 0 */
-    if (inrange == 0.0 || outrange == 0.0)
-    {
-        for (i = 0; i < self->bufsize; i++)
-        {
-            self->data[i] = outmin;
-        }
-    }
-    /* Linear scaling */
-    else if (exp == 1.0)
-    {
-        if (inrev == 0 && outrev == 0)
-        {
-            for (i = 0; i < self->bufsize; i++)
-            {
-                normin = (_scale_clip(in[i], inmin, inmax) - inmin) / inrange;
-                self->data[i] = normin * outrange + outmin;
-            }
-        }
-        else if (inrev == 1 && outrev == 0)
-        {
-            for (i = 0; i < self->bufsize; i++)
-            {
-                normin = 1.0 - ((_scale_clip(in[i], inmin, inmax) - inmin) / inrange);
-                self->data[i] = normin * outrange + outmin;
-            }
-        }
-        else if (inrev == 0 && outrev == 1)
-        {
-            for (i = 0; i < self->bufsize; i++)
-            {
-                normin = (_scale_clip(in[i], inmin, inmax) - inmin) / inrange;
-                self->data[i] = outmax - (normin * outrange);
-            }
-        }
-        else if (inrev == 1 && outrev == 1)
-        {
-            for (i = 0; i < self->bufsize; i++)
-            {
-                normin = 1.0 - ((_scale_clip(in[i], inmin, inmax) - inmin) / inrange);
-                self->data[i] = outmax - (normin * outrange);
-            }
-        }
-    }
-    /* Exponential scaling */
-    else
-    {
-        if (inrev == 0 && outrev == 0)
-        {
-            for (i = 0; i < self->bufsize; i++)
-            {
-                normin = MYPOW((_scale_clip(in[i], inmin, inmax) - inmin) / inrange, exp);
-                self->data[i] = normin * outrange + outmin;
-            }
-        }
-        else if (inrev == 1 && outrev == 0)
-        {
-            for (i = 0; i < self->bufsize; i++)
-            {
-                normin = MYPOW(1.0 - ((_scale_clip(in[i], inmin, inmax) - inmin) / inrange), exp);
-                self->data[i] = normin * outrange + outmin;
-            }
-        }
-        else if (inrev == 0 && outrev == 1)
-        {
-            for (i = 0; i < self->bufsize; i++)
-            {
-                normin = MYPOW((_scale_clip(in[i], inmin, inmax) - inmin) / inrange, exp);
-                self->data[i] = outmax - (normin * outrange);
-            }
-        }
-        else if (inrev == 1 && outrev == 1)
-        {
-            for (i = 0; i < self->bufsize; i++)
-            {
-                normin = MYPOW(1.0 - ((_scale_clip(in[i], inmin, inmax) - inmin) / inrange), exp);
-                self->data[i] = outmax - (normin * outrange);
-            }
-        }
-    }
-}
-
-static void Scale_postprocessing_ii(Scale *self) { POST_PROCESSING_II };
-static void Scale_postprocessing_ai(Scale *self) { POST_PROCESSING_AI };
-static void Scale_postprocessing_ia(Scale *self) { POST_PROCESSING_IA };
-static void Scale_postprocessing_aa(Scale *self) { POST_PROCESSING_AA };
-static void Scale_postprocessing_ireva(Scale *self) { POST_PROCESSING_IREVA };
-static void Scale_postprocessing_areva(Scale *self) { POST_PROCESSING_AREVA };
-static void Scale_postprocessing_revai(Scale *self) { POST_PROCESSING_REVAI };
-static void Scale_postprocessing_revaa(Scale *self) { POST_PROCESSING_REVAA };
-static void Scale_postprocessing_revareva(Scale *self) { POST_PROCESSING_REVAREVA };
-
-static void
-Scale_setProcMode(Scale *self)
-{
-    int muladdmode;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
-
-    self->proc_func_ptr = PYO_AUDIO_CALLBACK(Scale_generate);
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Scale_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Scale_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Scale_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Scale_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Scale_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Scale_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Scale_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Scale_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Scale_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-Scale_compute_next_data_frame(Scale *self)
-{
-    (*self->proc_func_ptr)(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-Scale_traverse(Scale *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->input);
-    Py_VISIT(self->inmin);
-    Py_VISIT(self->inmax);
-    Py_VISIT(self->outmin);
-    Py_VISIT(self->outmax);
-    Py_VISIT(self->exp);
     return 0;
 }
 
-static int
-Scale_clear(Scale *self)
+static int Scale_clear(Scale *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->input);
-    Py_CLEAR(self->inmin);
-    Py_CLEAR(self->inmax);
-    Py_CLEAR(self->outmin);
-    Py_CLEAR(self->outmax);
-    Py_CLEAR(self->exp);
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_scale_destroy(&self->dsp);
+    Asig_ClearParameter(&self->input);
+    Asig_ClearParameter(&self->inmin);
+    Asig_ClearParameter(&self->inmax);
+    Asig_ClearParameter(&self->outmin);
+    Asig_ClearParameter(&self->outmax);
+    Asig_ClearParameter(&self->exp);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Py_CLEAR(self->server);
+
     return 0;
 }
 
-static void
-Scale_dealloc(Scale* self)
+static void Scale_dealloc(Scale *self)
 {
-    pyo_DEALLOC
+    pyo_GC_UNTRACK(self);
     Scale_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-Scale_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject * Scale_getServer(Scale *self)
 {
-    int i;
-    PyObject *inputtmp, *input_streamtmp, *inmintmp = NULL, *inmaxtmp = NULL, *outmintmp = NULL, *outmaxtmp = NULL, *exptmp = NULL, *multmp = NULL, *addtmp = NULL;
-    Scale *self;
-    self = (Scale *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    GET_SERVER
+}
+
+static PyObject * Scale_getStream(Scale *self)
+{
+    GET_STREAM
+}
+
+static PyObject * Scale_play(Scale *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Play((PyObject *)self,self->server,&self->dsp.base,args,kwds,0);
+}
+
+static PyObject * Scale_stop(Scale *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Stop(&self->dsp.base,args,kwds);
+}
+
+static PyObject * Scale_out(Scale *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Play((PyObject *)self,self->server,&self->dsp.base,args,kwds,1);
+}
+
+static PyObject * Scale_setMul(Scale *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject * Scale_setAdd(Scale *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject * Scale_setSub(Scale *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject * Scale_setDiv(Scale *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject * Scale_multiply(Scale *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject * Scale_add(Scale *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject * Scale_sub(Scale *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject * Scale_div(Scale *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject * Scale_inplace_multiply(Scale *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject * Scale_inplace_add(Scale *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject * Scale_inplace_sub(Scale *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject * Scale_inplace_div(Scale *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject * Scale_get_mul(Scale *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int Scale_set_mul(Scale *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = Scale_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject * Scale_get_add(Scale *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int Scale_set_add(Scale *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = Scale_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void Scale_apply_input(void *object, double value, const asig_stream *source)
+{
+    utils_error(asig_scale_set_input(object, value, source));
+}
+
+static PyObject * Scale_setInput(Scale *self, PyObject *arg)
+{
+
+    return Asig_SetParameter(arg, &self->input, Scale_apply_input, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject * Scale_get_input(Scale *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->input, 0);
+}
+
+static int Scale_set_input(Scale *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete a utility processor control.");
+        return -1;
+    }
+
+    PyObject *result = Scale_setInput(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void Scale_apply_inmin(void *object, double value, const asig_stream *source)
+{
+    utils_error(asig_scale_set_in_min(object, value, source));
+}
+
+static PyObject * Scale_setInMin(Scale *self, PyObject *arg)
+{
+
+    return Asig_SetParameter(arg, &self->inmin, Scale_apply_inmin, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject * Scale_get_inmin(Scale *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->inmin, self->dsp.in_min);
+}
+
+static int Scale_set_inmin(Scale *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete a utility processor control.");
+        return -1;
+    }
+
+    PyObject *result = Scale_setInMin(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void Scale_apply_inmax(void *object, double value, const asig_stream *source)
+{
+    utils_error(asig_scale_set_in_max(object, value, source));
+}
+
+static PyObject * Scale_setInMax(Scale *self, PyObject *arg)
+{
+
+    return Asig_SetParameter(arg, &self->inmax, Scale_apply_inmax, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject * Scale_get_inmax(Scale *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->inmax, self->dsp.in_max);
+}
+
+static int Scale_set_inmax(Scale *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete a utility processor control.");
+        return -1;
+    }
+
+    PyObject *result = Scale_setInMax(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void Scale_apply_outmin(void *object, double value, const asig_stream *source)
+{
+    utils_error(asig_scale_set_out_min(object, value, source));
+}
+
+static PyObject * Scale_setOutMin(Scale *self, PyObject *arg)
+{
+
+    return Asig_SetParameter(arg, &self->outmin, Scale_apply_outmin, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject * Scale_get_outmin(Scale *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->outmin, self->dsp.out_min);
+}
+
+static int Scale_set_outmin(Scale *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete a utility processor control.");
+        return -1;
+    }
+
+    PyObject *result = Scale_setOutMin(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void Scale_apply_outmax(void *object, double value, const asig_stream *source)
+{
+    utils_error(asig_scale_set_out_max(object, value, source));
+}
+
+static PyObject * Scale_setOutMax(Scale *self, PyObject *arg)
+{
+
+    return Asig_SetParameter(arg, &self->outmax, Scale_apply_outmax, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject * Scale_get_outmax(Scale *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->outmax, self->dsp.out_max);
+}
+
+static int Scale_set_outmax(Scale *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete a utility processor control.");
+        return -1;
+    }
+
+    PyObject *result = Scale_setOutMax(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void Scale_apply_exp(void *object, double value, const asig_stream *source)
+{
+    utils_error(asig_scale_set_exp(object, value, source));
+}
+
+static PyObject * Scale_setExp(Scale *self, PyObject *arg)
+{
+
+    return Asig_SetParameter(arg, &self->exp, Scale_apply_exp, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject * Scale_get_exp(Scale *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->exp, self->dsp.exp);
+}
+
+static int Scale_set_exp(Scale *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete a utility processor control.");
+        return -1;
+    }
+
+    PyObject *result = Scale_setExp(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject * Scale_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+{
+    PyObject *arg_input = NULL;
+    PyObject *arg_inmin = NULL;
+    PyObject *arg_inmax = NULL;
+    PyObject *arg_outmin = NULL;
+    PyObject *arg_outmax = NULL;
+    PyObject *arg_exp = NULL;
+    PyObject *arg_mul = NULL;
+    PyObject *arg_add = NULL;
+    /* Accepted Python constructor keyword order. */
+    static char *keywords[] = {"input", "inmin", "inmax", "outmin", "outmax", "exp", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(
+        args,
+        kwds,
+        "O|OOOOOOO",
+        keywords,
+        &arg_input,
+        &arg_inmin,
+        &arg_inmax,
+        &arg_outmin,
+        &arg_outmax,
+        &arg_exp,
+        &arg_mul,
+        &arg_add
+    ))
+    {
         return NULL;
+    }
 
-    self->inmin = PyFloat_FromDouble(0.0);
-    self->inmax = PyFloat_FromDouble(1.0);
-    self->outmin = PyFloat_FromDouble(0.0);
-    self->outmax = PyFloat_FromDouble(1.0);
-    self->exp = PyFloat_FromDouble(1.0);
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
-    self->modebuffer[2] = 0;
-    self->modebuffer[3] = 0;
-    self->modebuffer[4] = 0;
-    self->modebuffer[5] = 0;
-    self->modebuffer[6] = 0;
+    Scale *self = (Scale *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        return NULL;
+    }
 
-    INIT_OBJECT_COMMON
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Scale_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(Scale_setProcMode);
-
-    static char *kwlist[] = {"input", "inmin", "inmax", "outmin", "outmax", "exp", "mul", "add", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "O|OOOOOOO", kwlist, &inputtmp, &inmintmp, &inmaxtmp, &outmintmp, &outmaxtmp, &exptmp, &multmp, &addtmp)) {
+    INIT_OBJECT_COMMON_DSP
+    if (utils_error(asig_scale_init_from_server(&self->dsp, &((Server *)self->server)->dsp, NULL)) < 0)
+    {
         Py_DECREF(self);
         return NULL;
     }
 
-    INIT_INPUT_STREAM
-
-    if (inmintmp)
+    if (arg_input)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setInMin", inmintmp);
+        PyObject *result = Scale_setInput(self, arg_input);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
     }
 
-    if (inmaxtmp)
+    if (arg_inmin)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setInMax", inmaxtmp);
+        PyObject *result = Scale_setInMin(self, arg_inmin);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
     }
 
-    if (outmintmp)
+    if (arg_inmax)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setOutMin", outmintmp);
+        PyObject *result = Scale_setInMax(self, arg_inmax);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
     }
 
-    if (outmaxtmp)
+    if (arg_outmin)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setOutMax", outmaxtmp);
+        PyObject *result = Scale_setOutMin(self, arg_outmin);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
     }
 
-    if (exptmp)
+    if (arg_outmax)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setExp", exptmp);
+        PyObject *result = Scale_setOutMax(self, arg_outmax);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
     }
 
-    if (multmp)
+    if (arg_exp)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
+        PyObject *result = Scale_setExp(self, arg_exp);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
     }
 
-    if (addtmp)
+    if (arg_mul)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
+        PyObject *result = Scale_setMul(self, arg_mul);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
     }
 
+    if (arg_add)
+    {
+        PyObject *result = Scale_setAdd(self, arg_add);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
+    }
+
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Scale_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
-
-    (*self->mode_func_ptr)(self);
 
     return (PyObject *)self;
 }
 
-static PyObject * Scale_getServer(Scale* self) { GET_SERVER };
-static PyObject * Scale_getStream(Scale* self) { GET_STREAM };
-static PyObject * Scale_setMul(Scale *self, PyObject *arg) { SET_MUL };
-static PyObject * Scale_setAdd(Scale *self, PyObject *arg) { SET_ADD };
-static PyObject * Scale_setSub(Scale *self, PyObject *arg) { SET_SUB };
-static PyObject * Scale_setDiv(Scale *self, PyObject *arg) { SET_DIV };
-
-static PyObject * Scale_play(Scale *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * Scale_out(Scale *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * Scale_stop(Scale *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * Scale_multiply(Scale *self, PyObject *arg) { MULTIPLY };
-static PyObject * Scale_inplace_multiply(Scale *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * Scale_add(Scale *self, PyObject *arg) { ADD };
-static PyObject * Scale_inplace_add(Scale *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * Scale_sub(Scale *self, PyObject *arg) { SUB };
-static PyObject * Scale_inplace_sub(Scale *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * Scale_div(Scale *self, PyObject *arg) { DIV };
-static PyObject * Scale_inplace_div(Scale *self, PyObject *arg) { INPLACE_DIV };
-
-static PyObject * Scale_setInMin(Scale *self, PyObject *arg) { SET_PARAM(self->inmin, self->inmin_stream, 2); }
-static PyObject * Scale_setInMax(Scale *self, PyObject *arg) { SET_PARAM(self->inmax, self->inmax_stream, 3); }
-static PyObject * Scale_setOutMin(Scale *self, PyObject *arg) { SET_PARAM(self->outmin, self->outmin_stream, 4); }
-static PyObject * Scale_setOutMax(Scale *self, PyObject *arg) { SET_PARAM(self->outmax, self->outmax_stream, 5); }
-static PyObject * Scale_setExp(Scale *self, PyObject *arg) { SET_PARAM(self->exp, self->exp_stream, 6); }
-
-static PyMemberDef Scale_members[] =
+/* Checked native-backed source and arithmetic controls. */
+static PyGetSetDef Scale_getset[] =
 {
-    {"server", T_OBJECT_EX, offsetof(Scale, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(Scale, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(Scale, input), 0, "Input sound object."},
-    {"mul", T_OBJECT_EX, offsetof(Scale, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(Scale, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
+    {"input", (getter)Scale_get_input, (setter)Scale_set_input, NULL, NULL},
+    {"inmin", (getter)Scale_get_inmin, (setter)Scale_set_inmin, NULL, NULL},
+    {"inmax", (getter)Scale_get_inmax, (setter)Scale_set_inmax, NULL, NULL},
+    {"outmin", (getter)Scale_get_outmin, (setter)Scale_set_outmin, NULL, NULL},
+    {"outmax", (getter)Scale_get_outmax, (setter)Scale_set_outmax, NULL, NULL},
+    {"exp", (getter)Scale_get_exp, (setter)Scale_set_exp, NULL, NULL},
+    {"mul", (getter)Scale_get_mul, (setter)Scale_set_mul, NULL, NULL},
+    {"add", (getter)Scale_get_add, (setter)Scale_set_add, NULL, NULL},
+    {NULL}
 };
 
+/* Python type metadata for Scale_members. */
+static PyMemberDef Scale_members[] =
+{
+    {"server", T_OBJECT_EX, offsetof(Scale, server), READONLY, "Pyo server."},
+    {"stream", T_OBJECT_EX, offsetof(Scale, stream), READONLY, "Stream object."},
+    {NULL}  /*Sentinel */
+};
+
+/* Python type metadata for Scale_methods. */
 static PyMethodDef Scale_methods[] =
 {
     {"getServer", (PyCFunction)Scale_getServer, METH_NOARGS, "Returns server object."},
@@ -3426,9 +5207,10 @@ static PyMethodDef Scale_methods[] =
     {"setAdd", (PyCFunction)Scale_setAdd, METH_O, "Sets oscillator add factor."},
     {"setSub", (PyCFunction)Scale_setSub, METH_O, "Sets inverse add factor."},
     {"setDiv", (PyCFunction)Scale_setDiv, METH_O, "Sets inverse mul factor."},
-    {NULL}  /* Sentinel */
+    {NULL}  /*Sentinel */
 };
 
+/* Python type metadata for ScaleType_slots. */
 static PyType_Slot ScaleType_slots[] =
 {
     {Py_tp_dealloc, Scale_dealloc},
@@ -3445,10 +5227,12 @@ static PyType_Slot ScaleType_slots[] =
     {Py_nb_inplace_subtract, Scale_inplace_sub},
     {Py_nb_inplace_multiply, Scale_inplace_multiply},
     {Py_nb_inplace_true_divide, Scale_inplace_div},
+    {Py_tp_getset, Scale_getset},
     {Py_tp_new, Scale_new},
     {0, NULL}
 };
 
+/* Python type metadata for ScaleType_spec. */
 static PyType_Spec ScaleType_spec =
 {
     "_pyo.Scale_base",
@@ -3458,211 +5242,341 @@ static PyType_Spec ScaleType_spec =
     ScaleType_slots
 };
 
-PyTypeObject *
-PyoCreateScaleType(PyObject *module)
+PyTypeObject * PyoCreateScaleType(PyObject *module)
 {
+
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &ScaleType_spec, NULL);
 }
 
 /************/
 /* CentsToTranspo */
 /************/
+/* Python provider ownership around native CentsToTranspo state. */
 typedef struct
 {
-    pyo_audio_HEAD
-    PyObject *input;
-    Stream *input_stream;
-    MYFLT lastcents;
-    MYFLT curtranspo;
-    int modebuffer[2]; // need at least 2 slots for mul & add
+    asig_audio_HEAD
+    AsigParameter input;
+    asig_cents_to_transpo dsp;
 } CentsToTranspo;
 
-static void
-CentsToTranspo_process(CentsToTranspo *self)
+static void CentsToTranspo_compute(CentsToTranspo *self)
 {
-    int i;
-    MYFLT cents;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        cents = in[i];
-
-        if (cents != self->lastcents)
-        {
-            self->data[i] = self->curtranspo = MYPOW(2.0, cents / 1200.);
-            self->lastcents = cents;
-        }
-        else
-            self->data[i] = self->curtranspo;
-    }
+    asig_cents_to_transpo_process(&self->dsp);
 }
 
-static void CentsToTranspo_postprocessing_ii(CentsToTranspo *self) { POST_PROCESSING_II };
-static void CentsToTranspo_postprocessing_ai(CentsToTranspo *self) { POST_PROCESSING_AI };
-static void CentsToTranspo_postprocessing_ia(CentsToTranspo *self) { POST_PROCESSING_IA };
-static void CentsToTranspo_postprocessing_aa(CentsToTranspo *self) { POST_PROCESSING_AA };
-static void CentsToTranspo_postprocessing_ireva(CentsToTranspo *self) { POST_PROCESSING_IREVA };
-static void CentsToTranspo_postprocessing_areva(CentsToTranspo *self) { POST_PROCESSING_AREVA };
-static void CentsToTranspo_postprocessing_revai(CentsToTranspo *self) { POST_PROCESSING_REVAI };
-static void CentsToTranspo_postprocessing_revaa(CentsToTranspo *self) { POST_PROCESSING_REVAA };
-static void CentsToTranspo_postprocessing_revareva(CentsToTranspo *self) { POST_PROCESSING_REVAREVA };
-
-static void
-CentsToTranspo_setProcMode(CentsToTranspo *self)
+static int CentsToTranspo_traverse(CentsToTranspo *self, visitproc visit, void *arg)
 {
-    int muladdmode;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->input.object);
+    Py_VISIT(self->input.stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
 
-    self->proc_func_ptr = PYO_AUDIO_CALLBACK(CentsToTranspo_process);
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(CentsToTranspo_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(CentsToTranspo_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(CentsToTranspo_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(CentsToTranspo_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(CentsToTranspo_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(CentsToTranspo_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(CentsToTranspo_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(CentsToTranspo_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(CentsToTranspo_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-CentsToTranspo_compute_next_data_frame(CentsToTranspo *self)
-{
-    (*self->proc_func_ptr)(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-CentsToTranspo_traverse(CentsToTranspo *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->input);
     return 0;
 }
 
-static int
-CentsToTranspo_clear(CentsToTranspo *self)
+static int CentsToTranspo_clear(CentsToTranspo *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->input);
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_cents_to_transpo_destroy(&self->dsp);
+    Asig_ClearParameter(&self->input);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Py_CLEAR(self->server);
+
     return 0;
 }
 
-static void
-CentsToTranspo_dealloc(CentsToTranspo* self)
+static void CentsToTranspo_dealloc(CentsToTranspo *self)
 {
-    pyo_DEALLOC
+    pyo_GC_UNTRACK(self);
     CentsToTranspo_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-CentsToTranspo_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject * CentsToTranspo_getServer(CentsToTranspo *self)
 {
-    int i;
-    PyObject *inputtmp, *input_streamtmp, *multmp = NULL, *addtmp = NULL;
-    CentsToTranspo *self;
-    self = (CentsToTranspo *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    GET_SERVER
+}
+
+static PyObject * CentsToTranspo_getStream(CentsToTranspo *self)
+{
+    GET_STREAM
+}
+
+static PyObject * CentsToTranspo_play(CentsToTranspo *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Play((PyObject *)self,self->server,&self->dsp.base,args,kwds,0);
+}
+
+static PyObject * CentsToTranspo_stop(CentsToTranspo *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Stop(&self->dsp.base,args,kwds);
+}
+
+static PyObject * CentsToTranspo_out(CentsToTranspo *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Play((PyObject *)self,self->server,&self->dsp.base,args,kwds,1);
+}
+
+static PyObject * CentsToTranspo_setMul(CentsToTranspo *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject * CentsToTranspo_setAdd(CentsToTranspo *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject * CentsToTranspo_setSub(CentsToTranspo *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject * CentsToTranspo_setDiv(CentsToTranspo *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject * CentsToTranspo_multiply(CentsToTranspo *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject * CentsToTranspo_add(CentsToTranspo *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject * CentsToTranspo_sub(CentsToTranspo *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject * CentsToTranspo_div(CentsToTranspo *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject * CentsToTranspo_inplace_multiply(CentsToTranspo *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject * CentsToTranspo_inplace_add(CentsToTranspo *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject * CentsToTranspo_inplace_sub(CentsToTranspo *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject * CentsToTranspo_inplace_div(CentsToTranspo *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject * CentsToTranspo_get_mul(CentsToTranspo *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int CentsToTranspo_set_mul(CentsToTranspo *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = CentsToTranspo_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject * CentsToTranspo_get_add(CentsToTranspo *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int CentsToTranspo_set_add(CentsToTranspo *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = CentsToTranspo_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void CentsToTranspo_apply_input(void *object, double value, const asig_stream *source)
+{
+    utils_error(asig_cents_to_transpo_set_input(object, value, source));
+}
+
+static PyObject * CentsToTranspo_setInput(CentsToTranspo *self, PyObject *arg)
+{
+
+    return Asig_SetParameter(arg, &self->input, CentsToTranspo_apply_input, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject * CentsToTranspo_get_input(CentsToTranspo *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->input, 0);
+}
+
+static int CentsToTranspo_set_input(CentsToTranspo *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete a utility processor control.");
+        return -1;
+    }
+
+    PyObject *result = CentsToTranspo_setInput(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject * CentsToTranspo_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+{
+    PyObject *arg_input = NULL;
+    PyObject *arg_mul = NULL;
+    PyObject *arg_add = NULL;
+    /* Accepted Python constructor keyword order. */
+    static char *keywords[] = {"input", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "O|OO", keywords, &arg_input, &arg_mul, &arg_add))
+    {
         return NULL;
+    }
 
-    self->lastcents = 0.0;
-    self->curtranspo = 1.0;
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
+    CentsToTranspo *self = (CentsToTranspo *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        return NULL;
+    }
 
-    INIT_OBJECT_COMMON
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(CentsToTranspo_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(CentsToTranspo_setProcMode);
-
-    static char *kwlist[] = {"input", "mul", "add", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "O|OO", kwlist, &inputtmp, &multmp, &addtmp)) {
+    INIT_OBJECT_COMMON_DSP
+    if (utils_error(asig_cents_to_transpo_init_from_server(&self->dsp, &((Server *)self->server)->dsp, NULL)) < 0)
+    {
         Py_DECREF(self);
         return NULL;
     }
 
-    INIT_INPUT_STREAM
-
-    if (multmp)
+    if (arg_input)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
+        PyObject *result = CentsToTranspo_setInput(self, arg_input);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
     }
 
-    if (addtmp)
+    if (arg_mul)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
+        PyObject *result = CentsToTranspo_setMul(self, arg_mul);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
     }
 
+    if (arg_add)
+    {
+        PyObject *result = CentsToTranspo_setAdd(self, arg_add);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
+    }
+
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(CentsToTranspo_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
-
-    (*self->mode_func_ptr)(self);
 
     return (PyObject *)self;
 }
 
-static PyObject * CentsToTranspo_getServer(CentsToTranspo* self) { GET_SERVER };
-static PyObject * CentsToTranspo_getStream(CentsToTranspo* self) { GET_STREAM };
-static PyObject * CentsToTranspo_setMul(CentsToTranspo *self, PyObject *arg) { SET_MUL };
-static PyObject * CentsToTranspo_setAdd(CentsToTranspo *self, PyObject *arg) { SET_ADD };
-static PyObject * CentsToTranspo_setSub(CentsToTranspo *self, PyObject *arg) { SET_SUB };
-static PyObject * CentsToTranspo_setDiv(CentsToTranspo *self, PyObject *arg) { SET_DIV };
-
-static PyObject * CentsToTranspo_play(CentsToTranspo *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * CentsToTranspo_out(CentsToTranspo *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * CentsToTranspo_stop(CentsToTranspo *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * CentsToTranspo_multiply(CentsToTranspo *self, PyObject *arg) { MULTIPLY };
-static PyObject * CentsToTranspo_inplace_multiply(CentsToTranspo *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * CentsToTranspo_add(CentsToTranspo *self, PyObject *arg) { ADD };
-static PyObject * CentsToTranspo_inplace_add(CentsToTranspo *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * CentsToTranspo_sub(CentsToTranspo *self, PyObject *arg) { SUB };
-static PyObject * CentsToTranspo_inplace_sub(CentsToTranspo *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * CentsToTranspo_div(CentsToTranspo *self, PyObject *arg) { DIV };
-static PyObject * CentsToTranspo_inplace_div(CentsToTranspo *self, PyObject *arg) { INPLACE_DIV };
-
-static PyMemberDef CentsToTranspo_members[] =
+/* Checked native-backed source and arithmetic controls. */
+static PyGetSetDef CentsToTranspo_getset[] =
 {
-    {"server", T_OBJECT_EX, offsetof(CentsToTranspo, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(CentsToTranspo, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(CentsToTranspo, input), 0, "Input sound object."},
-    {"mul", T_OBJECT_EX, offsetof(CentsToTranspo, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(CentsToTranspo, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
+    {"input", (getter)CentsToTranspo_get_input, (setter)CentsToTranspo_set_input, NULL, NULL},
+    {"mul", (getter)CentsToTranspo_get_mul, (setter)CentsToTranspo_set_mul, NULL, NULL},
+    {"add", (getter)CentsToTranspo_get_add, (setter)CentsToTranspo_set_add, NULL, NULL},
+    {NULL}
 };
 
+/* Python type metadata for CentsToTranspo_members. */
+static PyMemberDef CentsToTranspo_members[] =
+{
+    {"server", T_OBJECT_EX, offsetof(CentsToTranspo, server), READONLY, "Pyo server."},
+    {"stream", T_OBJECT_EX, offsetof(CentsToTranspo, stream), READONLY, "Stream object."},
+    {NULL}  /*Sentinel */
+};
+
+/* Python type metadata for CentsToTranspo_methods. */
 static PyMethodDef CentsToTranspo_methods[] =
 {
     {"getServer", (PyCFunction)CentsToTranspo_getServer, METH_NOARGS, "Returns server object."},
@@ -3674,9 +5588,10 @@ static PyMethodDef CentsToTranspo_methods[] =
     {"setAdd", (PyCFunction)CentsToTranspo_setAdd, METH_O, "Sets oscillator add factor."},
     {"setSub", (PyCFunction)CentsToTranspo_setSub, METH_O, "Sets inverse add factor."},
     {"setDiv", (PyCFunction)CentsToTranspo_setDiv, METH_O, "Sets inverse mul factor."},
-    {NULL}  /* Sentinel */
+    {NULL}  /*Sentinel */
 };
 
+/* Python type metadata for CentsToTranspoType_slots. */
 static PyType_Slot CentsToTranspoType_slots[] =
 {
     {Py_tp_dealloc, CentsToTranspo_dealloc},
@@ -3693,10 +5608,12 @@ static PyType_Slot CentsToTranspoType_slots[] =
     {Py_nb_inplace_subtract, CentsToTranspo_inplace_sub},
     {Py_nb_inplace_multiply, CentsToTranspo_inplace_multiply},
     {Py_nb_inplace_true_divide, CentsToTranspo_inplace_div},
+    {Py_tp_getset, CentsToTranspo_getset},
     {Py_tp_new, CentsToTranspo_new},
     {0, NULL}
 };
 
+/* Python type metadata for CentsToTranspoType_spec. */
 static PyType_Spec CentsToTranspoType_spec =
 {
     "_pyo.CentsToTranspo_base",
@@ -3706,211 +5623,341 @@ static PyType_Spec CentsToTranspoType_spec =
     CentsToTranspoType_slots
 };
 
-PyTypeObject *
-PyoCreateCentsToTranspoType(PyObject *module)
+PyTypeObject * PyoCreateCentsToTranspoType(PyObject *module)
 {
+
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &CentsToTranspoType_spec, NULL);
 }
 
 /************/
 /* TranspoToCents */
 /************/
+/* Python provider ownership around native TranspoToCents state. */
 typedef struct
 {
-    pyo_audio_HEAD
-    PyObject *input;
-    Stream *input_stream;
-    MYFLT lasttranspo;
-    MYFLT curcents;
-    int modebuffer[2]; // need at least 2 slots for mul & add
+    asig_audio_HEAD
+    AsigParameter input;
+    asig_transpo_to_cents dsp;
 } TranspoToCents;
 
-static void
-TranspoToCents_process(TranspoToCents *self)
+static void TranspoToCents_compute(TranspoToCents *self)
 {
-    int i;
-    MYFLT transpo;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        transpo = in[i];
-
-        if (transpo != self->lasttranspo)
-        {
-            self->data[i] = self->curcents = 1200.0 * MYLOG2(transpo);
-            self->lasttranspo = transpo;
-        }
-        else
-            self->data[i] = self->curcents;
-    }
+    asig_transpo_to_cents_process(&self->dsp);
 }
 
-static void TranspoToCents_postprocessing_ii(TranspoToCents *self) { POST_PROCESSING_II };
-static void TranspoToCents_postprocessing_ai(TranspoToCents *self) { POST_PROCESSING_AI };
-static void TranspoToCents_postprocessing_ia(TranspoToCents *self) { POST_PROCESSING_IA };
-static void TranspoToCents_postprocessing_aa(TranspoToCents *self) { POST_PROCESSING_AA };
-static void TranspoToCents_postprocessing_ireva(TranspoToCents *self) { POST_PROCESSING_IREVA };
-static void TranspoToCents_postprocessing_areva(TranspoToCents *self) { POST_PROCESSING_AREVA };
-static void TranspoToCents_postprocessing_revai(TranspoToCents *self) { POST_PROCESSING_REVAI };
-static void TranspoToCents_postprocessing_revaa(TranspoToCents *self) { POST_PROCESSING_REVAA };
-static void TranspoToCents_postprocessing_revareva(TranspoToCents *self) { POST_PROCESSING_REVAREVA };
-
-static void
-TranspoToCents_setProcMode(TranspoToCents *self)
+static int TranspoToCents_traverse(TranspoToCents *self, visitproc visit, void *arg)
 {
-    int muladdmode;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->input.object);
+    Py_VISIT(self->input.stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
 
-    self->proc_func_ptr = PYO_AUDIO_CALLBACK(TranspoToCents_process);
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(TranspoToCents_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(TranspoToCents_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(TranspoToCents_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(TranspoToCents_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(TranspoToCents_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(TranspoToCents_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(TranspoToCents_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(TranspoToCents_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(TranspoToCents_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-TranspoToCents_compute_next_data_frame(TranspoToCents *self)
-{
-    (*self->proc_func_ptr)(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-TranspoToCents_traverse(TranspoToCents *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->input);
     return 0;
 }
 
-static int
-TranspoToCents_clear(TranspoToCents *self)
+static int TranspoToCents_clear(TranspoToCents *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->input);
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_transpo_to_cents_destroy(&self->dsp);
+    Asig_ClearParameter(&self->input);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Py_CLEAR(self->server);
+
     return 0;
 }
 
-static void
-TranspoToCents_dealloc(TranspoToCents* self)
+static void TranspoToCents_dealloc(TranspoToCents *self)
 {
-    pyo_DEALLOC
+    pyo_GC_UNTRACK(self);
     TranspoToCents_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-TranspoToCents_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject * TranspoToCents_getServer(TranspoToCents *self)
 {
-    int i;
-    PyObject *inputtmp, *input_streamtmp, *multmp = NULL, *addtmp = NULL;
-    TranspoToCents *self;
-    self = (TranspoToCents *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    GET_SERVER
+}
+
+static PyObject * TranspoToCents_getStream(TranspoToCents *self)
+{
+    GET_STREAM
+}
+
+static PyObject * TranspoToCents_play(TranspoToCents *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Play((PyObject *)self,self->server,&self->dsp.base,args,kwds,0);
+}
+
+static PyObject * TranspoToCents_stop(TranspoToCents *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Stop(&self->dsp.base,args,kwds);
+}
+
+static PyObject * TranspoToCents_out(TranspoToCents *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Play((PyObject *)self,self->server,&self->dsp.base,args,kwds,1);
+}
+
+static PyObject * TranspoToCents_setMul(TranspoToCents *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject * TranspoToCents_setAdd(TranspoToCents *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject * TranspoToCents_setSub(TranspoToCents *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject * TranspoToCents_setDiv(TranspoToCents *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject * TranspoToCents_multiply(TranspoToCents *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject * TranspoToCents_add(TranspoToCents *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject * TranspoToCents_sub(TranspoToCents *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject * TranspoToCents_div(TranspoToCents *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject * TranspoToCents_inplace_multiply(TranspoToCents *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject * TranspoToCents_inplace_add(TranspoToCents *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject * TranspoToCents_inplace_sub(TranspoToCents *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject * TranspoToCents_inplace_div(TranspoToCents *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject * TranspoToCents_get_mul(TranspoToCents *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int TranspoToCents_set_mul(TranspoToCents *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = TranspoToCents_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject * TranspoToCents_get_add(TranspoToCents *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int TranspoToCents_set_add(TranspoToCents *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = TranspoToCents_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void TranspoToCents_apply_input(void *object, double value, const asig_stream *source)
+{
+    utils_error(asig_transpo_to_cents_set_input(object, value, source));
+}
+
+static PyObject * TranspoToCents_setInput(TranspoToCents *self, PyObject *arg)
+{
+
+    return Asig_SetParameter(arg, &self->input, TranspoToCents_apply_input, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject * TranspoToCents_get_input(TranspoToCents *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->input, 0);
+}
+
+static int TranspoToCents_set_input(TranspoToCents *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete a utility processor control.");
+        return -1;
+    }
+
+    PyObject *result = TranspoToCents_setInput(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject * TranspoToCents_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+{
+    PyObject *arg_input = NULL;
+    PyObject *arg_mul = NULL;
+    PyObject *arg_add = NULL;
+    /* Accepted Python constructor keyword order. */
+    static char *keywords[] = {"input", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "O|OO", keywords, &arg_input, &arg_mul, &arg_add))
+    {
         return NULL;
+    }
 
-    self->lasttranspo = 1.0;
-    self->curcents = 0.0;
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
+    TranspoToCents *self = (TranspoToCents *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        return NULL;
+    }
 
-    INIT_OBJECT_COMMON
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(TranspoToCents_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(TranspoToCents_setProcMode);
-
-    static char *kwlist[] = {"input", "mul", "add", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "O|OO", kwlist, &inputtmp, &multmp, &addtmp)) {
+    INIT_OBJECT_COMMON_DSP
+    if (utils_error(asig_transpo_to_cents_init_from_server(&self->dsp, &((Server *)self->server)->dsp, NULL)) < 0)
+    {
         Py_DECREF(self);
         return NULL;
     }
 
-    INIT_INPUT_STREAM
-
-    if (multmp)
+    if (arg_input)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
+        PyObject *result = TranspoToCents_setInput(self, arg_input);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
     }
 
-    if (addtmp)
+    if (arg_mul)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
+        PyObject *result = TranspoToCents_setMul(self, arg_mul);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
     }
 
+    if (arg_add)
+    {
+        PyObject *result = TranspoToCents_setAdd(self, arg_add);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
+    }
+
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(TranspoToCents_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
-
-    (*self->mode_func_ptr)(self);
 
     return (PyObject *)self;
 }
 
-static PyObject * TranspoToCents_getServer(TranspoToCents* self) { GET_SERVER };
-static PyObject * TranspoToCents_getStream(TranspoToCents* self) { GET_STREAM };
-static PyObject * TranspoToCents_setMul(TranspoToCents *self, PyObject *arg) { SET_MUL };
-static PyObject * TranspoToCents_setAdd(TranspoToCents *self, PyObject *arg) { SET_ADD };
-static PyObject * TranspoToCents_setSub(TranspoToCents *self, PyObject *arg) { SET_SUB };
-static PyObject * TranspoToCents_setDiv(TranspoToCents *self, PyObject *arg) { SET_DIV };
-
-static PyObject * TranspoToCents_play(TranspoToCents *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * TranspoToCents_out(TranspoToCents *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * TranspoToCents_stop(TranspoToCents *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * TranspoToCents_multiply(TranspoToCents *self, PyObject *arg) { MULTIPLY };
-static PyObject * TranspoToCents_inplace_multiply(TranspoToCents *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * TranspoToCents_add(TranspoToCents *self, PyObject *arg) { ADD };
-static PyObject * TranspoToCents_inplace_add(TranspoToCents *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * TranspoToCents_sub(TranspoToCents *self, PyObject *arg) { SUB };
-static PyObject * TranspoToCents_inplace_sub(TranspoToCents *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * TranspoToCents_div(TranspoToCents *self, PyObject *arg) { DIV };
-static PyObject * TranspoToCents_inplace_div(TranspoToCents *self, PyObject *arg) { INPLACE_DIV };
-
-static PyMemberDef TranspoToCents_members[] =
+/* Checked native-backed source and arithmetic controls. */
+static PyGetSetDef TranspoToCents_getset[] =
 {
-    {"server", T_OBJECT_EX, offsetof(TranspoToCents, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(TranspoToCents, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(TranspoToCents, input), 0, "Input sound object."},
-    {"mul", T_OBJECT_EX, offsetof(TranspoToCents, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(TranspoToCents, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
+    {"input", (getter)TranspoToCents_get_input, (setter)TranspoToCents_set_input, NULL, NULL},
+    {"mul", (getter)TranspoToCents_get_mul, (setter)TranspoToCents_set_mul, NULL, NULL},
+    {"add", (getter)TranspoToCents_get_add, (setter)TranspoToCents_set_add, NULL, NULL},
+    {NULL}
 };
 
+/* Python type metadata for TranspoToCents_members. */
+static PyMemberDef TranspoToCents_members[] =
+{
+    {"server", T_OBJECT_EX, offsetof(TranspoToCents, server), READONLY, "Pyo server."},
+    {"stream", T_OBJECT_EX, offsetof(TranspoToCents, stream), READONLY, "Stream object."},
+    {NULL}  /*Sentinel */
+};
+
+/* Python type metadata for TranspoToCents_methods. */
 static PyMethodDef TranspoToCents_methods[] =
 {
     {"getServer", (PyCFunction)TranspoToCents_getServer, METH_NOARGS, "Returns server object."},
@@ -3922,9 +5969,10 @@ static PyMethodDef TranspoToCents_methods[] =
     {"setAdd", (PyCFunction)TranspoToCents_setAdd, METH_O, "Sets oscillator add factor."},
     {"setSub", (PyCFunction)TranspoToCents_setSub, METH_O, "Sets inverse add factor."},
     {"setDiv", (PyCFunction)TranspoToCents_setDiv, METH_O, "Sets inverse mul factor."},
-    {NULL}  /* Sentinel */
+    {NULL}  /*Sentinel */
 };
 
+/* Python type metadata for TranspoToCentsType_slots. */
 static PyType_Slot TranspoToCentsType_slots[] =
 {
     {Py_tp_dealloc, TranspoToCents_dealloc},
@@ -3941,10 +5989,12 @@ static PyType_Slot TranspoToCentsType_slots[] =
     {Py_nb_inplace_subtract, TranspoToCents_inplace_sub},
     {Py_nb_inplace_multiply, TranspoToCents_inplace_multiply},
     {Py_nb_inplace_true_divide, TranspoToCents_inplace_div},
+    {Py_tp_getset, TranspoToCents_getset},
     {Py_tp_new, TranspoToCents_new},
     {0, NULL}
 };
 
+/* Python type metadata for TranspoToCentsType_spec. */
 static PyType_Spec TranspoToCentsType_spec =
 {
     "_pyo.TranspoToCents_base",
@@ -3954,9 +6004,9 @@ static PyType_Spec TranspoToCentsType_spec =
     TranspoToCentsType_slots
 };
 
-PyTypeObject *
-PyoCreateTranspoToCentsType(PyObject *module)
+PyTypeObject * PyoCreateTranspoToCentsType(PyObject *module)
 {
+
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &TranspoToCentsType_spec, NULL);
 }
 
@@ -3964,209 +6014,332 @@ PyoCreateTranspoToCentsType(PyObject *module)
 /* MToF */
 /************/
 
-static MYFLT
-Midi_clip(MYFLT x)
-{
-    static const MYFLT max = 256.0;
-    return x > max ? max : x < -max ? -max : x;
-}
-
+/* Python provider ownership around native MToF state. */
 typedef struct
 {
-    pyo_audio_HEAD
-    PyObject *input;
-    Stream *input_stream;
-    MYFLT lastmidi;
-    MYFLT curfreq;
-    int modebuffer[2]; // need at least 2 slots for mul & add
+    asig_audio_HEAD
+    AsigParameter input;
+    asig_m_to_f dsp;
 } MToF;
 
-static void
-MToF_process(MToF *self)
+static void MToF_compute(MToF *self)
 {
-    int i;
-    MYFLT midi;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        midi = Midi_clip(in[i]);
-
-        if (midi != self->lastmidi)
-        {
-            self->data[i] = self->curfreq = 440.0 * MYPOW(2.0, (midi - 69) / 12.0);
-            self->lastmidi = midi;
-        }
-        else
-            self->data[i] = self->curfreq;
-    }
+    asig_m_to_f_process(&self->dsp);
 }
 
-static void MToF_postprocessing_ii(MToF *self) { POST_PROCESSING_II };
-static void MToF_postprocessing_ai(MToF *self) { POST_PROCESSING_AI };
-static void MToF_postprocessing_ia(MToF *self) { POST_PROCESSING_IA };
-static void MToF_postprocessing_aa(MToF *self) { POST_PROCESSING_AA };
-static void MToF_postprocessing_ireva(MToF *self) { POST_PROCESSING_IREVA };
-static void MToF_postprocessing_areva(MToF *self) { POST_PROCESSING_AREVA };
-static void MToF_postprocessing_revai(MToF *self) { POST_PROCESSING_REVAI };
-static void MToF_postprocessing_revaa(MToF *self) { POST_PROCESSING_REVAA };
-static void MToF_postprocessing_revareva(MToF *self) { POST_PROCESSING_REVAREVA };
-
-static void
-MToF_setProcMode(MToF *self)
+static int MToF_traverse(MToF *self, visitproc visit, void *arg)
 {
-    int muladdmode;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->input.object);
+    Py_VISIT(self->input.stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
 
-    self->proc_func_ptr = PYO_AUDIO_CALLBACK(MToF_process);
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(MToF_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(MToF_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(MToF_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(MToF_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(MToF_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(MToF_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(MToF_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(MToF_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(MToF_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-MToF_compute_next_data_frame(MToF *self)
-{
-    (*self->proc_func_ptr)(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-MToF_traverse(MToF *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->input);
     return 0;
 }
 
-static int
-MToF_clear(MToF *self)
+static int MToF_clear(MToF *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->input);
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_m_to_f_destroy(&self->dsp);
+    Asig_ClearParameter(&self->input);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Py_CLEAR(self->server);
+
     return 0;
 }
 
-static void
-MToF_dealloc(MToF* self)
+static void MToF_dealloc(MToF *self)
 {
-    pyo_DEALLOC
+    pyo_GC_UNTRACK(self);
     MToF_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-MToF_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject * MToF_getServer(MToF *self)
 {
-    int i;
-    PyObject *inputtmp, *input_streamtmp, *multmp = NULL, *addtmp = NULL;
-    MToF *self;
-    self = (MToF *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    GET_SERVER
+}
+
+static PyObject * MToF_getStream(MToF *self)
+{
+    GET_STREAM
+}
+
+static PyObject * MToF_play(MToF *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Play((PyObject *)self,self->server,&self->dsp.base,args,kwds,0);
+}
+
+static PyObject * MToF_stop(MToF *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Stop(&self->dsp.base,args,kwds);
+}
+
+static PyObject * MToF_out(MToF *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Play((PyObject *)self,self->server,&self->dsp.base,args,kwds,1);
+}
+
+static PyObject * MToF_setMul(MToF *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject * MToF_setAdd(MToF *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject * MToF_setSub(MToF *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject * MToF_setDiv(MToF *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject * MToF_multiply(MToF *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject * MToF_add(MToF *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject * MToF_sub(MToF *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject * MToF_div(MToF *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject * MToF_inplace_multiply(MToF *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject * MToF_inplace_add(MToF *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject * MToF_inplace_sub(MToF *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject * MToF_inplace_div(MToF *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject * MToF_get_mul(MToF *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int MToF_set_mul(MToF *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = MToF_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject * MToF_get_add(MToF *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int MToF_set_add(MToF *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = MToF_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void MToF_apply_input(void *object, double value, const asig_stream *source)
+{
+    utils_error(asig_m_to_f_set_input(object, value, source));
+}
+
+static PyObject * MToF_setInput(MToF *self, PyObject *arg)
+{
+
+    return Asig_SetParameter(arg, &self->input, MToF_apply_input, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject * MToF_get_input(MToF *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->input, 0);
+}
+
+static int MToF_set_input(MToF *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete a utility processor control.");
+        return -1;
+    }
+
+    PyObject *result = MToF_setInput(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject * MToF_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+{
+    PyObject *arg_input = NULL;
+    PyObject *arg_mul = NULL;
+    PyObject *arg_add = NULL;
+    /* Accepted Python constructor keyword order. */
+    static char *keywords[] = {"input", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "O|OO", keywords, &arg_input, &arg_mul, &arg_add))
+    {
         return NULL;
+    }
 
-    self->lastmidi = 0;
-    self->curfreq = 8.1757989156437;
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
+    MToF *self = (MToF *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        return NULL;
+    }
 
-    INIT_OBJECT_COMMON
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(MToF_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(MToF_setProcMode);
-
-    static char *kwlist[] = {"input", "mul", "add", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "O|OO", kwlist, &inputtmp, &multmp, &addtmp)) {
+    INIT_OBJECT_COMMON_DSP
+    if (utils_error(asig_m_to_f_init_from_server(&self->dsp, &((Server *)self->server)->dsp, NULL)) < 0)
+    {
         Py_DECREF(self);
         return NULL;
     }
 
-    INIT_INPUT_STREAM
-
-    if (multmp)
+    if (arg_input)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
+        PyObject *result = MToF_setInput(self, arg_input);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
     }
 
-    if (addtmp)
+    if (arg_mul)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
+        PyObject *result = MToF_setMul(self, arg_mul);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
     }
 
+    if (arg_add)
+    {
+        PyObject *result = MToF_setAdd(self, arg_add);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
+    }
+
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(MToF_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
-
-    (*self->mode_func_ptr)(self);
 
     return (PyObject *)self;
 }
 
-static PyObject * MToF_getServer(MToF* self) { GET_SERVER };
-static PyObject * MToF_getStream(MToF* self) { GET_STREAM };
-static PyObject * MToF_setMul(MToF *self, PyObject *arg) { SET_MUL };
-static PyObject * MToF_setAdd(MToF *self, PyObject *arg) { SET_ADD };
-static PyObject * MToF_setSub(MToF *self, PyObject *arg) { SET_SUB };
-static PyObject * MToF_setDiv(MToF *self, PyObject *arg) { SET_DIV };
-
-static PyObject * MToF_play(MToF *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * MToF_out(MToF *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * MToF_stop(MToF *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * MToF_multiply(MToF *self, PyObject *arg) { MULTIPLY };
-static PyObject * MToF_inplace_multiply(MToF *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * MToF_add(MToF *self, PyObject *arg) { ADD };
-static PyObject * MToF_inplace_add(MToF *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * MToF_sub(MToF *self, PyObject *arg) { SUB };
-static PyObject * MToF_inplace_sub(MToF *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * MToF_div(MToF *self, PyObject *arg) { DIV };
-static PyObject * MToF_inplace_div(MToF *self, PyObject *arg) { INPLACE_DIV };
-
-static PyMemberDef MToF_members[] =
+/* Checked native-backed source and arithmetic controls. */
+static PyGetSetDef MToF_getset[] =
 {
-    {"server", T_OBJECT_EX, offsetof(MToF, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(MToF, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(MToF, input), 0, "Input sound object."},
-    {"mul", T_OBJECT_EX, offsetof(MToF, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(MToF, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
+    {"input", (getter)MToF_get_input, (setter)MToF_set_input, NULL, NULL},
+    {"mul", (getter)MToF_get_mul, (setter)MToF_set_mul, NULL, NULL},
+    {"add", (getter)MToF_get_add, (setter)MToF_set_add, NULL, NULL},
+    {NULL}
 };
 
+/* Python type metadata for MToF_members. */
+static PyMemberDef MToF_members[] =
+{
+    {"server", T_OBJECT_EX, offsetof(MToF, server), READONLY, "Pyo server."},
+    {"stream", T_OBJECT_EX, offsetof(MToF, stream), READONLY, "Stream object."},
+    {NULL}  /*Sentinel */
+};
+
+/* Python type metadata for MToF_methods. */
 static PyMethodDef MToF_methods[] =
 {
     {"getServer", (PyCFunction)MToF_getServer, METH_NOARGS, "Returns server object."},
@@ -4178,9 +6351,10 @@ static PyMethodDef MToF_methods[] =
     {"setAdd", (PyCFunction)MToF_setAdd, METH_O, "Sets oscillator add factor."},
     {"setSub", (PyCFunction)MToF_setSub, METH_O, "Sets inverse add factor."},
     {"setDiv", (PyCFunction)MToF_setDiv, METH_O, "Sets inverse mul factor."},
-    {NULL}  /* Sentinel */
+    {NULL}  /*Sentinel */
 };
 
+/* Python type metadata for MToFType_slots. */
 static PyType_Slot MToFType_slots[] =
 {
     {Py_tp_dealloc, MToF_dealloc},
@@ -4197,10 +6371,12 @@ static PyType_Slot MToFType_slots[] =
     {Py_nb_inplace_subtract, MToF_inplace_sub},
     {Py_nb_inplace_multiply, MToF_inplace_multiply},
     {Py_nb_inplace_true_divide, MToF_inplace_div},
+    {Py_tp_getset, MToF_getset},
     {Py_tp_new, MToF_new},
     {0, NULL}
 };
 
+/* Python type metadata for MToFType_spec. */
 static PyType_Spec MToFType_spec =
 {
     "_pyo.MToF_base",
@@ -4210,214 +6386,341 @@ static PyType_Spec MToFType_spec =
     MToFType_slots
 };
 
-PyTypeObject *
-PyoCreateMToFType(PyObject *module)
+PyTypeObject * PyoCreateMToFType(PyObject *module)
 {
+
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &MToFType_spec, NULL);
 }
 
 /************/
 /* FToM */
 /************/
+/* Python provider ownership around native FToM state. */
 typedef struct
 {
-    pyo_audio_HEAD
-    PyObject *input;
-    Stream *input_stream;
-    MYFLT lastfreq;
-    MYFLT curmidi;
-    int modebuffer[2]; // need at least 2 slots for mul & add
+    asig_audio_HEAD
+    AsigParameter input;
+    asig_f_to_m dsp;
 } FToM;
 
-static void
-FToM_process(FToM *self)
+static void FToM_compute(FToM *self)
 {
-    int i;
-    MYFLT freq;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        freq = in[i];
-
-        if (freq != self->lastfreq)
-        {
-            if (freq < 8.1758)
-                freq = 8.1578;
-
-            self->curmidi = 12.0 * MYLOG2(freq / 440.0) + 69;
-            self->lastfreq = freq;
-        }
-        else
-            self->data[i] = self->curmidi;
-    }
+    asig_f_to_m_process(&self->dsp);
 }
 
-static void FToM_postprocessing_ii(FToM *self) { POST_PROCESSING_II };
-static void FToM_postprocessing_ai(FToM *self) { POST_PROCESSING_AI };
-static void FToM_postprocessing_ia(FToM *self) { POST_PROCESSING_IA };
-static void FToM_postprocessing_aa(FToM *self) { POST_PROCESSING_AA };
-static void FToM_postprocessing_ireva(FToM *self) { POST_PROCESSING_IREVA };
-static void FToM_postprocessing_areva(FToM *self) { POST_PROCESSING_AREVA };
-static void FToM_postprocessing_revai(FToM *self) { POST_PROCESSING_REVAI };
-static void FToM_postprocessing_revaa(FToM *self) { POST_PROCESSING_REVAA };
-static void FToM_postprocessing_revareva(FToM *self) { POST_PROCESSING_REVAREVA };
-
-static void
-FToM_setProcMode(FToM *self)
+static int FToM_traverse(FToM *self, visitproc visit, void *arg)
 {
-    int muladdmode;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->input.object);
+    Py_VISIT(self->input.stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
 
-    self->proc_func_ptr = PYO_AUDIO_CALLBACK(FToM_process);
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(FToM_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(FToM_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(FToM_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(FToM_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(FToM_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(FToM_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(FToM_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(FToM_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(FToM_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-FToM_compute_next_data_frame(FToM *self)
-{
-    (*self->proc_func_ptr)(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-FToM_traverse(FToM *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->input);
     return 0;
 }
 
-static int
-FToM_clear(FToM *self)
+static int FToM_clear(FToM *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->input);
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_f_to_m_destroy(&self->dsp);
+    Asig_ClearParameter(&self->input);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Py_CLEAR(self->server);
+
     return 0;
 }
 
-static void
-FToM_dealloc(FToM* self)
+static void FToM_dealloc(FToM *self)
 {
-    pyo_DEALLOC
+    pyo_GC_UNTRACK(self);
     FToM_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-FToM_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject * FToM_getServer(FToM *self)
 {
-    int i;
-    PyObject *inputtmp, *input_streamtmp, *multmp = NULL, *addtmp = NULL;
-    FToM *self;
-    self = (FToM *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    GET_SERVER
+}
+
+static PyObject * FToM_getStream(FToM *self)
+{
+    GET_STREAM
+}
+
+static PyObject * FToM_play(FToM *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Play((PyObject *)self,self->server,&self->dsp.base,args,kwds,0);
+}
+
+static PyObject * FToM_stop(FToM *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Stop(&self->dsp.base,args,kwds);
+}
+
+static PyObject * FToM_out(FToM *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Play((PyObject *)self,self->server,&self->dsp.base,args,kwds,1);
+}
+
+static PyObject * FToM_setMul(FToM *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject * FToM_setAdd(FToM *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject * FToM_setSub(FToM *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject * FToM_setDiv(FToM *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject * FToM_multiply(FToM *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject * FToM_add(FToM *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject * FToM_sub(FToM *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject * FToM_div(FToM *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject * FToM_inplace_multiply(FToM *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject * FToM_inplace_add(FToM *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject * FToM_inplace_sub(FToM *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject * FToM_inplace_div(FToM *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject * FToM_get_mul(FToM *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int FToM_set_mul(FToM *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = FToM_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject * FToM_get_add(FToM *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int FToM_set_add(FToM *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = FToM_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void FToM_apply_input(void *object, double value, const asig_stream *source)
+{
+    utils_error(asig_f_to_m_set_input(object, value, source));
+}
+
+static PyObject * FToM_setInput(FToM *self, PyObject *arg)
+{
+
+    return Asig_SetParameter(arg, &self->input, FToM_apply_input, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject * FToM_get_input(FToM *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->input, 0);
+}
+
+static int FToM_set_input(FToM *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete a utility processor control.");
+        return -1;
+    }
+
+    PyObject *result = FToM_setInput(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject * FToM_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+{
+    PyObject *arg_input = NULL;
+    PyObject *arg_mul = NULL;
+    PyObject *arg_add = NULL;
+    /* Accepted Python constructor keyword order. */
+    static char *keywords[] = {"input", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "O|OO", keywords, &arg_input, &arg_mul, &arg_add))
+    {
         return NULL;
+    }
 
-    self->lastfreq = 8.1758;
-    self->curmidi = 0.0;
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
+    FToM *self = (FToM *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        return NULL;
+    }
 
-    INIT_OBJECT_COMMON
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(FToM_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(FToM_setProcMode);
-
-    static char *kwlist[] = {"input", "mul", "add", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "O|OO", kwlist, &inputtmp, &multmp, &addtmp)) {
+    INIT_OBJECT_COMMON_DSP
+    if (utils_error(asig_f_to_m_init_from_server(&self->dsp, &((Server *)self->server)->dsp, NULL)) < 0)
+    {
         Py_DECREF(self);
         return NULL;
     }
 
-    INIT_INPUT_STREAM
-
-    if (multmp)
+    if (arg_input)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
+        PyObject *result = FToM_setInput(self, arg_input);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
     }
 
-    if (addtmp)
+    if (arg_mul)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
+        PyObject *result = FToM_setMul(self, arg_mul);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
     }
 
+    if (arg_add)
+    {
+        PyObject *result = FToM_setAdd(self, arg_add);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
+    }
+
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(FToM_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
-
-    (*self->mode_func_ptr)(self);
 
     return (PyObject *)self;
 }
 
-static PyObject * FToM_getServer(FToM* self) { GET_SERVER };
-static PyObject * FToM_getStream(FToM* self) { GET_STREAM };
-static PyObject * FToM_setMul(FToM *self, PyObject *arg) { SET_MUL };
-static PyObject * FToM_setAdd(FToM *self, PyObject *arg) { SET_ADD };
-static PyObject * FToM_setSub(FToM *self, PyObject *arg) { SET_SUB };
-static PyObject * FToM_setDiv(FToM *self, PyObject *arg) { SET_DIV };
-
-static PyObject * FToM_play(FToM *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * FToM_out(FToM *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * FToM_stop(FToM *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * FToM_multiply(FToM *self, PyObject *arg) { MULTIPLY };
-static PyObject * FToM_inplace_multiply(FToM *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * FToM_add(FToM *self, PyObject *arg) { ADD };
-static PyObject * FToM_inplace_add(FToM *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * FToM_sub(FToM *self, PyObject *arg) { SUB };
-static PyObject * FToM_inplace_sub(FToM *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * FToM_div(FToM *self, PyObject *arg) { DIV };
-static PyObject * FToM_inplace_div(FToM *self, PyObject *arg) { INPLACE_DIV };
-
-static PyMemberDef FToM_members[] =
+/* Checked native-backed source and arithmetic controls. */
+static PyGetSetDef FToM_getset[] =
 {
-    {"server", T_OBJECT_EX, offsetof(FToM, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(FToM, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(FToM, input), 0, "Input sound object."},
-    {"mul", T_OBJECT_EX, offsetof(FToM, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(FToM, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
+    {"input", (getter)FToM_get_input, (setter)FToM_set_input, NULL, NULL},
+    {"mul", (getter)FToM_get_mul, (setter)FToM_set_mul, NULL, NULL},
+    {"add", (getter)FToM_get_add, (setter)FToM_set_add, NULL, NULL},
+    {NULL}
 };
 
+/* Python type metadata for FToM_members. */
+static PyMemberDef FToM_members[] =
+{
+    {"server", T_OBJECT_EX, offsetof(FToM, server), READONLY, "Pyo server."},
+    {"stream", T_OBJECT_EX, offsetof(FToM, stream), READONLY, "Stream object."},
+    {NULL}  /*Sentinel */
+};
+
+/* Python type metadata for FToM_methods. */
 static PyMethodDef FToM_methods[] =
 {
     {"getServer", (PyCFunction)FToM_getServer, METH_NOARGS, "Returns server object."},
@@ -4429,9 +6732,10 @@ static PyMethodDef FToM_methods[] =
     {"setAdd", (PyCFunction)FToM_setAdd, METH_O, "Sets oscillator add factor."},
     {"setSub", (PyCFunction)FToM_setSub, METH_O, "Sets inverse add factor."},
     {"setDiv", (PyCFunction)FToM_setDiv, METH_O, "Sets inverse mul factor."},
-    {NULL}  /* Sentinel */
+    {NULL}  /*Sentinel */
 };
 
+/* Python type metadata for FToMType_slots. */
 static PyType_Slot FToMType_slots[] =
 {
     {Py_tp_dealloc, FToM_dealloc},
@@ -4448,10 +6752,12 @@ static PyType_Slot FToMType_slots[] =
     {Py_nb_inplace_subtract, FToM_inplace_sub},
     {Py_nb_inplace_multiply, FToM_inplace_multiply},
     {Py_nb_inplace_true_divide, FToM_inplace_div},
+    {Py_tp_getset, FToM_getset},
     {Py_tp_new, FToM_new},
     {0, NULL}
 };
 
+/* Python type metadata for FToMType_spec. */
 static PyType_Spec FToMType_spec =
 {
     "_pyo.FToM_base",
@@ -4461,226 +6767,365 @@ static PyType_Spec FToMType_spec =
     FToMType_slots
 };
 
-PyTypeObject *
-PyoCreateFToMType(PyObject *module)
+PyTypeObject * PyoCreateFToMType(PyObject *module)
 {
+
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &FToMType_spec, NULL);
 }
 
 /************/
 /* MToT */
 /************/
+/* Python provider ownership around native MToT state. */
 typedef struct
 {
-    pyo_audio_HEAD
-    PyObject *input;
-    Stream *input_stream;
-    MYFLT centralkey;
-    MYFLT lastmidi;
-    MYFLT curfreq;
-    int modebuffer[2]; // need at least 2 slots for mul & add
+    asig_audio_HEAD
+    AsigParameter input;
+    asig_m_to_t dsp;
 } MToT;
 
-static void
-MToT_process(MToT *self)
+static void MToT_compute(MToT *self)
 {
-    int i;
-    MYFLT midi;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        midi = in[i];
-
-        if (midi != self->lastmidi)
-        {
-            self->data[i] = self->curfreq = MYPOW(1.0594630943593, midi - self->centralkey);
-            self->lastmidi = midi;
-        }
-        else
-            self->data[i] = self->curfreq;
-    }
+    asig_m_to_t_process(&self->dsp);
 }
 
-static void MToT_postprocessing_ii(MToT *self) { POST_PROCESSING_II };
-static void MToT_postprocessing_ai(MToT *self) { POST_PROCESSING_AI };
-static void MToT_postprocessing_ia(MToT *self) { POST_PROCESSING_IA };
-static void MToT_postprocessing_aa(MToT *self) { POST_PROCESSING_AA };
-static void MToT_postprocessing_ireva(MToT *self) { POST_PROCESSING_IREVA };
-static void MToT_postprocessing_areva(MToT *self) { POST_PROCESSING_AREVA };
-static void MToT_postprocessing_revai(MToT *self) { POST_PROCESSING_REVAI };
-static void MToT_postprocessing_revaa(MToT *self) { POST_PROCESSING_REVAA };
-static void MToT_postprocessing_revareva(MToT *self) { POST_PROCESSING_REVAREVA };
-
-static void
-MToT_setProcMode(MToT *self)
+static int MToT_traverse(MToT *self, visitproc visit, void *arg)
 {
-    int muladdmode;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->input.object);
+    Py_VISIT(self->input.stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
 
-    self->proc_func_ptr = PYO_AUDIO_CALLBACK(MToT_process);
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(MToT_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(MToT_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(MToT_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(MToT_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(MToT_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(MToT_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(MToT_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(MToT_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(MToT_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-MToT_compute_next_data_frame(MToT *self)
-{
-    (*self->proc_func_ptr)(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-MToT_traverse(MToT *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->input);
     return 0;
 }
 
-static int
-MToT_clear(MToT *self)
+static int MToT_clear(MToT *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->input);
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_m_to_t_destroy(&self->dsp);
+    Asig_ClearParameter(&self->input);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Py_CLEAR(self->server);
+
     return 0;
 }
 
-static void
-MToT_dealloc(MToT* self)
+static void MToT_dealloc(MToT *self)
 {
-    pyo_DEALLOC
+    pyo_GC_UNTRACK(self);
     MToT_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-MToT_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject * MToT_getServer(MToT *self)
 {
-    int i;
-    PyObject *inputtmp, *input_streamtmp, *multmp = NULL, *addtmp = NULL;
-    MToT *self;
-    self = (MToT *)type->tp_alloc(type, 0);
-    if (self == NULL)
-        return NULL;
-
-    self->centralkey = 60.0;
-    self->lastmidi = 0;
-    self->curfreq = 8.1757989156437;
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
-
-    INIT_OBJECT_COMMON
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(MToT_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(MToT_setProcMode);
-
-    static char *kwlist[] = {"input", "centralkey", "mul", "add", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, TYPE_O_FOO, kwlist, &inputtmp, &self->centralkey, &multmp, &addtmp)) {
-        Py_DECREF(self);
-        return NULL;
-    }
-
-    INIT_INPUT_STREAM
-
-    if (multmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
-    }
-
-    if (addtmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
-    }
-
-    PYO_ADD_STREAM_OR_RETURN_NULL(self);
-
-    (*self->mode_func_ptr)(self);
-
-    return (PyObject *)self;
+    GET_SERVER
 }
 
-static PyObject *
-MToT_setCentralKey(MToT *self, PyObject *arg)
+static PyObject * MToT_getStream(MToT *self)
 {
-    ASSERT_ARG_NOT_NULL
+    GET_STREAM
+}
 
-    if (PyNumber_Check(arg))
+static PyObject * MToT_play(MToT *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Play((PyObject *)self,self->server,&self->dsp.base,args,kwds,0);
+}
+
+static PyObject * MToT_stop(MToT *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Stop(&self->dsp.base,args,kwds);
+}
+
+static PyObject * MToT_out(MToT *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Play((PyObject *)self,self->server,&self->dsp.base,args,kwds,1);
+}
+
+static PyObject * MToT_setMul(MToT *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject * MToT_setAdd(MToT *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject * MToT_setSub(MToT *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject * MToT_setDiv(MToT *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject * MToT_multiply(MToT *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject * MToT_add(MToT *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject * MToT_sub(MToT *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject * MToT_div(MToT *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject * MToT_inplace_multiply(MToT *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject * MToT_inplace_add(MToT *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject * MToT_inplace_sub(MToT *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject * MToT_inplace_div(MToT *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject * MToT_get_mul(MToT *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int MToT_set_mul(MToT *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
     {
-        self->centralkey = PyFloat_AsDouble(arg);
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = MToT_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject * MToT_get_add(MToT *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int MToT_set_add(MToT *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = MToT_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void MToT_apply_input(void *object, double value, const asig_stream *source)
+{
+    utils_error(asig_m_to_t_set_input(object, value, source));
+}
+
+static PyObject * MToT_setInput(MToT *self, PyObject *arg)
+{
+
+    return Asig_SetParameter(arg, &self->input, MToT_apply_input, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject * MToT_get_input(MToT *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->input, 0);
+}
+
+static int MToT_set_input(MToT *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete a utility processor control.");
+        return -1;
+    }
+
+    PyObject *result = MToT_setInput(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject * MToT_setCentralKey(MToT *self, PyObject *arg)
+{
+    MYFLT key = PyFloat_AsDouble(arg);
+    if (PyErr_Occurred() || utils_error(asig_m_to_t_set_central_key(&self->dsp, key)) < 0)
+    {
+        return NULL;
     }
 
     Py_RETURN_NONE;
 }
 
-static PyObject * MToT_getServer(MToT* self) { GET_SERVER };
-static PyObject * MToT_getStream(MToT* self) { GET_STREAM };
-static PyObject * MToT_setMul(MToT *self, PyObject *arg) { SET_MUL };
-static PyObject * MToT_setAdd(MToT *self, PyObject *arg) { SET_ADD };
-static PyObject * MToT_setSub(MToT *self, PyObject *arg) { SET_SUB };
-static PyObject * MToT_setDiv(MToT *self, PyObject *arg) { SET_DIV };
-
-static PyObject * MToT_play(MToT *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * MToT_out(MToT *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * MToT_stop(MToT *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * MToT_multiply(MToT *self, PyObject *arg) { MULTIPLY };
-static PyObject * MToT_inplace_multiply(MToT *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * MToT_add(MToT *self, PyObject *arg) { ADD };
-static PyObject * MToT_inplace_add(MToT *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * MToT_sub(MToT *self, PyObject *arg) { SUB };
-static PyObject * MToT_inplace_sub(MToT *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * MToT_div(MToT *self, PyObject *arg) { DIV };
-static PyObject * MToT_inplace_div(MToT *self, PyObject *arg) { INPLACE_DIV };
-
-static PyMemberDef MToT_members[] =
+static PyObject * MToT_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
 {
-    {"server", T_OBJECT_EX, offsetof(MToT, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(MToT, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(MToT, input), 0, "Input sound object."},
-    {"mul", T_OBJECT_EX, offsetof(MToT, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(MToT, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
+    PyObject *arg_input = NULL;
+    PyObject *arg_centralkey = NULL;
+    PyObject *arg_mul = NULL;
+    PyObject *arg_add = NULL;
+    /* Accepted Python constructor keyword order. */
+    static char *keywords[] = {"input", "centralkey", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "O|OOO", keywords, &arg_input, &arg_centralkey, &arg_mul, &arg_add))
+    {
+        return NULL;
+    }
+
+    MToT *self = (MToT *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        return NULL;
+    }
+
+    INIT_OBJECT_COMMON_DSP
+    if (utils_error(asig_m_to_t_init_from_server(&self->dsp, &((Server *)self->server)->dsp, NULL)) < 0)
+    {
+        Py_DECREF(self);
+        return NULL;
+    }
+
+    if (arg_input)
+    {
+        PyObject *result = MToT_setInput(self, arg_input);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
+    }
+
+    if (arg_centralkey)
+    {
+        PyObject *result = MToT_setCentralKey(self, arg_centralkey);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
+    }
+
+    if (arg_mul)
+    {
+        PyObject *result = MToT_setMul(self, arg_mul);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
+    }
+
+    if (arg_add)
+    {
+        PyObject *result = MToT_setAdd(self, arg_add);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
+    }
+
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(MToT_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    PYO_ADD_STREAM_OR_RETURN_NULL(self);
+
+    return (PyObject *)self;
+}
+
+/* Checked native-backed source and arithmetic controls. */
+static PyGetSetDef MToT_getset[] =
+{
+    {"input", (getter)MToT_get_input, (setter)MToT_set_input, NULL, NULL},
+    {"mul", (getter)MToT_get_mul, (setter)MToT_set_mul, NULL, NULL},
+    {"add", (getter)MToT_get_add, (setter)MToT_set_add, NULL, NULL},
+    {NULL}
 };
 
+/* Python type metadata for MToT_members. */
+static PyMemberDef MToT_members[] =
+{
+    {"server", T_OBJECT_EX, offsetof(MToT, server), READONLY, "Pyo server."},
+    {"stream", T_OBJECT_EX, offsetof(MToT, stream), READONLY, "Stream object."},
+    {NULL}  /*Sentinel */
+};
+
+/* Python type metadata for MToT_methods. */
 static PyMethodDef MToT_methods[] =
 {
     {"getServer", (PyCFunction)MToT_getServer, METH_NOARGS, "Returns server object."},
@@ -4693,9 +7138,10 @@ static PyMethodDef MToT_methods[] =
     {"setAdd", (PyCFunction)MToT_setAdd, METH_O, "Sets oscillator add factor."},
     {"setSub", (PyCFunction)MToT_setSub, METH_O, "Sets inverse add factor."},
     {"setDiv", (PyCFunction)MToT_setDiv, METH_O, "Sets inverse mul factor."},
-    {NULL}  /* Sentinel */
+    {NULL}  /*Sentinel */
 };
 
+/* Python type metadata for MToTType_slots. */
 static PyType_Slot MToTType_slots[] =
 {
     {Py_tp_dealloc, MToT_dealloc},
@@ -4712,10 +7158,12 @@ static PyType_Slot MToTType_slots[] =
     {Py_nb_inplace_subtract, MToT_inplace_sub},
     {Py_nb_inplace_multiply, MToT_inplace_multiply},
     {Py_nb_inplace_true_divide, MToT_inplace_div},
+    {Py_tp_getset, MToT_getset},
     {Py_tp_new, MToT_new},
     {0, NULL}
 };
 
+/* Python type metadata for MToTType_spec. */
 static PyType_Spec MToTType_spec =
 {
     "_pyo.MToT_base",
@@ -4725,470 +7173,374 @@ static PyType_Spec MToTType_spec =
     MToTType_slots
 };
 
-PyTypeObject *
-PyoCreateMToTType(PyObject *module)
+PyTypeObject * PyoCreateMToTType(PyObject *module)
 {
+
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &MToTType_spec, NULL);
 }
 
 /************/
 /* Resample */
 /************/
+/* Python provider ownership around native Resample state. */
 typedef struct
 {
-    pyo_audio_HEAD
-    PyObject *input;
-    Stream *input_stream;
-    MYFLT **pimpulse;
-    MYFLT **pinput;
-    int factor;
-    int last_factor;
-    int count;
-    int dir;    // Up = 1, DOWN = 0
-    int size;   // UP: 0 = zero-padding, 1 = sample-and-hold, 2+ polyphase lowpass filtering
-    // DOWN: <2 = discard extra samples, 2+ polyphase lowpass filtering
-    int modebuffer[2]; // need at least 2 slots for mul & add
-    int allocated;
+    asig_audio_HEAD
+    AsigParameter input;
+    asig_resample dsp;
 } Resample;
 
-static void
-Resample_create_impulse(Resample *self)
+static void Resample_compute(Resample *self)
 {
-    int i, half;
-    MYFLT val, scl, sum, invSum, env, w;
-    MYFLT impulse[self->size];
-
-    half = self->size / 2;
-    sum = 0.0;
-    w = TWOPI * 0.49 / self->factor;
-
-    for (i = 0; i < half; i++)
-    {
-        env = 0.5 * (1.0 - MYCOS(TWOPI * i / self->size));
-        scl = i - half;
-        val = (MYSIN(w * scl) / scl) * env;
-        sum += val;
-        impulse[i] = val;
-    }
-
-    sum *= 2.0;
-    sum += w;
-    invSum = 1.0 / sum;
-    impulse[half] = w * invSum;
-
-    for (i = 0; i < half; i++)
-    {
-        impulse[i] *= invSum;
-    }
-
-    for (i = half + 1; i < self->size; i++)
-    {
-        impulse[i] = impulse[self->size - i];
-    }
-
-    /* Create sub-filters. */
-    for (i = 0; i < self->size; i++)
-    {
-        self->pimpulse[i % self->factor][(int)(i / self->factor)] = impulse[i];
-    }
+    asig_resample_process(&self->dsp);
 }
 
-static void
-Resample_update_mode(Resample *self)
+static int Resample_traverse(Resample *self, visitproc visit, void *arg)
 {
-    int i = 0, j = 0;
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->input.object);
+    Py_VISIT(self->input.stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
 
-    if (self->size > self->factor)
-    {
-        if (self->allocated)
-        {
-            for (j = 0; j < self->last_factor; j++)
-            {
-                PyMem_RawFree(self->pimpulse[j]);
-                PyMem_RawFree(self->pinput[j]);
-            }
-        }
-
-        self->pimpulse = (MYFLT **)PyMem_RawRealloc(self->pimpulse, self->factor * sizeof(MYFLT *));
-        self->pinput = (MYFLT **)PyMem_RawRealloc(self->pinput, self->factor * sizeof(MYFLT *));
-
-        for (j = 0; j < self->factor; j++)
-        {
-            self->pimpulse[j] = (MYFLT *)PyMem_RawMalloc(self->size / self->factor * sizeof(MYFLT));
-            self->pinput[j] = (MYFLT *)PyMem_RawMalloc(self->size / self->factor * sizeof(MYFLT));
-
-            for (i = 0; i < self->size / self->factor; i++)
-            {
-                self->pinput[j][i] = 0.0;
-            }
-        }
-
-        self->last_factor = self->factor;
-        self->allocated = 1;
-
-        Resample_create_impulse(self);
-    }
-}
-
-static void
-Resample_downsample(Resample *self)
-{
-    int i, j, k, tmp_count, len;
-    MYFLT filtout;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    len = self->size / self->factor;
-
-    if (self->size <= self->factor)
-    {
-        for (i = 0; i < self->bufsize; i++)
-        {
-            self->data[i] = in[i * self->factor];
-        }
-    }
-    else
-    {
-        for (i = 0; i < self->bufsize; i++)
-        {
-            self->data[i] = 0.0;
-
-            for (j = 0; j < self->factor; j++) // for each polyphase sub-filter...
-            {
-                filtout = 0.0;
-                tmp_count = self->count;
-
-                for (k = 0; k < len; k++) // ... apply filter...
-                {
-                    if (tmp_count < 0)
-                        tmp_count += len;
-
-                    filtout += self->pinput[j][tmp_count--] * self->pimpulse[j][k];
-                }
-
-                self->data[i] += filtout; // ... and sum.
-            }
-
-            // Input decomposition (input delay line in reverse order).
-            self->count++;
-
-            if (self->count == len)
-                self->count = 0;
-
-            for (j = 0; j < self->factor; j++)
-            {
-                self->pinput[self->factor - 1 - j][self->count] = in[i * self->factor + j];
-            }
-        }
-    }
-}
-
-static void
-Resample_upsample(Resample *self)
-{
-    int i, j, k, tmp_count, len;
-    MYFLT filtout;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    len = self->size / self->factor;
-
-    if (self->size == 0)
-    {
-        for (i = 0; i < (self->bufsize / self->factor); i++)
-        {
-            j = i * self->factor;
-            self->data[j] = in[i];
-
-            for (k = 1; k < self->factor; k++)
-            {
-                self->data[j + k] = 0.0;
-            }
-        }
-    }
-    else if (self->size == self->factor)
-    {
-        for (i = 0; i < (self->bufsize / self->factor); i++)
-        {
-            for (k = 0; k < self->factor; k++)
-            {
-                self->data[i * self->factor + k] = in[i];
-            }
-        }
-    }
-    else
-    {
-        for (i = 0; i < self->bufsize / self->factor; i++)
-        {
-            for (j = 0; j < self->factor; j++) // for each polyphase sub-filter...
-            {
-                filtout = 0.0;
-                tmp_count = self->count;
-
-                for (k = 0; k < len; k++) // ... apply filter...
-                {
-                    if (tmp_count < 0)
-                        tmp_count += len;
-
-                    filtout += self->pinput[j][tmp_count--] * self->pimpulse[j][k];
-                }
-
-                self->data[i * self->factor + j] = filtout;
-            }
-
-            self->count++;
-
-            if (self->count == len)
-                self->count = 0;
-
-            for (j = 0; j < self->factor; j++)
-            {
-                self->pinput[self->factor - 1 - j][self->count] = in[i];
-            }
-        }
-    }
-}
-
-static void
-Resample_process(Resample *self)
-{
-    if (self->dir == 0)
-        Resample_downsample(self);
-    else
-        Resample_upsample(self);
-}
-
-static void Resample_postprocessing_ii(Resample *self) { POST_PROCESSING_II };
-static void Resample_postprocessing_ai(Resample *self) { POST_PROCESSING_AI };
-static void Resample_postprocessing_ia(Resample *self) { POST_PROCESSING_IA };
-static void Resample_postprocessing_aa(Resample *self) { POST_PROCESSING_AA };
-static void Resample_postprocessing_ireva(Resample *self) { POST_PROCESSING_IREVA };
-static void Resample_postprocessing_areva(Resample *self) { POST_PROCESSING_AREVA };
-static void Resample_postprocessing_revai(Resample *self) { POST_PROCESSING_REVAI };
-static void Resample_postprocessing_revaa(Resample *self) { POST_PROCESSING_REVAA };
-static void Resample_postprocessing_revareva(Resample *self) { POST_PROCESSING_REVAREVA };
-
-static void
-Resample_setProcMode(Resample *self)
-{
-    int muladdmode;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
-
-    self->proc_func_ptr = PYO_AUDIO_CALLBACK(Resample_process);
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Resample_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Resample_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Resample_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Resample_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Resample_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Resample_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Resample_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Resample_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Resample_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-Resample_compute_next_data_frame(Resample *self)
-{
-    (*self->proc_func_ptr)(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-Resample_traverse(Resample *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->input);
     return 0;
 }
 
-static int
-Resample_clear(Resample *self)
+static int Resample_clear(Resample *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->input);
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_resample_destroy(&self->dsp);
+    Asig_ClearParameter(&self->input);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Py_CLEAR(self->server);
+
     return 0;
 }
 
-static void
-Resample_dealloc(Resample* self)
+static void Resample_dealloc(Resample *self)
 {
-    int i;
-    pyo_DEALLOC
-
-    if (self->size > self->factor)
-    {
-        for (i = 0; i < self->factor; i++)
-        {
-            PyMem_RawFree(self->pimpulse[i]);
-            PyMem_RawFree(self->pinput[i]);
-        }
-
-        PyMem_RawFree(self->pimpulse);
-        PyMem_RawFree(self->pinput);
-    }
-
+    pyo_GC_UNTRACK(self);
     Resample_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-Resample_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject * Resample_getServer(Resample *self)
 {
-    int i, lfac, cfac, mode;
-    PyObject *inputtmp, *input_streamtmp, *multmp = NULL, *addtmp = NULL;
-    Resample *self;
-    self = (Resample *)type->tp_alloc(type, 0);
-    if (self == NULL)
-        return NULL;
-
-    self->last_factor = self->factor = 1;
-    self->size = 0;
-    self->count = 0;
-    self->dir = 0;
-    self->allocated = 0;
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
-
-    INIT_OBJECT_COMMON
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Resample_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(Resample_setProcMode);
-
-    static char *kwlist[] = {"input", "mode", "mul", "add", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "O|iOO", kwlist, &inputtmp, &mode, &multmp, &addtmp)) {
-        Py_DECREF(self);
-        return NULL;
-    }
-
-    INIT_INPUT_STREAM
-
-    lfac = Server_getLastResamplingFactor((Server *)self->server);
-    cfac = Server_getCurrentResamplingFactor((Server *)self->server);
-
-    if (lfac == 1)
-    {
-        if (cfac < 0)
-        {
-            self->dir = 0;
-            cfac = -cfac;
-        }
-        else
-            self->dir = 1;
-
-        self->factor = cfac;
-    }
-    else if (cfac == 1)
-    {
-        if (lfac < 0)
-        {
-            self->dir = 1;
-            lfac = -lfac;
-        }
-        else
-            self->dir = 0;
-
-        self->factor = lfac;
-    }
-
-    self->size = self->factor * mode;
-    Resample_update_mode(self);
-
-    if (multmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
-    }
-
-    if (addtmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
-    }
-
-    PYO_ADD_STREAM_OR_RETURN_NULL(self);
-
-    (*self->mode_func_ptr)(self);
-
-    return (PyObject *)self;
+    GET_SERVER
 }
 
-static PyObject *
-Resample_setMode(Resample *self, PyObject *arg)
+static PyObject * Resample_getStream(Resample *self)
 {
-    int mode = -1;
-    ASSERT_ARG_NOT_NULL
+    GET_STREAM
+}
 
-    if (PyLong_Check(arg) == 1)
+static PyObject * Resample_play(Resample *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Play((PyObject *)self,self->server,&self->dsp.base,args,kwds,0);
+}
+
+static PyObject * Resample_stop(Resample *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Stop(&self->dsp.base,args,kwds);
+}
+
+static PyObject * Resample_out(Resample *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Play((PyObject *)self,self->server,&self->dsp.base,args,kwds,1);
+}
+
+static PyObject * Resample_setMul(Resample *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject * Resample_setAdd(Resample *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject * Resample_setSub(Resample *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject * Resample_setDiv(Resample *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject * Resample_multiply(Resample *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject * Resample_add(Resample *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject * Resample_sub(Resample *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject * Resample_div(Resample *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject * Resample_inplace_multiply(Resample *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject * Resample_inplace_add(Resample *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject * Resample_inplace_sub(Resample *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject * Resample_inplace_div(Resample *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject * Resample_get_mul(Resample *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int Resample_set_mul(Resample *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
     {
-        mode = PyLong_AsLong(arg);
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
     }
 
-    if (mode >= 0)
+    PyObject *result = Resample_setMul(self, value);
+    if (!result)
     {
-        self->size = self->factor * mode;
-        Resample_update_mode(self);
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject * Resample_get_add(Resample *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int Resample_set_add(Resample *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = Resample_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void Resample_apply_input(void *object, double value, const asig_stream *source)
+{
+    utils_error(asig_resample_set_input(object, value, source));
+}
+
+static PyObject * Resample_setInput(Resample *self, PyObject *arg)
+{
+
+    return Asig_SetParameter(arg, &self->input, Resample_apply_input, &self->dsp, self->dsp.input_frames);
+}
+
+static PyObject * Resample_get_input(Resample *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->input, 0);
+}
+
+static int Resample_set_input(Resample *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete a utility processor control.");
+        return -1;
+    }
+
+    PyObject *result = Resample_setInput(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject * Resample_setMode(Resample *self, PyObject *arg)
+{
+    long mode = PyLong_AsLong(arg);
+    if (PyErr_Occurred() || mode < INT_MIN || mode > INT_MAX)
+    {
+        if (!PyErr_Occurred())
+        {
+            PyErr_SetString(PyExc_OverflowError, "Utility mode must fit signed int.");
+        }
+
+        return NULL;
+    }
+
+    if (utils_error(asig_resample_set_mode(&self->dsp, (int)mode)) < 0)
+    {
+        return NULL;
     }
 
     Py_RETURN_NONE;
 }
 
-static PyObject * Resample_getServer(Resample* self) { GET_SERVER };
-static PyObject * Resample_getStream(Resample* self) { GET_STREAM };
-static PyObject * Resample_setMul(Resample *self, PyObject *arg) { SET_MUL };
-static PyObject * Resample_setAdd(Resample *self, PyObject *arg) { SET_ADD };
-static PyObject * Resample_setSub(Resample *self, PyObject *arg) { SET_SUB };
-static PyObject * Resample_setDiv(Resample *self, PyObject *arg) { SET_DIV };
-
-static PyObject * Resample_play(Resample *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * Resample_out(Resample *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * Resample_stop(Resample *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * Resample_multiply(Resample *self, PyObject *arg) { MULTIPLY };
-static PyObject * Resample_inplace_multiply(Resample *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * Resample_add(Resample *self, PyObject *arg) { ADD };
-static PyObject * Resample_inplace_add(Resample *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * Resample_sub(Resample *self, PyObject *arg) { SUB };
-static PyObject * Resample_inplace_sub(Resample *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * Resample_div(Resample *self, PyObject *arg) { DIV };
-static PyObject * Resample_inplace_div(Resample *self, PyObject *arg) { INPLACE_DIV };
-
-static PyMemberDef Resample_members[] =
+static PyObject * Resample_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
 {
-    {"server", T_OBJECT_EX, offsetof(Resample, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(Resample, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(Resample, input), 0, "Input sound object."},
-    {"mul", T_OBJECT_EX, offsetof(Resample, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(Resample, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
+    PyObject *arg_input = NULL;
+    PyObject *arg_mode = NULL;
+    PyObject *arg_mul = NULL;
+    PyObject *arg_add = NULL;
+    /* Accepted Python constructor keyword order. */
+    static char *keywords[] = {"input", "mode", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "O|OOO", keywords, &arg_input, &arg_mode, &arg_mul, &arg_add))
+    {
+        return NULL;
+    }
+
+    long mode = arg_mode ? PyLong_AsLong(arg_mode) : 1;
+    if (PyErr_Occurred() || mode < 0 || mode > INT_MAX)
+    {
+        if (!PyErr_Occurred())
+        {
+            PyErr_SetString(PyExc_ValueError, "Invalid resampling mode.");
+        }
+
+        return NULL;
+    }
+
+    Resample *self = (Resample *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        return NULL;
+    }
+
+    INIT_OBJECT_COMMON_DSP
+    if (utils_error(asig_resample_init_from_server(&self->dsp, &((Server *)self->server)->dsp, (int)mode, NULL)) < 0)
+    {
+        Py_DECREF(self);
+        return NULL;
+    }
+
+    if (arg_input)
+    {
+        PyObject *result = Resample_setInput(self, arg_input);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
+    }
+
+    if (arg_mul)
+    {
+        PyObject *result = Resample_setMul(self, arg_mul);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
+    }
+
+    if (arg_add)
+    {
+        PyObject *result = Resample_setAdd(self, arg_add);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
+    }
+
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Resample_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    PYO_ADD_STREAM_OR_RETURN_NULL(self);
+
+    return (PyObject *)self;
+}
+
+/* Checked native-backed source and arithmetic controls. */
+static PyGetSetDef Resample_getset[] =
+{
+    {"input", (getter)Resample_get_input, (setter)Resample_set_input, NULL, NULL},
+    {"mul", (getter)Resample_get_mul, (setter)Resample_set_mul, NULL, NULL},
+    {"add", (getter)Resample_get_add, (setter)Resample_set_add, NULL, NULL},
+    {NULL}
 };
 
+/* Python type metadata for Resample_members. */
+static PyMemberDef Resample_members[] =
+{
+    {"server", T_OBJECT_EX, offsetof(Resample, server), READONLY, "Pyo server."},
+    {"stream", T_OBJECT_EX, offsetof(Resample, stream), READONLY, "Stream object."},
+    {NULL}  /*Sentinel */
+};
+
+/* Python type metadata for Resample_methods. */
 static PyMethodDef Resample_methods[] =
 {
     {"getServer", (PyCFunction)Resample_getServer, METH_NOARGS, "Returns server object."},
@@ -5201,9 +7553,10 @@ static PyMethodDef Resample_methods[] =
     {"setAdd", (PyCFunction)Resample_setAdd, METH_O, "Sets oscillator add factor."},
     {"setSub", (PyCFunction)Resample_setSub, METH_O, "Sets inverse add factor."},
     {"setDiv", (PyCFunction)Resample_setDiv, METH_O, "Sets inverse mul factor."},
-    {NULL}  /* Sentinel */
+    {NULL}  /*Sentinel */
 };
 
+/* Python type metadata for ResampleType_slots. */
 static PyType_Slot ResampleType_slots[] =
 {
     {Py_tp_dealloc, Resample_dealloc},
@@ -5220,10 +7573,12 @@ static PyType_Slot ResampleType_slots[] =
     {Py_nb_inplace_subtract, Resample_inplace_sub},
     {Py_nb_inplace_multiply, Resample_inplace_multiply},
     {Py_nb_inplace_true_divide, Resample_inplace_div},
+    {Py_tp_getset, Resample_getset},
     {Py_tp_new, Resample_new},
     {0, NULL}
 };
 
+/* Python type metadata for ResampleType_spec. */
 static PyType_Spec ResampleType_spec =
 {
     "_pyo.Resample_base",
@@ -5233,8 +7588,8 @@ static PyType_Spec ResampleType_spec =
     ResampleType_slots
 };
 
-PyTypeObject *
-PyoCreateResampleType(PyObject *module)
+PyTypeObject * PyoCreateResampleType(PyObject *module)
 {
+
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &ResampleType_spec, NULL);
 }

@@ -110,7 +110,7 @@ class SfPlayer(PyoObject):
         _trig_objs_tmp = []
         for i in range(lmax):
             _snd_size, _dur, _snd_sr, _snd_chnls, _format, _type = sndinfo(
-                path[0], raise_on_failure=True
+                wrap(path, i), raise_on_failure=True
             )
             self._base_players.append(
                 SfPlayer_base(
@@ -143,25 +143,14 @@ class SfPlayer(PyoObject):
 
         """
         pyoArgsAssert(self, "s", path)
-        if type(self._path) == list:
-            curNchnls = sndinfo(self._path[0], raise_on_failure=True)[3]
-        else:
-            curNchnls = sndinfo(self._path, raise_on_failure=True)[3]
-        if type(path) == list:
-            p = path[0]
-        else:
-            p = path
-        try:
-            _snd_size, _dur, _snd_sr, _snd_chnls, _format, _type = sndinfo(p, raise_on_failure=True)
-        except:
-            return
-        if _snd_chnls != curNchnls:
-            print("Soundfile must contains exactly %d channels." % curNchnls)
-            return
-
+        paths, lmax = convertArgsToLists(path)
+        for i, obj in enumerate(self._base_players):
+            info = sndinfo(wrap(paths, i), raise_on_failure=True)
+            if info[3] != obj.getChannels():
+                raise ValueError("Replacement soundfile must have the same channel count.")
+        for i, obj in enumerate(self._base_players):
+            obj.setSound(stringencode(wrap(paths, i)))
         self._path = path
-        path, lmax = convertArgsToLists(path)
-        [obj.setSound(stringencode(wrap(path, i))) for i, obj in enumerate(self._base_players)]
 
     def setSound(self, path):
         """
@@ -189,9 +178,10 @@ class SfPlayer(PyoObject):
 
         """
         pyoArgsAssert(self, "O", x)
-        self._speed = x
+        original = x
         x, lmax = convertArgsToLists(x)
         [obj.setSpeed(wrap(x, i)) for i, obj in enumerate(self._base_players)]
+        self._speed = original
 
     def setLoop(self, x):
         """
@@ -204,13 +194,14 @@ class SfPlayer(PyoObject):
 
         """
         pyoArgsAssert(self, "b", x)
-        self._loop = x
+        original = x
         x, lmax = convertArgsToLists(x)
         for i, obj in enumerate(self._base_players):
             if wrap(x, i):
                 obj.setLoop(1)
             else:
                 obj.setLoop(0)
+        self._loop = original
 
     def setOffset(self, x):
         """
@@ -223,9 +214,10 @@ class SfPlayer(PyoObject):
 
         """
         pyoArgsAssert(self, "n", x)
-        self._offset = x
+        original = x
         x, lmax = convertArgsToLists(x)
         [obj.setOffset(wrap(x, i)) for i, obj in enumerate(self._base_players)]
+        self._offset = original
 
     def setInterp(self, x):
         """
@@ -238,9 +230,10 @@ class SfPlayer(PyoObject):
 
         """
         pyoArgsAssert(self, "i", x)
-        self._interp = x
+        original = x
         x, lmax = convertArgsToLists(x)
         [obj.setInterp(wrap(x, i)) for i, obj in enumerate(self._base_players)]
+        self._interp = original
 
     def ctrl(self, map_list=None, title=None, wxnoserver=False):
         self._map_list = [

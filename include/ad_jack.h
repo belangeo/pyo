@@ -21,29 +21,11 @@
 #ifndef _AD_JACK_H
 #define _AD_JACK_H
 
-#include <jack/jack.h>
-#include <jack/midiport.h>
 #include "servermodule.h"
+#include "jack_backend.h"
 
-typedef struct
-{
-    unsigned long timestamp;
-    int status;
-    int data1;
-    int data2;
-} PyoJackMidiEvent;
-
-typedef struct
-{
-    int activated;
-    jack_client_t *jack_client;
-    jack_port_t **jack_in_ports;
-    jack_port_t **jack_out_ports;
-    unsigned int midi_event_count;
-    PyoJackMidiEvent *midi_events;
-    jack_port_t *jack_midiin_port;
-    jack_port_t *jack_midiout_port;
-} PyoJackBackendData;
+/* The Python adapter borrows the standalone driver's complete backend state. */
+typedef asig_jack PyoJackBackendData;
 
 int jack_input_port_set_names(Server *self);
 int jack_output_port_set_names(Server *self);
@@ -62,5 +44,4 @@ void jack_pressout(Server *self, int value, int chan, long timestamp);
 void jack_bendout(Server *self, int value, int chan, long timestamp);
 void jack_makenote(Server *self, int pit, int vel, int dur, int chan);
 
-#endif
-/* _AD_JACK_H */
+#endif // _AD_JACK_H

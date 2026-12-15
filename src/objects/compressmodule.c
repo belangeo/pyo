@@ -20,418 +20,634 @@
 
 #include <Python.h>
 #include "structmember.h"
-#include <math.h>
 #include "pyomodule.h"
 #include "streammodule.h"
 #include "servermodule.h"
 #include "dummymodule.h"
 
-/* Compressor */
+#include "asigmodule.h"
+
+/* Report native preparation and connection failures before committing binding references. */
+static int dynamics_status(asig_status status)
+{
+    if (status == ASIG_OK)
+    {
+        return 0;
+    }
+
+    if (status == ASIG_OUT_OF_MEMORY)
+    {
+        PyErr_NoMemory();
+    }
+    else
+    {
+        PyErr_SetString(PyExc_ValueError, "Invalid dynamics configuration or connection.");
+    }
+
+    return -1;
+}
+
+/* Python source references and owned native compress processor. */
 typedef struct
 {
-    pyo_audio_HEAD
+    asig_audio_HEAD
     PyObject *input;
     Stream *input_stream;
-    PyObject *risetime;
-    PyObject *falltime;
-    PyObject *thresh;
-    PyObject *ratio;
-    Stream *risetime_stream;
-    Stream *falltime_stream;
-    Stream *thresh_stream;
-    Stream *ratio_stream;
-    int modebuffer[6]; // need at least 2 slots for mul & add
-    int outputAmp;
-    MYFLT follow;
-    MYFLT knee;
-    long lh_delay;
-    long lh_size;
-    long lh_in_count;
-    MYFLT *lh_buffer;
+    AsigParameter thresh;
+    AsigParameter ratio;
+    AsigParameter risetime;
+    AsigParameter falltime;
+    asig_compress dsp;
 } Compress;
 
-static MYFLT
-C_clip(MYFLT x)
+static void Compress_compute_next_data_frame(Compress *self)
 {
-    if (x < 1.0e-20)
-        return 1.0e-20;
-    else if (x > 1.0)
-        return 1.0;
-    else
-        return x;
+    asig_compress_process(&self->dsp);
 }
 
-static void
-Compress_compress_soft(Compress *self)
+static int Compress_traverse(Compress *self, visitproc visit, void *arg)
 {
-    MYFLT samp, ampthresh, absin, indb, diff, outdb, outa;
-    MYFLT kneethresh, kneescl, knee, kneeratio, invKneeRange;
-    MYFLT risetime, falltime, thresh, ratio;
-    int i;
-    long ind;
-
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    if (self->modebuffer[2] == 0)
-        risetime = PyFloat_AS_DOUBLE(self->risetime);
-    else
-        risetime = Stream_getData((Stream *)self->risetime_stream)[0];
-
-    if (risetime <= 0.0)
-        risetime = 0.001;
-
-    if (self->modebuffer[3] == 0)
-        falltime = PyFloat_AS_DOUBLE(self->falltime);
-    else
-        falltime = Stream_getData((Stream *)self->falltime_stream)[0];
-
-    if (falltime <= 0.0)
-        falltime = 0.001;
-
-    if (self->modebuffer[4] == 0)
-        thresh = PyFloat_AS_DOUBLE(self->thresh);
-    else
-        thresh = Stream_getData((Stream *)self->thresh_stream)[0];
-
-    if (self->modebuffer[5] == 0)
-        ratio = PyFloat_AS_DOUBLE(self->ratio);
-    else
-        ratio = Stream_getData((Stream *)self->ratio_stream)[0];
-
-    ratio = 1.0 / ratio;
-    risetime = MYEXP(-1.0 / (self->sr * risetime));
-    falltime = MYEXP(-1.0 / (self->sr * falltime));
-    knee = self->knee * 0.999 + 0.001; /* 0 = hard knee, 1 = soft knee */
-    thresh += 3.0 * self->knee;
-
-    if (thresh > 0.0)
-        thresh = 0.0;
-
-    ampthresh = MYPOW(10.0, thresh * 0.05); /* up to 3 dB above threshold */
-    kneethresh = MYPOW(10.0, (thresh - (self->knee * 8.5 + 0.5)) * 0.05); /* up to 6 dB under threshold */
-    invKneeRange = 1.0 / (ampthresh - kneethresh);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        /* Envelope follower */
-        absin = in[i];
-
-        if (absin < 0.0)
-            absin = -absin;
-
-        if (self->follow < absin)
-            self->follow = absin + risetime * (self->follow - absin);
-        else
-            self->follow = absin + falltime * (self->follow - absin);
-
-        /* Look ahead */
-        ind = self->lh_in_count - self->lh_delay;
-
-        if (ind < 0)
-            ind += self->lh_size;
-
-        samp = self->lh_buffer[ind];
-
-        self->lh_buffer[self->lh_in_count] = in[i];
-        self->lh_in_count++;
-
-        if (self->lh_in_count >= self->lh_size)
-            self->lh_in_count = 0;
-
-        /* Compress signal */
-        outa = 1.0;
-
-        if (self->follow > ampthresh)   /* Above threshold */
-        {
-            indb = 20.0 * MYLOG10(self->follow + 1.0e-20);
-            diff = indb - thresh;
-            outdb = diff - diff * ratio;
-            outa = MYPOW(10.0, -outdb * 0.05);
-        }
-        else if (self->follow > kneethresh)   /* Under the knee */
-        {
-            kneescl = (self->follow - kneethresh) * invKneeRange;
-            kneeratio = (((knee + 1.0) * kneescl) / (knee + kneescl)) * (ratio - 1.0) + 1.0;
-            indb = 20.0 * MYLOG10(self->follow + 1.0e-20);
-            diff = indb - thresh;
-            outdb = diff - diff * kneeratio;
-            outa = MYPOW(10.0, -outdb * 0.05);
-        }
-
-        if (self->outputAmp == 0)
-            self->data[i] = samp * C_clip(outa);
-        else
-            self->data[i] = C_clip(outa);
-    }
-}
-
-static void Compress_postprocessing_ii(Compress *self) { POST_PROCESSING_II };
-static void Compress_postprocessing_ai(Compress *self) { POST_PROCESSING_AI };
-static void Compress_postprocessing_ia(Compress *self) { POST_PROCESSING_IA };
-static void Compress_postprocessing_aa(Compress *self) { POST_PROCESSING_AA };
-static void Compress_postprocessing_ireva(Compress *self) { POST_PROCESSING_IREVA };
-static void Compress_postprocessing_areva(Compress *self) { POST_PROCESSING_AREVA };
-static void Compress_postprocessing_revai(Compress *self) { POST_PROCESSING_REVAI };
-static void Compress_postprocessing_revaa(Compress *self) { POST_PROCESSING_REVAA };
-static void Compress_postprocessing_revareva(Compress *self) { POST_PROCESSING_REVAREVA };
-
-static void
-Compress_setProcMode(Compress *self)
-{
-    int muladdmode;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Compress_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Compress_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Compress_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Compress_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Compress_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Compress_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Compress_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Compress_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Compress_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-Compress_compute_next_data_frame(Compress *self)
-{
-    (*self->proc_func_ptr)(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-Compress_traverse(Compress *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
     Py_VISIT(self->input);
-    Py_VISIT(self->risetime);
-    Py_VISIT(self->falltime);
-    Py_VISIT(self->thresh);
-    Py_VISIT(self->ratio);
+    Py_VISIT(self->input_stream);
+    Py_VISIT(self->thresh.object);
+    Py_VISIT(self->thresh.stream);
+    Py_VISIT(self->ratio.object);
+    Py_VISIT(self->ratio.stream);
+    Py_VISIT(self->risetime.object);
+    Py_VISIT(self->risetime.stream);
+    Py_VISIT(self->falltime.object);
+    Py_VISIT(self->falltime.stream);
+
     return 0;
 }
 
-static int
-Compress_clear(Compress *self)
+static int Compress_clear(Compress *self)
 {
-    pyo_CLEAR
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_compress_destroy(&self->dsp);
+    Py_CLEAR(self->server);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Py_CLEAR(self->input_stream);
     Py_CLEAR(self->input);
-    Py_CLEAR(self->risetime);
-    Py_CLEAR(self->falltime);
-    Py_CLEAR(self->thresh);
-    Py_CLEAR(self->ratio);
+    Asig_ClearParameter(&self->thresh);
+    Asig_ClearParameter(&self->ratio);
+    Asig_ClearParameter(&self->risetime);
+    Asig_ClearParameter(&self->falltime);
+
     return 0;
 }
 
-static void
-Compress_dealloc(Compress* self)
+static void Compress_dealloc(Compress *self)
 {
-    pyo_DEALLOC
-    PyMem_RawFree(self->lh_buffer);
+    pyo_GC_UNTRACK(self);
     Compress_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-Compress_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject *Compress_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
 {
-    int i;
-    PyObject *inputtmp, *input_streamtmp, *threshtmp = NULL, *ratiotmp = NULL, *risetimetmp = NULL, *falltimetmp = NULL, *multmp = NULL, *addtmp = NULL;
-    PyObject *looktmp = NULL, *kneetmp = NULL;
-    Compress *self;
-    self = (Compress *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    PyObject *input;
+    PyObject *thresh = NULL;
+    PyObject *ratio = NULL;
+    PyObject *risetime = NULL;
+    PyObject *falltime = NULL;
+    PyObject *lookahead = NULL;
+    PyObject *knee = NULL;
+    int output_amp = 0;
+    PyObject *mul = NULL;
+    PyObject *add = NULL;
+
+    /* Public constructor keyword order. */
+    static char *keywords[] = {"input", "thresh", "ratio", "risetime", "falltime", "lookahead", "knee", "outputAmp", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(
+        args,
+        kwds,
+        "O|OOOOOOiOO",
+        keywords,
+        &input,
+        &thresh,
+        &ratio,
+        &risetime,
+        &falltime,
+        &lookahead,
+        &knee,
+        &output_amp,
+        &mul,
+        &add
+    ))
+    {
         return NULL;
+    }
 
-    self->thresh = PyFloat_FromDouble(-20.0);
-    self->ratio = PyFloat_FromDouble(2.0);
-    self->risetime = PyFloat_FromDouble(0.01);
-    self->falltime = PyFloat_FromDouble(0.1);
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
-    self->modebuffer[2] = 0;
-    self->modebuffer[3] = 0;
-    self->modebuffer[4] = 0;
-    self->modebuffer[5] = 0;
-    self->outputAmp = 0;
-    self->follow = 0.0;
-    self->lh_delay = 0;
-    self->lh_in_count = 0;
-    self->knee = 0.;
+    Compress *self = (Compress *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        return NULL;
+    }
 
-    INIT_OBJECT_COMMON
+    INIT_OBJECT_COMMON_DSP
+    int frames = asig_server_get_buffer_size(&((Server *)self->server)->dsp);
+    self->input_stream = Asig_GetStream(input, frames);
+    if (!self->input_stream)
+    {
+        Py_DECREF(self);
+
+        return NULL;
+    }
+
+    self->input = Py_NewRef(input);
+    asig_status status = asig_compress_init_from_server(
+        &self->dsp,
+        &((Server *)self->server)->dsp,
+        self->input_stream->core,
+        NULL
+    );
+    if (dynamics_status(status) < 0)
+    {
+        Py_DECREF(self);
+
+        return NULL;
+    }
 
     Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Compress_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(Compress_setProcMode);
-
-    static char *kwlist[] = {"input", "thresh", "ratio", "risetime", "falltime", "lookahead", "knee", "outputAmp", "mul", "add", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "O|OOOOOOiOO", kwlist, &inputtmp, &threshtmp, &ratiotmp, &risetimetmp, &falltimetmp, &looktmp, &kneetmp, &self->outputAmp, &multmp, &addtmp)) {
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    if (dynamics_status(asig_compress_set_output_amp(&self->dsp, output_amp)) < 0)
+    {
         Py_DECREF(self);
+
         return NULL;
     }
 
-    INIT_INPUT_STREAM
-
-    if (threshtmp)
+    if (thresh)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setThresh", threshtmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setThresh", thresh);
     }
 
-    if (ratiotmp)
+    if (ratio)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setRatio", ratiotmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setRatio", ratio);
     }
 
-    if (risetimetmp)
+    if (risetime)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setRiseTime", risetimetmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setRiseTime", risetime);
     }
 
-    if (falltimetmp)
+    if (falltime)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFallTime", falltimetmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFallTime", falltime);
     }
 
-    if (multmp)
+    if (lookahead)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setLookAhead", lookahead);
     }
 
-    if (addtmp)
+    if (knee)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setKnee", knee);
     }
 
-    PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setLookAhead", looktmp);
-    PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setKnee", kneetmp);
-
-    self->lh_size = (long)(0.025 * self->sr + 0.5);
-    self->lh_buffer = (MYFLT *)PyMem_RawRealloc(self->lh_buffer, (self->lh_size + 1) * sizeof(MYFLT));
-
-    for (i = 0; i < (self->lh_size + 1); i++)
+    if (mul)
     {
-        self->lh_buffer[i] = 0.;
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", mul);
     }
 
-    self->proc_func_ptr = PYO_AUDIO_CALLBACK(Compress_compress_soft);
+    if (add)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", add);
+    }
 
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
-
-    (*self->mode_func_ptr)(self);
 
     return (PyObject *)self;
 }
 
-static PyObject * Compress_getServer(Compress* self) { GET_SERVER };
-static PyObject * Compress_getStream(Compress* self) { GET_STREAM };
-static PyObject * Compress_setMul(Compress *self, PyObject *arg) { SET_MUL };
-static PyObject * Compress_setAdd(Compress *self, PyObject *arg) { SET_ADD };
-static PyObject * Compress_setSub(Compress *self, PyObject *arg) { SET_SUB };
-static PyObject * Compress_setDiv(Compress *self, PyObject *arg) { SET_DIV };
-
-static PyObject * Compress_play(Compress *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * Compress_out(Compress *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * Compress_stop(Compress *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * Compress_multiply(Compress *self, PyObject *arg) { MULTIPLY };
-static PyObject * Compress_inplace_multiply(Compress *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * Compress_add(Compress *self, PyObject *arg) { ADD };
-static PyObject * Compress_inplace_add(Compress *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * Compress_sub(Compress *self, PyObject *arg) { SUB };
-static PyObject * Compress_inplace_sub(Compress *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * Compress_div(Compress *self, PyObject *arg) { DIV };
-static PyObject * Compress_inplace_div(Compress *self, PyObject *arg) { INPLACE_DIV };
-
-static PyObject * Compress_setRiseTime(Compress *self, PyObject *arg) { SET_PARAM(self->risetime, self->risetime_stream, 2); }
-static PyObject * Compress_setFallTime(Compress *self, PyObject *arg) { SET_PARAM(self->falltime, self->falltime_stream, 3); }
-static PyObject * Compress_setThresh(Compress *self, PyObject *arg) { SET_PARAM(self->thresh, self->thresh_stream, 4); }
-static PyObject * Compress_setRatio(Compress *self, PyObject *arg) { SET_PARAM(self->ratio, self->ratio_stream, 5); }
-
-static PyObject *
-Compress_setLookAhead(Compress *self, PyObject *arg)
+static PyObject *Compress_getServer(Compress *self)
 {
-    MYFLT tmp;
+    GET_SERVER
+}
 
-    ASSERT_ARG_NOT_NULL
+static PyObject *Compress_getStream(Compress *self)
+{
+    GET_STREAM
+}
 
+static PyObject *Compress_setMul(Compress *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *Compress_setAdd(Compress *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *Compress_setSub(Compress *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *Compress_setDiv(Compress *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *Compress_play(Compress *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 0);
+}
+
+static PyObject *Compress_out(Compress *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 1);
+}
+
+static PyObject *Compress_stop(Compress *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Stop(&self->dsp.base, args, kwds);
+}
+
+static PyObject *Compress_multiply(Compress *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject *Compress_inplace_multiply(Compress *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject *Compress_add(Compress *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject *Compress_inplace_add(Compress *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject *Compress_sub(Compress *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject *Compress_inplace_sub(Compress *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject *Compress_div(Compress *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject *Compress_inplace_div(Compress *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject *Compress_getMulAttribute(Compress *self, void *closure)
+{
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int Compress_setMulAttribute(Compress *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete mul.");
+
+        return -1;
+    }
+
+    PyObject *result = Compress_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *Compress_getAddAttribute(Compress *self, void *closure)
+{
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int Compress_setAddAttribute(Compress *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete add.");
+
+        return -1;
+    }
+
+    PyObject *result = Compress_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *Compress_getInputAttribute(Compress *self, void *closure)
+{
+    return Py_NewRef(self->input);
+}
+
+static int Compress_setInputAttribute(Compress *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete input.");
+
+        return -1;
+    }
+
+    Stream *stream = Asig_GetStream(value, self->dsp.base.bufsize);
+    if (!stream)
+    {
+        return -1;
+    }
+
+    if (asig_compress_set_input(&self->dsp, stream->core) != ASIG_OK)
+    {
+        Py_DECREF(stream);
+        PyErr_SetString(PyExc_ValueError, "Invalid math input connection.");
+
+        return -1;
+    }
+
+    PyObject *previous_input = self->input;
+    Stream *previous_stream = self->input_stream;
+    self->input = Py_NewRef(value);
+    self->input_stream = stream;
+    Py_XDECREF(previous_stream);
+    Py_XDECREF(previous_input);
+
+    return 0;
+}
+
+static void Compress_applyThresh(void *context, double value, const asig_stream *source)
+{
+    asig_compress *self = context;
+    asig_status status;
+    if (source)
+    {
+        status = asig_compress_set_thresh_stream(self, source);
+    }
+    else
+    {
+        status = asig_compress_set_thresh(self, value);
+    }
+
+    dynamics_status(status);
+}
+
+static PyObject *Compress_setThresh(Compress *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->thresh, Compress_applyThresh, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *Compress_getThreshAttribute(Compress *self, void *closure)
+{
+    return Asig_GetParameter(&self->thresh, self->dsp.thresh);
+}
+
+static int Compress_setThreshAttribute(Compress *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete thresh.");
+
+        return -1;
+    }
+
+    PyObject *result = Compress_setThresh(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void Compress_applyRatio(void *context, double value, const asig_stream *source)
+{
+    asig_compress *self = context;
+    asig_status status;
+    if (source)
+    {
+        status = asig_compress_set_ratio_stream(self, source);
+    }
+    else
+    {
+        status = asig_compress_set_ratio(self, value);
+    }
+
+    dynamics_status(status);
+}
+
+static PyObject *Compress_setRatio(Compress *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->ratio, Compress_applyRatio, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *Compress_getRatioAttribute(Compress *self, void *closure)
+{
+    return Asig_GetParameter(&self->ratio, self->dsp.ratio);
+}
+
+static int Compress_setRatioAttribute(Compress *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete ratio.");
+
+        return -1;
+    }
+
+    PyObject *result = Compress_setRatio(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void Compress_applyRiseTime(void *context, double value, const asig_stream *source)
+{
+    asig_compress *self = context;
+    asig_status status;
+    if (source)
+    {
+        status = asig_compress_set_risetime_stream(self, source);
+    }
+    else
+    {
+        status = asig_compress_set_risetime(self, value);
+    }
+
+    dynamics_status(status);
+}
+
+static PyObject *Compress_setRiseTime(Compress *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->risetime, Compress_applyRiseTime, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *Compress_getRiseTimeAttribute(Compress *self, void *closure)
+{
+    return Asig_GetParameter(&self->risetime, self->dsp.risetime);
+}
+
+static int Compress_setRiseTimeAttribute(Compress *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete risetime.");
+
+        return -1;
+    }
+
+    PyObject *result = Compress_setRiseTime(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void Compress_applyFallTime(void *context, double value, const asig_stream *source)
+{
+    asig_compress *self = context;
+    asig_status status;
+    if (source)
+    {
+        status = asig_compress_set_falltime_stream(self, source);
+    }
+    else
+    {
+        status = asig_compress_set_falltime(self, value);
+    }
+
+    dynamics_status(status);
+}
+
+static PyObject *Compress_setFallTime(Compress *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->falltime, Compress_applyFallTime, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *Compress_getFallTimeAttribute(Compress *self, void *closure)
+{
+    return Asig_GetParameter(&self->falltime, self->dsp.falltime);
+}
+
+static int Compress_setFallTimeAttribute(Compress *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete falltime.");
+
+        return -1;
+    }
+
+    PyObject *result = Compress_setFallTime(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *Compress_setLookAhead(Compress *self, PyObject *arg)
+{
     if (PyNumber_Check(arg))
     {
-        tmp = PyFloat_AsDouble(arg);
-
-        if (tmp <= 25.0)
-            self->lh_delay = (long)(tmp * 0.001 * self->sr);
-        else
-            PySys_WriteStdout("Compress: lookahead argument must be less than 25.0 ms.\n");
+        double value = PyFloat_AsDouble(arg);
+        if (PyErr_Occurred() || dynamics_status(asig_compress_set_lookahead(&self->dsp, value)) < 0)
+        {
+            return NULL;
+        }
     }
 
     Py_RETURN_NONE;
 }
 
-static PyObject *
-Compress_setKnee(Compress *self, PyObject *arg)
+static PyObject *Compress_setKnee(Compress *self, PyObject *arg)
 {
-    MYFLT tmp;
-
-    ASSERT_ARG_NOT_NULL
-
     if (PyNumber_Check(arg))
     {
-        tmp = PyFloat_AsDouble(arg);
-
-        if (tmp >= 0.0 && tmp <= 1.0)
-            self->knee = tmp;
-        else
-            PySys_WriteStdout("Compress: knee argument must be in range 0 (hard) -> 1 (soft).\n");
+        double value = PyFloat_AsDouble(arg);
+        if (PyErr_Occurred() || dynamics_status(asig_compress_set_knee(&self->dsp, value)) < 0)
+        {
+            return NULL;
+        }
     }
 
     Py_RETURN_NONE;
 }
 
+/* Native-backed input/control and arithmetic properties. */
+static PyGetSetDef Compress_getset[] =
+{
+    {"thresh", (getter)Compress_getThreshAttribute, (setter)Compress_setThreshAttribute, NULL, NULL},
+    {"ratio", (getter)Compress_getRatioAttribute, (setter)Compress_setRatioAttribute, NULL, NULL},
+    {"risetime", (getter)Compress_getRiseTimeAttribute, (setter)Compress_setRiseTimeAttribute, NULL, NULL},
+    {"falltime", (getter)Compress_getFallTimeAttribute, (setter)Compress_setFallTimeAttribute, NULL, NULL},
+
+    {"input", (getter)Compress_getInputAttribute, (setter)Compress_setInputAttribute, NULL, NULL},
+    {"mul", (getter)Compress_getMulAttribute, (setter)Compress_setMulAttribute, NULL, NULL},
+    {"add", (getter)Compress_getAddAttribute, (setter)Compress_setAddAttribute, NULL, NULL},
+    {NULL}
+};
+
+/* Dynamics PyMemberDef declarations. */
 static PyMemberDef Compress_members[] =
 {
     {"server", T_OBJECT_EX, offsetof(Compress, server), 0, "Pyo server."},
     {"stream", T_OBJECT_EX, offsetof(Compress, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(Compress, input), 0, "Input sound object."},
-    {"thresh", T_OBJECT_EX, offsetof(Compress, thresh), 0, "Compressor threshold."},
-    {"ratio", T_OBJECT_EX, offsetof(Compress, ratio), 0, "Compressor ratio."},
-    {"risetime", T_OBJECT_EX, offsetof(Compress, risetime), 0, "Rising portamento time in seconds."},
-    {"falltime", T_OBJECT_EX, offsetof(Compress, falltime), 0, "Falling portamento time in seconds."},
-    {"mul", T_OBJECT_EX, offsetof(Compress, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(Compress, add), 0, "Add factor."},
     {NULL}  /* Sentinel */
 };
 
+/* Dynamics PyMethodDef declarations. */
 static PyMethodDef Compress_methods[] =
 {
     {"getServer", (PyCFunction)Compress_getServer, METH_NOARGS, "Returns server object."},
@@ -452,6 +668,7 @@ static PyMethodDef Compress_methods[] =
     {NULL}  /* Sentinel */
 };
 
+/* Dynamics PyType_Slot declarations. */
 static PyType_Slot CompressType_slots[] =
 {
     {Py_tp_dealloc, Compress_dealloc},
@@ -460,6 +677,7 @@ static PyType_Slot CompressType_slots[] =
     {Py_tp_clear, Compress_clear},
     {Py_tp_methods, Compress_methods},
     {Py_tp_members, Compress_members},
+    {Py_tp_getset, Compress_getset},
     {Py_nb_add, Compress_add},
     {Py_nb_subtract, Compress_sub},
     {Py_nb_multiply, Compress_multiply},
@@ -472,6 +690,7 @@ static PyType_Slot CompressType_slots[] =
     {0, NULL}
 };
 
+/* Dynamics PyType_Spec declarations. */
 static PyType_Spec CompressType_spec =
 {
     "_pyo.Compress_base",
@@ -481,865 +700,533 @@ static PyType_Spec CompressType_spec =
     CompressType_slots
 };
 
-PyTypeObject *
-PyoCreateCompressType(PyObject *module)
+PyTypeObject *PyoCreateCompressType(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &CompressType_spec, NULL);
 }
 
-const MYFLT GATE_MIN_RAMP_TIME = 0.0001;
-/************/
-/* Gate */
-/************/
+/* Python source references and owned native gate processor. */
 typedef struct
 {
-    pyo_audio_HEAD
+    asig_audio_HEAD
     PyObject *input;
     Stream *input_stream;
-    PyObject *thresh;
-    Stream *thresh_stream;
-    PyObject *risetime;
-    Stream *risetime_stream;
-    PyObject *falltime;
-    Stream *falltime_stream;
-    int modebuffer[5]; // need at least 2 slots for mul & add
-    int outputAmp;
-    MYFLT lpfollow;
-    MYFLT lpfactor;
-    MYFLT gate;
-    MYFLT last_risetime;
-    MYFLT last_falltime;
-    MYFLT risefactor;
-    MYFLT fallfactor;
-    long lh_delay;
-    long lh_size;
-    long lh_in_count;
-    MYFLT *lh_buffer;
+    AsigParameter thresh;
+    AsigParameter risetime;
+    AsigParameter falltime;
+    asig_gate dsp;
 } Gate;
 
-static void
-Gate_filters_iii(Gate *self)
+static void Gate_compute_next_data_frame(Gate *self)
 {
-    MYFLT samp, absin, thresh, ampthresh, risetime, falltime;
-    int i, ind;
-
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    thresh = PyFloat_AS_DOUBLE(self->thresh);
-    risetime = PyFloat_AS_DOUBLE(self->risetime);
-
-    if (risetime <= 0.0)
-        risetime = GATE_MIN_RAMP_TIME;
-
-    falltime = PyFloat_AS_DOUBLE(self->falltime);
-
-    if (falltime <= 0.0)
-        falltime = GATE_MIN_RAMP_TIME;
-
-    if (risetime != self->last_risetime)
-    {
-        self->risefactor = MYEXP(-1.0 / (self->sr * risetime));
-        self->last_risetime = risetime;
-    }
-
-    if (falltime != self->last_falltime)
-    {
-        self->fallfactor = MYEXP(-1.0 / (self->sr * falltime));
-        self->last_falltime = falltime;
-    }
-
-    ampthresh = MYPOW(10.0, thresh * 0.05);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        /* Follower */
-        absin = in[i] * in[i];
-        self->lpfollow = absin + self->lpfactor * (self->lpfollow - absin);
-
-        /* Gate slope */
-        if (self->lpfollow >= ampthresh)
-            self->gate = 1.0 + self->risefactor * (self->gate - 1.0);
-        else
-            self->gate = self->fallfactor * self->gate;
-
-        /* Look ahead */
-        ind = self->lh_in_count - self->lh_delay;
-
-        if (ind < 0)
-            ind += self->lh_size;
-
-        samp = self->lh_buffer[ind];
-
-        self->lh_buffer[self->lh_in_count] = in[i];
-        self->lh_in_count++;
-
-        if (self->lh_in_count >= self->lh_size)
-            self->lh_in_count = 0;
-
-        /* Gate the signal */
-        if (self->outputAmp == 0)
-            self->data[i] = samp * self->gate;
-        else
-            self->data[i] = self->gate;
-    }
+    asig_gate_process(&self->dsp);
 }
 
-static void
-Gate_filters_aii(Gate *self)
+static int Gate_traverse(Gate *self, visitproc visit, void *arg)
 {
-    MYFLT samp, absin, thresh, ampthresh, risetime, falltime;
-    int i, ind;
-
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT *tr = Stream_getData((Stream *)self->thresh_stream);
-
-    risetime = PyFloat_AS_DOUBLE(self->risetime);
-
-    if (risetime <= 0.0)
-        risetime = GATE_MIN_RAMP_TIME;
-
-    falltime = PyFloat_AS_DOUBLE(self->falltime);
-
-    if (falltime <= 0.0)
-        falltime = GATE_MIN_RAMP_TIME;
-
-    if (risetime != self->last_risetime)
-    {
-        self->risefactor = MYEXP(-1.0 / (self->sr * risetime));
-        self->last_risetime = risetime;
-    }
-
-    if (falltime != self->last_falltime)
-    {
-        self->fallfactor = MYEXP(-1.0 / (self->sr * falltime));
-        self->last_falltime = falltime;
-    }
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        thresh = tr[i];
-        ampthresh = MYPOW(10.0, thresh * 0.05);
-        /* Follower */
-        absin = in[i] * in[i];
-        self->lpfollow = absin + self->lpfactor * (self->lpfollow - absin);
-
-        /* Gate slope */
-        if (self->lpfollow >= ampthresh)
-            self->gate = 1.0 + self->risefactor * (self->gate - 1.0);
-        else
-            self->gate = self->fallfactor * self->gate;
-
-        /* Look ahead */
-        ind = self->lh_in_count - self->lh_delay;
-
-        if (ind < 0)
-            ind += self->lh_size;
-
-        samp = self->lh_buffer[ind];
-
-        self->lh_buffer[self->lh_in_count] = in[i];
-        self->lh_in_count++;
-
-        if (self->lh_in_count >= self->lh_size)
-            self->lh_in_count = 0;
-
-        /* Gate the signal */
-        if (self->outputAmp == 0)
-            self->data[i] = samp * self->gate;
-        else
-            self->data[i] = self->gate;
-    }
-}
-
-static void
-Gate_filters_iai(Gate *self)
-{
-    MYFLT samp, absin, thresh, ampthresh, risetime, falltime;
-    int i, ind;
-
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    thresh = PyFloat_AS_DOUBLE(self->thresh);
-    MYFLT *rise = Stream_getData((Stream *)self->risetime_stream);
-
-    falltime = PyFloat_AS_DOUBLE(self->falltime);
-
-    if (falltime <= 0.0)
-        falltime = GATE_MIN_RAMP_TIME;
-
-    if (falltime != self->last_falltime)
-    {
-        self->fallfactor = MYEXP(-1.0 / (self->sr * falltime));
-        self->last_falltime = falltime;
-    }
-
-    ampthresh = MYPOW(10.0, thresh * 0.05);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        risetime = rise[i];
-
-        if (risetime <= 0.0)
-            risetime = GATE_MIN_RAMP_TIME;
-
-        if (risetime != self->last_risetime)
-        {
-            self->risefactor = MYEXP(-1.0 / (self->sr * risetime));
-            self->last_risetime = risetime;
-        }
-
-        /* Follower */
-        absin = in[i] * in[i];
-        self->lpfollow = absin + self->lpfactor * (self->lpfollow - absin);
-
-        /* Gate slope */
-        if (self->lpfollow >= ampthresh)
-            self->gate = 1.0 + self->risefactor * (self->gate - 1.0);
-        else
-            self->gate = self->fallfactor * self->gate;
-
-        /* Look ahead */
-        ind = self->lh_in_count - self->lh_delay;
-
-        if (ind < 0)
-            ind += self->lh_size;
-
-        samp = self->lh_buffer[ind];
-
-        self->lh_buffer[self->lh_in_count] = in[i];
-        self->lh_in_count++;
-
-        if (self->lh_in_count >= self->lh_size)
-            self->lh_in_count = 0;
-
-        /* Gate the signal */
-        if (self->outputAmp == 0)
-            self->data[i] = samp * self->gate;
-        else
-            self->data[i] = self->gate;
-    }
-}
-
-static void
-Gate_filters_aai(Gate *self)
-{
-    MYFLT samp, absin, thresh, ampthresh, risetime, falltime;
-    int i, ind;
-
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    MYFLT *tr = Stream_getData((Stream *)self->thresh_stream);
-    MYFLT *rise = Stream_getData((Stream *)self->risetime_stream);
-
-    falltime = PyFloat_AS_DOUBLE(self->falltime);
-
-    if (falltime <= 0.0)
-        falltime = GATE_MIN_RAMP_TIME;
-
-    if (falltime != self->last_falltime)
-    {
-        self->fallfactor = MYEXP(-1.0 / (self->sr * falltime));
-        self->last_falltime = falltime;
-    }
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        thresh = tr[i];
-        ampthresh = MYPOW(10.0, thresh * 0.05);
-        risetime = rise[i];
-
-        if (risetime <= 0.0)
-            risetime = GATE_MIN_RAMP_TIME;
-
-        if (risetime != self->last_risetime)
-        {
-            self->risefactor = MYEXP(-1.0 / (self->sr * risetime));
-            self->last_risetime = risetime;
-        }
-
-        /* Follower */
-        absin = in[i] * in[i];
-        self->lpfollow = absin + self->lpfactor * (self->lpfollow - absin);
-
-        /* Gate slope */
-        if (self->lpfollow >= ampthresh)
-            self->gate = 1.0 + self->risefactor * (self->gate - 1.0);
-        else
-            self->gate = self->fallfactor * self->gate;
-
-        /* Look ahead */
-        ind = self->lh_in_count - self->lh_delay;
-
-        if (ind < 0)
-            ind += self->lh_size;
-
-        samp = self->lh_buffer[ind];
-
-        self->lh_buffer[self->lh_in_count] = in[i];
-        self->lh_in_count++;
-
-        if (self->lh_in_count >= self->lh_size)
-            self->lh_in_count = 0;
-
-        /* Gate the signal */
-        if (self->outputAmp == 0)
-            self->data[i] = samp * self->gate;
-        else
-            self->data[i] = self->gate;
-    }
-}
-
-static void
-Gate_filters_iia(Gate *self)
-{
-    MYFLT samp, absin, thresh, ampthresh, risetime, falltime;
-    int i, ind;
-
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    thresh = PyFloat_AS_DOUBLE(self->thresh);
-    risetime = PyFloat_AS_DOUBLE(self->risetime);
-
-    if (risetime <= 0.0)
-        risetime = GATE_MIN_RAMP_TIME;
-
-    MYFLT *fall = Stream_getData((Stream *)self->falltime_stream);
-
-    if (risetime != self->last_risetime)
-    {
-        self->risefactor = MYEXP(-1.0 / (self->sr * risetime));
-        self->last_risetime = risetime;
-    }
-
-    ampthresh = MYPOW(10.0, thresh * 0.05);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        falltime = fall[i];
-
-        if (falltime <= 0.0)
-            falltime = GATE_MIN_RAMP_TIME;
-
-        if (falltime != self->last_falltime)
-        {
-            self->fallfactor = MYEXP(-1.0 / (self->sr * falltime));
-            self->last_falltime = falltime;
-        }
-
-        /* Follower */
-        absin = in[i] * in[i];
-        self->lpfollow = absin + self->lpfactor * (self->lpfollow - absin);
-
-        /* Gate slope */
-        if (self->lpfollow >= ampthresh)
-            self->gate = 1.0 + self->risefactor * (self->gate - 1.0);
-        else
-            self->gate = self->fallfactor * self->gate;
-
-        /* Look ahead */
-        ind = self->lh_in_count - self->lh_delay;
-
-        if (ind < 0)
-            ind += self->lh_size;
-
-        samp = self->lh_buffer[ind];
-
-        self->lh_buffer[self->lh_in_count] = in[i];
-        self->lh_in_count++;
-
-        if (self->lh_in_count >= self->lh_size)
-            self->lh_in_count = 0;
-
-        /* Gate the signal */
-        if (self->outputAmp == 0)
-            self->data[i] = samp * self->gate;
-        else
-            self->data[i] = self->gate;
-    }
-}
-
-static void
-Gate_filters_aia(Gate *self)
-{
-    MYFLT samp, absin, thresh, ampthresh, risetime, falltime;
-    int i, ind;
-
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    MYFLT *tr = Stream_getData((Stream *)self->thresh_stream);
-    risetime = PyFloat_AS_DOUBLE(self->risetime);
-
-    if (risetime <= 0.0)
-        risetime = GATE_MIN_RAMP_TIME;
-
-    MYFLT *fall = Stream_getData((Stream *)self->falltime_stream);
-
-    if (risetime != self->last_risetime)
-    {
-        self->risefactor = MYEXP(-1.0 / (self->sr * risetime));
-        self->last_risetime = risetime;
-    }
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        thresh = tr[i];
-        ampthresh = MYPOW(10.0, thresh * 0.05);
-        falltime = fall[i];
-
-        if (falltime <= 0.0)
-            falltime = GATE_MIN_RAMP_TIME;
-
-        if (falltime != self->last_falltime)
-        {
-            self->fallfactor = MYEXP(-1.0 / (self->sr * falltime));
-            self->last_falltime = falltime;
-        }
-
-        /* Follower */
-        absin = in[i] * in[i];
-        self->lpfollow = absin + self->lpfactor * (self->lpfollow - absin);
-
-        /* Gate slope */
-        if (self->lpfollow >= ampthresh)
-            self->gate = 1.0 + self->risefactor * (self->gate - 1.0);
-        else
-            self->gate = self->fallfactor * self->gate;
-
-        /* Look ahead */
-        ind = self->lh_in_count - self->lh_delay;
-
-        if (ind < 0)
-            ind += self->lh_size;
-
-        samp = self->lh_buffer[ind];
-
-        self->lh_buffer[self->lh_in_count] = in[i];
-        self->lh_in_count++;
-
-        if (self->lh_in_count >= self->lh_size)
-            self->lh_in_count = 0;
-
-        /* Gate the signal */
-        if (self->outputAmp == 0)
-            self->data[i] = samp * self->gate;
-        else
-            self->data[i] = self->gate;
-    }
-}
-
-static void
-Gate_filters_iaa(Gate *self)
-{
-    MYFLT samp, absin, thresh, ampthresh, risetime, falltime;
-    int i, ind;
-
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    thresh = PyFloat_AS_DOUBLE(self->thresh);
-    MYFLT *rise = Stream_getData((Stream *)self->risetime_stream);
-    MYFLT *fall = Stream_getData((Stream *)self->falltime_stream);
-
-    ampthresh = MYPOW(10.0, thresh * 0.05);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        risetime = rise[i];
-
-        if (risetime <= 0.0)
-            risetime = GATE_MIN_RAMP_TIME;
-
-        if (risetime != self->last_risetime)
-        {
-            self->risefactor = MYEXP(-1.0 / (self->sr * risetime));
-            self->last_risetime = risetime;
-        }
-
-        falltime = fall[i];
-
-        if (falltime <= 0.0)
-            falltime = GATE_MIN_RAMP_TIME;
-
-        if (falltime != self->last_falltime)
-        {
-            self->fallfactor = MYEXP(-1.0 / (self->sr * falltime));
-            self->last_falltime = falltime;
-        }
-
-        /* Follower */
-        absin = in[i] * in[i];
-        self->lpfollow = absin + self->lpfactor * (self->lpfollow - absin);
-
-        /* Gate slope */
-        if (self->lpfollow >= ampthresh)
-            self->gate = 1.0 + self->risefactor * (self->gate - 1.0);
-        else
-            self->gate = self->fallfactor * self->gate;
-
-        /* Look ahead */
-        ind = self->lh_in_count - self->lh_delay;
-
-        if (ind < 0)
-            ind += self->lh_size;
-
-        samp = self->lh_buffer[ind];
-
-        self->lh_buffer[self->lh_in_count] = in[i];
-        self->lh_in_count++;
-
-        if (self->lh_in_count >= self->lh_size)
-            self->lh_in_count = 0;
-
-        /* Gate the signal */
-        if (self->outputAmp == 0)
-            self->data[i] = samp * self->gate;
-        else
-            self->data[i] = self->gate;
-    }
-}
-
-static void
-Gate_filters_aaa(Gate *self)
-{
-    MYFLT samp, absin, thresh, ampthresh, risetime, falltime;
-    int i, ind;
-
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    MYFLT *tr = Stream_getData((Stream *)self->thresh_stream);
-    MYFLT *rise = Stream_getData((Stream *)self->risetime_stream);
-    MYFLT *fall = Stream_getData((Stream *)self->falltime_stream);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        thresh = tr[i];
-        ampthresh = MYPOW(10.0, thresh * 0.05);
-        risetime = rise[i];
-
-        if (risetime <= 0.0)
-            risetime = 0.001;
-
-        if (risetime != self->last_risetime)
-        {
-            self->risefactor = MYEXP(-1.0 / (self->sr * risetime));
-            self->last_risetime = risetime;
-        }
-
-        falltime = fall[i];
-
-        if (falltime <= 0.0)
-            falltime = 0.001;
-
-        if (falltime != self->last_falltime)
-        {
-            self->fallfactor = MYEXP(-1.0 / (self->sr * falltime));
-            self->last_falltime = falltime;
-        }
-
-        /* Follower */
-        absin = in[i] * in[i];
-        self->lpfollow = absin + self->lpfactor * (self->lpfollow - absin);
-
-        /* Gate slope */
-        if (self->lpfollow >= ampthresh)
-            self->gate = 1.0 + self->risefactor * (self->gate - 1.0);
-        else
-            self->gate = self->fallfactor * self->gate;
-
-        /* Look ahead */
-        ind = self->lh_in_count - self->lh_delay;
-
-        if (ind < 0)
-            ind += self->lh_size;
-
-        samp = self->lh_buffer[ind];
-
-        self->lh_buffer[self->lh_in_count] = in[i];
-        self->lh_in_count++;
-
-        if (self->lh_in_count >= self->lh_size)
-            self->lh_in_count = 0;
-
-        /* Gate the signal */
-        if (self->outputAmp == 0)
-            self->data[i] = samp * self->gate;
-        else
-            self->data[i] = self->gate;
-    }
-}
-
-static void Gate_postprocessing_ii(Gate *self) { POST_PROCESSING_II };
-static void Gate_postprocessing_ai(Gate *self) { POST_PROCESSING_AI };
-static void Gate_postprocessing_ia(Gate *self) { POST_PROCESSING_IA };
-static void Gate_postprocessing_aa(Gate *self) { POST_PROCESSING_AA };
-static void Gate_postprocessing_ireva(Gate *self) { POST_PROCESSING_IREVA };
-static void Gate_postprocessing_areva(Gate *self) { POST_PROCESSING_AREVA };
-static void Gate_postprocessing_revai(Gate *self) { POST_PROCESSING_REVAI };
-static void Gate_postprocessing_revaa(Gate *self) { POST_PROCESSING_REVAA };
-static void Gate_postprocessing_revareva(Gate *self) { POST_PROCESSING_REVAREVA };
-
-static void
-Gate_setProcMode(Gate *self)
-{
-    int procmode, muladdmode;
-    procmode = self->modebuffer[2] + self->modebuffer[3] * 10 + self->modebuffer[4] * 100;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
-
-    switch (procmode)
-    {
-        case 0:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Gate_filters_iii);
-            break;
-
-        case 1:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Gate_filters_aii);
-            break;
-
-        case 10:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Gate_filters_iai);
-            break;
-
-        case 11:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Gate_filters_aai);
-            break;
-
-        case 100:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Gate_filters_iia);
-            break;
-
-        case 101:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Gate_filters_aia);
-            break;
-
-        case 110:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Gate_filters_iaa);
-            break;
-
-        case 111:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Gate_filters_aaa);
-            break;
-    }
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Gate_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Gate_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Gate_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Gate_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Gate_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Gate_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Gate_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Gate_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Gate_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-Gate_compute_next_data_frame(Gate *self)
-{
-    (*self->proc_func_ptr)(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-Gate_traverse(Gate *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
     Py_VISIT(self->input);
-    Py_VISIT(self->thresh);
-    Py_VISIT(self->risetime);
-    Py_VISIT(self->falltime);
+    Py_VISIT(self->input_stream);
+    Py_VISIT(self->thresh.object);
+    Py_VISIT(self->thresh.stream);
+    Py_VISIT(self->risetime.object);
+    Py_VISIT(self->risetime.stream);
+    Py_VISIT(self->falltime.object);
+    Py_VISIT(self->falltime.stream);
+
     return 0;
 }
 
-static int
-Gate_clear(Gate *self)
+static int Gate_clear(Gate *self)
 {
-    pyo_CLEAR
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_gate_destroy(&self->dsp);
+    Py_CLEAR(self->server);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Py_CLEAR(self->input_stream);
     Py_CLEAR(self->input);
-    Py_CLEAR(self->thresh);
-    Py_CLEAR(self->risetime);
-    Py_CLEAR(self->falltime);
+    Asig_ClearParameter(&self->thresh);
+    Asig_ClearParameter(&self->risetime);
+    Asig_ClearParameter(&self->falltime);
+
     return 0;
 }
 
-static void
-Gate_dealloc(Gate* self)
+static void Gate_dealloc(Gate *self)
 {
-    pyo_DEALLOC
-    PyMem_RawFree(self->lh_buffer);
+    pyo_GC_UNTRACK(self);
     Gate_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-Gate_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject *Gate_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
 {
-    int i;
-    PyObject *inputtmp, *input_streamtmp, *threshtmp = NULL, *risetimetmp = NULL, *falltimetmp = NULL, *multmp = NULL, *addtmp = NULL;
-    PyObject *looktmp = NULL;
-    Gate *self;
-    self = (Gate *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    PyObject *input;
+    PyObject *thresh = NULL;
+    PyObject *risetime = NULL;
+    PyObject *falltime = NULL;
+    PyObject *lookahead = NULL;
+    int output_amp = 0;
+    PyObject *mul = NULL;
+    PyObject *add = NULL;
+
+    /* Public constructor keyword order. */
+    static char *keywords[] = {"input", "thresh", "risetime", "falltime", "lookahead", "outputAmp", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(
+        args,
+        kwds,
+        "O|OOOOiOO",
+        keywords,
+        &input,
+        &thresh,
+        &risetime,
+        &falltime,
+        &lookahead,
+        &output_amp,
+        &mul,
+        &add
+    ))
+    {
         return NULL;
+    }
 
-    self->thresh = PyFloat_FromDouble(-70.0);
-    self->risetime = PyFloat_FromDouble(0.01);
-    self->falltime = PyFloat_FromDouble(0.05);
-    self->gate = self->lpfollow = 0.0;
-    self->last_risetime = -1.0;
-    self->last_falltime = -1.0;
-    self->risefactor = self->fallfactor = 0.99;
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
-    self->modebuffer[2] = 0;
-    self->modebuffer[3] = 0;
-    self->modebuffer[4] = 0;
-    self->lh_delay = 0;
-    self->lh_in_count = 0;
-    self->outputAmp = 0;
+    Gate *self = (Gate *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        return NULL;
+    }
 
-    INIT_OBJECT_COMMON
+    INIT_OBJECT_COMMON_DSP
+    int frames = asig_server_get_buffer_size(&((Server *)self->server)->dsp);
+    self->input_stream = Asig_GetStream(input, frames);
+    if (!self->input_stream)
+    {
+        Py_DECREF(self);
 
-    self->lpfactor = MYEXP(-1.0 / (self->sr / 20.0));
+        return NULL;
+    }
+
+    self->input = Py_NewRef(input);
+    asig_status status = asig_gate_init_from_server(
+        &self->dsp,
+        &((Server *)self->server)->dsp,
+        self->input_stream->core,
+        NULL
+    );
+    if (dynamics_status(status) < 0)
+    {
+        Py_DECREF(self);
+
+        return NULL;
+    }
 
     Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Gate_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(Gate_setProcMode);
-
-    static char *kwlist[] = {"input", "thresh", "risetime", "falltime", "lookahead", "outputAmp", "mul", "add", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "O|OOOOiOO", kwlist, &inputtmp, &threshtmp, &risetimetmp, &falltimetmp, &looktmp, &self->outputAmp, &multmp, &addtmp)) {
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    if (dynamics_status(asig_gate_set_output_amp(&self->dsp, output_amp)) < 0)
+    {
         Py_DECREF(self);
+
         return NULL;
     }
 
-    INIT_INPUT_STREAM
-
-    if (threshtmp)
+    if (thresh)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setThresh", threshtmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setThresh", thresh);
     }
 
-    if (risetimetmp)
+    if (risetime)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setRiseTime", risetimetmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setRiseTime", risetime);
     }
 
-    if (falltimetmp)
+    if (falltime)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFallTime", falltimetmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFallTime", falltime);
     }
 
-    if (multmp)
+    if (lookahead)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setLookAhead", lookahead);
     }
 
-    if (addtmp)
+    if (mul)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", mul);
     }
 
-    PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setLookAhead", looktmp);
-
-    self->lh_size = (long)(0.025 * self->sr + 0.5);
-    self->lh_buffer = (MYFLT *)PyMem_RawRealloc(self->lh_buffer, (self->lh_size + 1) * sizeof(MYFLT));
-
-    for (i = 0; i < (self->lh_size + 1); i++)
+    if (add)
     {
-        self->lh_buffer[i] = 0.;
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", add);
     }
 
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
 
-    (*self->mode_func_ptr)(self);
-
     return (PyObject *)self;
 }
 
-static PyObject * Gate_getServer(Gate* self) { GET_SERVER };
-static PyObject * Gate_getStream(Gate* self) { GET_STREAM };
-static PyObject * Gate_setMul(Gate *self, PyObject *arg) { SET_MUL };
-static PyObject * Gate_setAdd(Gate *self, PyObject *arg) { SET_ADD };
-static PyObject * Gate_setSub(Gate *self, PyObject *arg) { SET_SUB };
-static PyObject * Gate_setDiv(Gate *self, PyObject *arg) { SET_DIV };
-
-static PyObject * Gate_play(Gate *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * Gate_out(Gate *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * Gate_stop(Gate *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * Gate_multiply(Gate *self, PyObject *arg) { MULTIPLY };
-static PyObject * Gate_inplace_multiply(Gate *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * Gate_add(Gate *self, PyObject *arg) { ADD };
-static PyObject * Gate_inplace_add(Gate *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * Gate_sub(Gate *self, PyObject *arg) { SUB };
-static PyObject * Gate_inplace_sub(Gate *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * Gate_div(Gate *self, PyObject *arg) { DIV };
-static PyObject * Gate_inplace_div(Gate *self, PyObject *arg) { INPLACE_DIV };
-
-static PyObject * Gate_setThresh(Gate *self, PyObject *arg) { SET_PARAM(self->thresh, self->thresh_stream, 2); }
-static PyObject * Gate_setRiseTime(Gate *self, PyObject *arg) { SET_PARAM(self->risetime, self->risetime_stream, 3); }
-static PyObject * Gate_setFallTime(Gate *self, PyObject *arg) { SET_PARAM(self->falltime, self->falltime_stream, 4); }
-
-static PyObject *
-Gate_setLookAhead(Gate *self, PyObject *arg)
+static PyObject *Gate_getServer(Gate *self)
 {
-    MYFLT tmp;
+    GET_SERVER
+}
 
-    ASSERT_ARG_NOT_NULL
+static PyObject *Gate_getStream(Gate *self)
+{
+    GET_STREAM
+}
 
+static PyObject *Gate_setMul(Gate *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *Gate_setAdd(Gate *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *Gate_setSub(Gate *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *Gate_setDiv(Gate *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *Gate_play(Gate *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 0);
+}
+
+static PyObject *Gate_out(Gate *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 1);
+}
+
+static PyObject *Gate_stop(Gate *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Stop(&self->dsp.base, args, kwds);
+}
+
+static PyObject *Gate_multiply(Gate *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject *Gate_inplace_multiply(Gate *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject *Gate_add(Gate *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject *Gate_inplace_add(Gate *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject *Gate_sub(Gate *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject *Gate_inplace_sub(Gate *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject *Gate_div(Gate *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject *Gate_inplace_div(Gate *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject *Gate_getMulAttribute(Gate *self, void *closure)
+{
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int Gate_setMulAttribute(Gate *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete mul.");
+
+        return -1;
+    }
+
+    PyObject *result = Gate_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *Gate_getAddAttribute(Gate *self, void *closure)
+{
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int Gate_setAddAttribute(Gate *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete add.");
+
+        return -1;
+    }
+
+    PyObject *result = Gate_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *Gate_getInputAttribute(Gate *self, void *closure)
+{
+    return Py_NewRef(self->input);
+}
+
+static int Gate_setInputAttribute(Gate *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete input.");
+
+        return -1;
+    }
+
+    Stream *stream = Asig_GetStream(value, self->dsp.base.bufsize);
+    if (!stream)
+    {
+        return -1;
+    }
+
+    if (asig_gate_set_input(&self->dsp, stream->core) != ASIG_OK)
+    {
+        Py_DECREF(stream);
+        PyErr_SetString(PyExc_ValueError, "Invalid math input connection.");
+
+        return -1;
+    }
+
+    PyObject *previous_input = self->input;
+    Stream *previous_stream = self->input_stream;
+    self->input = Py_NewRef(value);
+    self->input_stream = stream;
+    Py_XDECREF(previous_stream);
+    Py_XDECREF(previous_input);
+
+    return 0;
+}
+
+static void Gate_applyThresh(void *context, double value, const asig_stream *source)
+{
+    asig_gate *self = context;
+    asig_status status;
+    if (source)
+    {
+        status = asig_gate_set_thresh_stream(self, source);
+    }
+    else
+    {
+        status = asig_gate_set_thresh(self, value);
+    }
+
+    dynamics_status(status);
+}
+
+static PyObject *Gate_setThresh(Gate *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->thresh, Gate_applyThresh, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *Gate_getThreshAttribute(Gate *self, void *closure)
+{
+    return Asig_GetParameter(&self->thresh, self->dsp.thresh);
+}
+
+static int Gate_setThreshAttribute(Gate *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete thresh.");
+
+        return -1;
+    }
+
+    PyObject *result = Gate_setThresh(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void Gate_applyRiseTime(void *context, double value, const asig_stream *source)
+{
+    asig_gate *self = context;
+    asig_status status;
+    if (source)
+    {
+        status = asig_gate_set_risetime_stream(self, source);
+    }
+    else
+    {
+        status = asig_gate_set_risetime(self, value);
+    }
+
+    dynamics_status(status);
+}
+
+static PyObject *Gate_setRiseTime(Gate *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->risetime, Gate_applyRiseTime, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *Gate_getRiseTimeAttribute(Gate *self, void *closure)
+{
+    return Asig_GetParameter(&self->risetime, self->dsp.risetime);
+}
+
+static int Gate_setRiseTimeAttribute(Gate *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete risetime.");
+
+        return -1;
+    }
+
+    PyObject *result = Gate_setRiseTime(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void Gate_applyFallTime(void *context, double value, const asig_stream *source)
+{
+    asig_gate *self = context;
+    asig_status status;
+    if (source)
+    {
+        status = asig_gate_set_falltime_stream(self, source);
+    }
+    else
+    {
+        status = asig_gate_set_falltime(self, value);
+    }
+
+    dynamics_status(status);
+}
+
+static PyObject *Gate_setFallTime(Gate *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->falltime, Gate_applyFallTime, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *Gate_getFallTimeAttribute(Gate *self, void *closure)
+{
+    return Asig_GetParameter(&self->falltime, self->dsp.falltime);
+}
+
+static int Gate_setFallTimeAttribute(Gate *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete falltime.");
+
+        return -1;
+    }
+
+    PyObject *result = Gate_setFallTime(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *Gate_setLookAhead(Gate *self, PyObject *arg)
+{
     if (PyNumber_Check(arg))
     {
-        tmp = PyFloat_AsDouble(arg);
-
-        if (tmp <= 25.0)
-            self->lh_delay = (long)(tmp * 0.001 * self->sr);
-        else
-            PySys_WriteStdout("Gate: lookahead argument must be less than 25.0 ms.\n");
+        double value = PyFloat_AsDouble(arg);
+        if (PyErr_Occurred() || dynamics_status(asig_gate_set_lookahead(&self->dsp, value)) < 0)
+        {
+            return NULL;
+        }
     }
 
     Py_RETURN_NONE;
 }
 
+/* Native-backed input/control and arithmetic properties. */
+static PyGetSetDef Gate_getset[] =
+{
+    {"thresh", (getter)Gate_getThreshAttribute, (setter)Gate_setThreshAttribute, NULL, NULL},
+    {"risetime", (getter)Gate_getRiseTimeAttribute, (setter)Gate_setRiseTimeAttribute, NULL, NULL},
+    {"falltime", (getter)Gate_getFallTimeAttribute, (setter)Gate_setFallTimeAttribute, NULL, NULL},
+
+    {"input", (getter)Gate_getInputAttribute, (setter)Gate_setInputAttribute, NULL, NULL},
+    {"mul", (getter)Gate_getMulAttribute, (setter)Gate_setMulAttribute, NULL, NULL},
+    {"add", (getter)Gate_getAddAttribute, (setter)Gate_setAddAttribute, NULL, NULL},
+    {NULL}
+};
+
+/* Dynamics PyMemberDef declarations. */
 static PyMemberDef Gate_members[] =
 {
     {"server", T_OBJECT_EX, offsetof(Gate, server), 0, "Pyo server."},
     {"stream", T_OBJECT_EX, offsetof(Gate, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(Gate, input), 0, "Input sound object."},
-    {"thresh", T_OBJECT_EX, offsetof(Gate, thresh), 0, "Threshold in dB."},
-    {"risetime", T_OBJECT_EX, offsetof(Gate, risetime), 0, "Risetime in second."},
-    {"falltime", T_OBJECT_EX, offsetof(Gate, falltime), 0, "Falltime in second."},
-    {"mul", T_OBJECT_EX, offsetof(Gate, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(Gate, add), 0, "Add factor."},
     {NULL}  /* Sentinel */
 };
 
+/* Dynamics PyMethodDef declarations. */
 static PyMethodDef Gate_methods[] =
 {
     {"getServer", (PyCFunction)Gate_getServer, METH_NOARGS, "Returns server object."},
@@ -1358,6 +1245,7 @@ static PyMethodDef Gate_methods[] =
     {NULL}  /* Sentinel */
 };
 
+/* Dynamics PyType_Slot declarations. */
 static PyType_Slot GateType_slots[] =
 {
     {Py_tp_dealloc, Gate_dealloc},
@@ -1366,6 +1254,7 @@ static PyType_Slot GateType_slots[] =
     {Py_tp_clear, Gate_clear},
     {Py_tp_methods, Gate_methods},
     {Py_tp_members, Gate_members},
+    {Py_tp_getset, Gate_getset},
     {Py_nb_add, Gate_add},
     {Py_nb_subtract, Gate_sub},
     {Py_nb_multiply, Gate_multiply},
@@ -1378,6 +1267,7 @@ static PyType_Slot GateType_slots[] =
     {0, NULL}
 };
 
+/* Dynamics PyType_Spec declarations. */
 static PyType_Spec GateType_spec =
 {
     "_pyo.Gate_base",
@@ -1387,310 +1277,444 @@ static PyType_Spec GateType_spec =
     GateType_slots
 };
 
-PyTypeObject *
-PyoCreateGateType(PyObject *module)
+PyTypeObject *PyoCreateGateType(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &GateType_spec, NULL);
 }
 
-/************/
-/* Balance */
-/************/
+/* Python source references and owned native balance processor. */
 typedef struct
 {
-    pyo_audio_HEAD
+    asig_audio_HEAD
     PyObject *input;
     Stream *input_stream;
+    AsigParameter freq;
     PyObject *input2;
     Stream *input2_stream;
-    PyObject *freq;
-    Stream *freq_stream;
-    int modebuffer[3]; // need at least 2 slots for mul & add
-    MYFLT follow1;
-    MYFLT follow2;
-    MYFLT last_freq;
-    MYFLT factor;
+    asig_balance dsp;
 } Balance;
 
-static void
-Balance_filters_i(Balance *self)
+static void Balance_compute_next_data_frame(Balance *self)
 {
-    MYFLT absin, freq;
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT *in2 = Stream_getData((Stream *)self->input2_stream);
-    freq = PyFloat_AS_DOUBLE(self->freq);
-
-    if (freq < 0.1)
-        freq = 0.1;
-
-    if (freq != self->last_freq)
-    {
-        self->factor = MYEXP(-1.0 / (self->sr / freq));
-        self->last_freq = freq;
-    }
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        absin = in[i];
-
-        if (absin < 0.0)
-            absin = -absin;
-
-        self->follow1 = absin + self->factor * (self->follow1 - absin);
-
-        if (self->follow1 < 0.001)
-            self->follow1 = 0.001;
-
-        absin = in2[i];
-
-        if (absin < 0.0)
-            absin = -absin;
-
-        self->follow2 = absin + self->factor * (self->follow2 - absin);
-        self->data[i] = in[i] * (self->follow2 / self->follow1);
-    }
+    asig_balance_process(&self->dsp);
 }
 
-static void
-Balance_filters_a(Balance *self)
+static int Balance_traverse(Balance *self, visitproc visit, void *arg)
 {
-    MYFLT absin, freq;
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT *in2 = Stream_getData((Stream *)self->input2_stream);
-    MYFLT *fr = Stream_getData((Stream *)self->freq_stream);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        freq = fr[i];
-
-        if (freq < 0.1)
-            freq = 0.1;
-
-        if (freq != self->last_freq)
-        {
-            self->factor = MYEXP(-1.0 / (self->sr / freq));
-            self->last_freq = freq;
-        }
-
-        absin = in[i];
-
-        if (absin < 0.0)
-            absin = -absin;
-
-        self->follow1 = absin + self->factor * (self->follow1 - absin);
-
-        if (self->follow1 < 0.001)
-            self->follow1 = 0.001;
-
-        absin = in2[i];
-
-        if (absin < 0.0)
-            absin = -absin;
-
-        self->follow2 = absin + self->factor * (self->follow2 - absin);
-        self->data[i] = in[i] * (self->follow2 / self->follow1);
-    }
-}
-
-static void Balance_postprocessing_ii(Balance *self) { POST_PROCESSING_II };
-static void Balance_postprocessing_ai(Balance *self) { POST_PROCESSING_AI };
-static void Balance_postprocessing_ia(Balance *self) { POST_PROCESSING_IA };
-static void Balance_postprocessing_aa(Balance *self) { POST_PROCESSING_AA };
-static void Balance_postprocessing_ireva(Balance *self) { POST_PROCESSING_IREVA };
-static void Balance_postprocessing_areva(Balance *self) { POST_PROCESSING_AREVA };
-static void Balance_postprocessing_revai(Balance *self) { POST_PROCESSING_REVAI };
-static void Balance_postprocessing_revaa(Balance *self) { POST_PROCESSING_REVAA };
-static void Balance_postprocessing_revareva(Balance *self) { POST_PROCESSING_REVAREVA };
-
-static void
-Balance_setProcMode(Balance *self)
-{
-    int procmode, muladdmode;
-    procmode = self->modebuffer[2];
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
-
-    switch (procmode)
-    {
-        case 0:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Balance_filters_i);
-            break;
-
-        case 1:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Balance_filters_a);
-            break;
-    }
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Balance_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Balance_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Balance_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Balance_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Balance_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Balance_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Balance_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Balance_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Balance_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-Balance_compute_next_data_frame(Balance *self)
-{
-    (*self->proc_func_ptr)(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-Balance_traverse(Balance *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
     Py_VISIT(self->input);
+    Py_VISIT(self->input_stream);
+    Py_VISIT(self->freq.object);
+    Py_VISIT(self->freq.stream);
     Py_VISIT(self->input2);
-    Py_VISIT(self->freq);
+    Py_VISIT(self->input2_stream);
+
     return 0;
 }
 
-static int
-Balance_clear(Balance *self)
+static int Balance_clear(Balance *self)
 {
-    pyo_CLEAR
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_balance_destroy(&self->dsp);
+    Py_CLEAR(self->server);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Py_CLEAR(self->input_stream);
     Py_CLEAR(self->input);
+    Asig_ClearParameter(&self->freq);
+    Py_CLEAR(self->input2_stream);
     Py_CLEAR(self->input2);
-    Py_CLEAR(self->freq);
+
     return 0;
 }
 
-static void
-Balance_dealloc(Balance* self)
+static void Balance_dealloc(Balance *self)
 {
-    pyo_DEALLOC
+    pyo_GC_UNTRACK(self);
     Balance_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-Balance_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject *Balance_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
 {
-    int i;
-    PyObject *inputtmp, *input_streamtmp, *input2tmp, *input2_streamtmp, *freqtmp = NULL, *multmp = NULL, *addtmp = NULL;
-    Balance *self;
-    self = (Balance *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    PyObject *input;
+    PyObject *input2;
+    PyObject *freq = NULL;
+    PyObject *mul = NULL;
+    PyObject *add = NULL;
+
+    /* Public constructor keyword order. */
+    static char *keywords[] = {"input", "input2", "freq", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(
+        args,
+        kwds,
+        "OO|OOO",
+        keywords,
+        &input,
+        &input2,
+        &freq,
+        &mul,
+        &add
+    ))
+    {
         return NULL;
+    }
 
-    self->freq = PyFloat_FromDouble(10);
-    self->follow1 = self->follow2 = 0.0;
-    self->last_freq = -1.0;
-    self->factor = 0.99;
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
-    self->modebuffer[2] = 0;
+    Balance *self = (Balance *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        return NULL;
+    }
 
-    INIT_OBJECT_COMMON
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Balance_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(Balance_setProcMode);
-
-    static char *kwlist[] = {"input", "input2", "freq", "mul", "add", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "OO|OOO", kwlist, &inputtmp, &input2tmp, &freqtmp, &multmp, &addtmp)) {
+    INIT_OBJECT_COMMON_DSP
+    int frames = asig_server_get_buffer_size(&((Server *)self->server)->dsp);
+    self->input_stream = Asig_GetStream(input, frames);
+    if (!self->input_stream)
+    {
         Py_DECREF(self);
+
         return NULL;
     }
 
-    INIT_INPUT_STREAM
-
-    self->input2 = input2tmp;
-    Py_INCREF(self->input2);
-    input2_streamtmp = PYO_CALL_METHOD_RET((PyObject *)self->input2, "_getStream", NULL);
-    self->input2_stream = (Stream *)input2_streamtmp;
-    Py_INCREF(self->input2_stream);
-
-    if (freqtmp)
+    self->input = Py_NewRef(input);
+    self->input2_stream = Asig_GetStream(input2, frames);
+    if (!self->input2_stream)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFreq", freqtmp);
+        Py_DECREF(self);
+
+        return NULL;
     }
 
-    if (multmp)
+    self->input2 = Py_NewRef(input2);
+    asig_status status = asig_balance_init_from_server(
+        &self->dsp,
+        &((Server *)self->server)->dsp,
+        self->input_stream->core,
+        self->input2_stream->core,
+        NULL
+    );
+    if (dynamics_status(status) < 0)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
+        Py_DECREF(self);
+
+        return NULL;
     }
 
-    if (addtmp)
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Balance_compute_next_data_frame));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    if (freq)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFreq", freq);
+    }
+
+    if (mul)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", mul);
+    }
+
+    if (add)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", add);
     }
 
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
 
-    (*self->mode_func_ptr)(self);
-
     return (PyObject *)self;
 }
 
-static PyObject * Balance_getServer(Balance* self) { GET_SERVER };
-static PyObject * Balance_getStream(Balance* self) { GET_STREAM };
-static PyObject * Balance_setMul(Balance *self, PyObject *arg) { SET_MUL };
-static PyObject * Balance_setAdd(Balance *self, PyObject *arg) { SET_ADD };
-static PyObject * Balance_setSub(Balance *self, PyObject *arg) { SET_SUB };
-static PyObject * Balance_setDiv(Balance *self, PyObject *arg) { SET_DIV };
+static PyObject *Balance_getServer(Balance *self)
+{
+    GET_SERVER
+}
 
-static PyObject * Balance_play(Balance *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * Balance_out(Balance *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * Balance_stop(Balance *self, PyObject *args, PyObject *kwds) { STOP };
+static PyObject *Balance_getStream(Balance *self)
+{
+    GET_STREAM
+}
 
-static PyObject * Balance_multiply(Balance *self, PyObject *arg) { MULTIPLY };
-static PyObject * Balance_inplace_multiply(Balance *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * Balance_add(Balance *self, PyObject *arg) { ADD };
-static PyObject * Balance_inplace_add(Balance *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * Balance_sub(Balance *self, PyObject *arg) { SUB };
-static PyObject * Balance_inplace_sub(Balance *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * Balance_div(Balance *self, PyObject *arg) { DIV };
-static PyObject * Balance_inplace_div(Balance *self, PyObject *arg) { INPLACE_DIV };
+static PyObject *Balance_setMul(Balance *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
 
-static PyObject * Balance_setFreq(Balance *self, PyObject *arg) { SET_PARAM(self->freq, self->freq_stream, 2); }
+static PyObject *Balance_setAdd(Balance *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
 
+static PyObject *Balance_setSub(Balance *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *Balance_setDiv(Balance *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *Balance_play(Balance *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 0);
+}
+
+static PyObject *Balance_out(Balance *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 1);
+}
+
+static PyObject *Balance_stop(Balance *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Stop(&self->dsp.base, args, kwds);
+}
+
+static PyObject *Balance_multiply(Balance *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject *Balance_inplace_multiply(Balance *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject *Balance_add(Balance *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject *Balance_inplace_add(Balance *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject *Balance_sub(Balance *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject *Balance_inplace_sub(Balance *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject *Balance_div(Balance *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject *Balance_inplace_div(Balance *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject *Balance_getMulAttribute(Balance *self, void *closure)
+{
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int Balance_setMulAttribute(Balance *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete mul.");
+
+        return -1;
+    }
+
+    PyObject *result = Balance_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *Balance_getAddAttribute(Balance *self, void *closure)
+{
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int Balance_setAddAttribute(Balance *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete add.");
+
+        return -1;
+    }
+
+    PyObject *result = Balance_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *Balance_getInputAttribute(Balance *self, void *closure)
+{
+    return Py_NewRef(self->input);
+}
+
+static int Balance_setInputAttribute(Balance *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete input.");
+
+        return -1;
+    }
+
+    Stream *stream = Asig_GetStream(value, self->dsp.base.bufsize);
+    if (!stream)
+    {
+        return -1;
+    }
+
+    if (asig_balance_set_input(&self->dsp, stream->core) != ASIG_OK)
+    {
+        Py_DECREF(stream);
+        PyErr_SetString(PyExc_ValueError, "Invalid math input connection.");
+
+        return -1;
+    }
+
+    PyObject *previous_input = self->input;
+    Stream *previous_stream = self->input_stream;
+    self->input = Py_NewRef(value);
+    self->input_stream = stream;
+    Py_XDECREF(previous_stream);
+    Py_XDECREF(previous_input);
+
+    return 0;
+}
+
+static void Balance_applyFreq(void *context, double value, const asig_stream *source)
+{
+    asig_balance *self = context;
+    asig_status status;
+    if (source)
+    {
+        status = asig_balance_set_freq_stream(self, source);
+    }
+    else
+    {
+        status = asig_balance_set_freq(self, value);
+    }
+
+    dynamics_status(status);
+}
+
+static PyObject *Balance_setFreq(Balance *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->freq, Balance_applyFreq, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *Balance_getFreqAttribute(Balance *self, void *closure)
+{
+    return Asig_GetParameter(&self->freq, self->dsp.freq);
+}
+
+static int Balance_setFreqAttribute(Balance *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete freq.");
+
+        return -1;
+    }
+
+    PyObject *result = Balance_setFreq(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *Balance_getInput2Attribute(Balance *self, void *closure)
+{
+    return Py_NewRef(self->input2);
+}
+
+static int Balance_setInput2Attribute(Balance *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete input.");
+
+        return -1;
+    }
+
+    Stream *stream = Asig_GetStream(value, self->dsp.base.bufsize);
+    if (!stream)
+    {
+        return -1;
+    }
+
+    if (asig_balance_set_input2(&self->dsp, stream->core) != ASIG_OK)
+    {
+        Py_DECREF(stream);
+        PyErr_SetString(PyExc_ValueError, "Invalid math input connection.");
+
+        return -1;
+    }
+
+    PyObject *previous_input = self->input2;
+    Stream *previous_stream = self->input2_stream;
+    self->input2 = Py_NewRef(value);
+    self->input2_stream = stream;
+    Py_XDECREF(previous_stream);
+    Py_XDECREF(previous_input);
+
+    return 0;
+}
+
+/* Native-backed input/control and arithmetic properties. */
+static PyGetSetDef Balance_getset[] =
+{
+    {"freq", (getter)Balance_getFreqAttribute, (setter)Balance_setFreqAttribute, NULL, NULL},
+    {"input2", (getter)Balance_getInput2Attribute, (setter)Balance_setInput2Attribute, NULL, NULL},
+
+    {"input", (getter)Balance_getInputAttribute, (setter)Balance_setInputAttribute, NULL, NULL},
+    {"mul", (getter)Balance_getMulAttribute, (setter)Balance_setMulAttribute, NULL, NULL},
+    {"add", (getter)Balance_getAddAttribute, (setter)Balance_setAddAttribute, NULL, NULL},
+    {NULL}
+};
+
+/* Dynamics PyMemberDef declarations. */
 static PyMemberDef Balance_members[] =
 {
     {"server", T_OBJECT_EX, offsetof(Balance, server), 0, "Pyo server."},
     {"stream", T_OBJECT_EX, offsetof(Balance, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(Balance, input), 0, "Input sound object."},
-    {"input2", T_OBJECT_EX, offsetof(Balance, input2), 0, "Comparator input sound object."},
-    {"freq", T_OBJECT_EX, offsetof(Balance, freq), 0, "Cutoff frequency in cycle per second."},
-    {"mul", T_OBJECT_EX, offsetof(Balance, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(Balance, add), 0, "Add factor."},
     {NULL}  /* Sentinel */
 };
 
+/* Dynamics PyMethodDef declarations. */
 static PyMethodDef Balance_methods[] =
 {
     {"getServer", (PyCFunction)Balance_getServer, METH_NOARGS, "Returns server object."},
@@ -1706,6 +1730,7 @@ static PyMethodDef Balance_methods[] =
     {NULL}  /* Sentinel */
 };
 
+/* Dynamics PyType_Slot declarations. */
 static PyType_Slot BalanceType_slots[] =
 {
     {Py_tp_dealloc, Balance_dealloc},
@@ -1714,6 +1739,7 @@ static PyType_Slot BalanceType_slots[] =
     {Py_tp_clear, Balance_clear},
     {Py_tp_methods, Balance_methods},
     {Py_tp_members, Balance_members},
+    {Py_tp_getset, Balance_getset},
     {Py_nb_add, Balance_add},
     {Py_nb_subtract, Balance_sub},
     {Py_nb_multiply, Balance_multiply},
@@ -1726,6 +1752,7 @@ static PyType_Slot BalanceType_slots[] =
     {0, NULL}
 };
 
+/* Dynamics PyType_Spec declarations. */
 static PyType_Spec BalanceType_spec =
 {
     "_pyo.Balance_base",
@@ -1735,397 +1762,649 @@ static PyType_Spec BalanceType_spec =
     BalanceType_slots
 };
 
-PyTypeObject *
-PyoCreateBalanceType(PyObject *module)
+PyTypeObject *PyoCreateBalanceType(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &BalanceType_spec, NULL);
 }
 
-/* Expander */
+/* Python source references and owned native expand processor. */
 typedef struct
 {
-    pyo_audio_HEAD
+    asig_audio_HEAD
     PyObject *input;
     Stream *input_stream;
-    PyObject *risetime;
-    PyObject *falltime;
-    PyObject *upthresh;
-    PyObject *downthresh;
-    PyObject *ratio;
-    Stream *risetime_stream;
-    Stream *falltime_stream;
-    Stream *upthresh_stream;
-    Stream *downthresh_stream;
-    Stream *ratio_stream;
-    int modebuffer[7]; // need at least 2 slots for mul & add
-    int outputAmp;
-    MYFLT follow;
-    long lh_delay;
-    long lh_size;
-    long lh_in_count;
-    MYFLT *lh_buffer;
+    AsigParameter downthresh;
+    AsigParameter upthresh;
+    AsigParameter ratio;
+    AsigParameter risetime;
+    AsigParameter falltime;
+    asig_expand dsp;
 } Expand;
 
-static void
-Expand_compress_soft(Expand *self)
+static void Expand_compute_next_data_frame(Expand *self)
 {
-    MYFLT samp, absin, indb, diff, outa;
-    MYFLT risetime, falltime, upthresh, downthresh, ratio;
-    int i;
-    long ind;
-
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    if (self->modebuffer[2] == 0)
-        risetime = PyFloat_AS_DOUBLE(self->risetime);
-    else
-        risetime = Stream_getData((Stream *)self->risetime_stream)[0];
-
-    if (risetime <= 0.0)
-        risetime = 0.001;
-
-    if (self->modebuffer[3] == 0)
-        falltime = PyFloat_AS_DOUBLE(self->falltime);
-    else
-        falltime = Stream_getData((Stream *)self->falltime_stream)[0];
-
-    if (falltime <= 0.0)
-        falltime = 0.001;
-
-    if (self->modebuffer[4] == 0)
-        upthresh = PyFloat_AS_DOUBLE(self->upthresh);
-    else
-        upthresh = Stream_getData((Stream *)self->upthresh_stream)[0];
-
-    if (upthresh > 0.0)
-        upthresh = 0.0;
-
-    if (self->modebuffer[5] == 0)
-        downthresh = PyFloat_AS_DOUBLE(self->downthresh);
-    else
-        downthresh = Stream_getData((Stream *)self->downthresh_stream)[0];
-
-    if (downthresh < -120.0)
-        downthresh = -120.0;
-    else if (downthresh > upthresh)
-        downthresh = upthresh;
-
-    if (self->modebuffer[6] == 0)
-        ratio = PyFloat_AS_DOUBLE(self->ratio);
-    else
-        ratio = Stream_getData((Stream *)self->ratio_stream)[0];
-
-    ratio = 1.0 / ratio;
-    risetime = MYEXP(-1.0 / (self->sr * risetime));
-    falltime = MYEXP(-1.0 / (self->sr * falltime));
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        /* Envelope follower */
-        absin = in[i];
-
-        if (absin < 0.0)
-            absin = -absin;
-
-        if (self->follow < absin)
-            self->follow = absin + risetime * (self->follow - absin);
-        else
-            self->follow = absin + falltime * (self->follow - absin);
-
-        /* Look ahead */
-        ind = self->lh_in_count - self->lh_delay;
-
-        if (ind < 0)
-            ind += self->lh_size;
-
-        samp = self->lh_buffer[ind];
-
-        self->lh_buffer[self->lh_in_count] = in[i];
-        self->lh_in_count++;
-
-        if (self->lh_in_count >= self->lh_size)
-            self->lh_in_count = 0;
-
-        /* Expand signal */
-        outa = 1.0;
-        indb = 20.0 * MYLOG10(C_clip(self->follow));
-
-        if (indb > upthresh)   /* Above upper threshold */
-        {
-            diff = indb - upthresh;
-            outa = MYPOW(10.0, (diff * ratio - diff) * 0.05);
-        }
-        else if (indb < downthresh)     /* Below lower threshold */
-        {
-            diff = downthresh - indb;
-            outa = MYPOW(10.0, (diff - diff * ratio) * 0.05);
-        }
-
-        outa = 1.0 / outa;
-
-        if (self->outputAmp == 0)
-            self->data[i] = samp * outa;
-        else
-            self->data[i] = outa;
-    }
+    asig_expand_process(&self->dsp);
 }
 
-static void Expand_postprocessing_ii(Expand *self) { POST_PROCESSING_II };
-static void Expand_postprocessing_ai(Expand *self) { POST_PROCESSING_AI };
-static void Expand_postprocessing_ia(Expand *self) { POST_PROCESSING_IA };
-static void Expand_postprocessing_aa(Expand *self) { POST_PROCESSING_AA };
-static void Expand_postprocessing_ireva(Expand *self) { POST_PROCESSING_IREVA };
-static void Expand_postprocessing_areva(Expand *self) { POST_PROCESSING_AREVA };
-static void Expand_postprocessing_revai(Expand *self) { POST_PROCESSING_REVAI };
-static void Expand_postprocessing_revaa(Expand *self) { POST_PROCESSING_REVAA };
-static void Expand_postprocessing_revareva(Expand *self) { POST_PROCESSING_REVAREVA };
-
-static void
-Expand_setProcMode(Expand *self)
+static int Expand_traverse(Expand *self, visitproc visit, void *arg)
 {
-    int muladdmode;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Expand_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Expand_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Expand_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Expand_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Expand_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Expand_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Expand_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Expand_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Expand_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-Expand_compute_next_data_frame(Expand *self)
-{
-    (*self->proc_func_ptr)(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-Expand_traverse(Expand *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
     Py_VISIT(self->input);
-    Py_VISIT(self->risetime);
-    Py_VISIT(self->falltime);
-    Py_VISIT(self->upthresh);
-    Py_VISIT(self->downthresh);
-    Py_VISIT(self->ratio);
+    Py_VISIT(self->input_stream);
+    Py_VISIT(self->downthresh.object);
+    Py_VISIT(self->downthresh.stream);
+    Py_VISIT(self->upthresh.object);
+    Py_VISIT(self->upthresh.stream);
+    Py_VISIT(self->ratio.object);
+    Py_VISIT(self->ratio.stream);
+    Py_VISIT(self->risetime.object);
+    Py_VISIT(self->risetime.stream);
+    Py_VISIT(self->falltime.object);
+    Py_VISIT(self->falltime.stream);
+
     return 0;
 }
 
-static int
-Expand_clear(Expand *self)
+static int Expand_clear(Expand *self)
 {
-    pyo_CLEAR
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_expand_destroy(&self->dsp);
+    Py_CLEAR(self->server);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Py_CLEAR(self->input_stream);
     Py_CLEAR(self->input);
-    Py_CLEAR(self->risetime);
-    Py_CLEAR(self->falltime);
-    Py_CLEAR(self->upthresh);
-    Py_CLEAR(self->downthresh);
-    Py_CLEAR(self->ratio);
+    Asig_ClearParameter(&self->downthresh);
+    Asig_ClearParameter(&self->upthresh);
+    Asig_ClearParameter(&self->ratio);
+    Asig_ClearParameter(&self->risetime);
+    Asig_ClearParameter(&self->falltime);
+
     return 0;
 }
 
-static void
-Expand_dealloc(Expand* self)
+static void Expand_dealloc(Expand *self)
 {
-    pyo_DEALLOC
-    PyMem_RawFree(self->lh_buffer);
+    pyo_GC_UNTRACK(self);
     Expand_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-Expand_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject *Expand_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
 {
-    int i;
-    PyObject *inputtmp, *input_streamtmp, *upthreshtmp = NULL, *downthreshtmp = NULL, *ratiotmp = NULL, *risetimetmp = NULL, *falltimetmp = NULL, *multmp = NULL, *addtmp = NULL;
-    PyObject *looktmp = NULL;
-    Expand *self;
-    self = (Expand *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    PyObject *input;
+    PyObject *downthresh = NULL;
+    PyObject *upthresh = NULL;
+    PyObject *ratio = NULL;
+    PyObject *risetime = NULL;
+    PyObject *falltime = NULL;
+    PyObject *lookahead = NULL;
+    int output_amp = 0;
+    PyObject *mul = NULL;
+    PyObject *add = NULL;
+
+    /* Public constructor keyword order. */
+    static char *keywords[] = {"input", "downthresh", "upthresh", "ratio", "risetime", "falltime", "lookahead", "outputAmp", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(
+        args,
+        kwds,
+        "O|OOOOOOiOO",
+        keywords,
+        &input,
+        &downthresh,
+        &upthresh,
+        &ratio,
+        &risetime,
+        &falltime,
+        &lookahead,
+        &output_amp,
+        &mul,
+        &add
+    ))
+    {
         return NULL;
+    }
 
-    self->downthresh = PyFloat_FromDouble(-60.0);
-    self->upthresh = PyFloat_FromDouble(-20.0);
-    self->ratio = PyFloat_FromDouble(2.0);
-    self->risetime = PyFloat_FromDouble(0.01);
-    self->falltime = PyFloat_FromDouble(0.1);
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
-    self->modebuffer[2] = 0;
-    self->modebuffer[3] = 0;
-    self->modebuffer[4] = 0;
-    self->modebuffer[5] = 0;
-    self->modebuffer[6] = 0;
-    self->outputAmp = 0;
-    self->follow = 0.0;
-    self->lh_delay = 0;
-    self->lh_in_count = 0;
+    Expand *self = (Expand *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        return NULL;
+    }
 
-    INIT_OBJECT_COMMON
+    INIT_OBJECT_COMMON_DSP
+    int frames = asig_server_get_buffer_size(&((Server *)self->server)->dsp);
+    self->input_stream = Asig_GetStream(input, frames);
+    if (!self->input_stream)
+    {
+        Py_DECREF(self);
+
+        return NULL;
+    }
+
+    self->input = Py_NewRef(input);
+    asig_status status = asig_expand_init_from_server(
+        &self->dsp,
+        &((Server *)self->server)->dsp,
+        self->input_stream->core,
+        NULL
+    );
+    if (dynamics_status(status) < 0)
+    {
+        Py_DECREF(self);
+
+        return NULL;
+    }
 
     Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Expand_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(Expand_setProcMode);
-
-    static char *kwlist[] = {"input", "downthresh", "upthresh", "ratio", "risetime", "falltime", "lookahead", "outputAmp", "mul", "add", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "O|OOOOOOiOO", kwlist, &inputtmp, &downthreshtmp, &upthreshtmp, &ratiotmp, &risetimetmp, &falltimetmp, &looktmp, &self->outputAmp, &multmp, &addtmp)) {
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    if (dynamics_status(asig_expand_set_output_amp(&self->dsp, output_amp)) < 0)
+    {
         Py_DECREF(self);
+
         return NULL;
     }
 
-    INIT_INPUT_STREAM
-
-    if (downthreshtmp)
+    if (downthresh)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setDownThresh", downthreshtmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setDownThresh", downthresh);
     }
 
-    if (upthreshtmp)
+    if (upthresh)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setUpThresh", upthreshtmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setUpThresh", upthresh);
     }
 
-    if (ratiotmp)
+    if (ratio)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setRatio", ratiotmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setRatio", ratio);
     }
 
-    if (risetimetmp)
+    if (risetime)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setRiseTime", risetimetmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setRiseTime", risetime);
     }
 
-    if (falltimetmp)
+    if (falltime)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFallTime", falltimetmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFallTime", falltime);
     }
 
-    if (multmp)
+    if (lookahead)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setLookAhead", lookahead);
     }
 
-    if (addtmp)
+    if (mul)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", mul);
     }
 
-    PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setLookAhead", looktmp);
-
-    self->lh_size = (long)(0.025 * self->sr + 0.5);
-    self->lh_buffer = (MYFLT *)PyMem_RawRealloc(self->lh_buffer, (self->lh_size + 1) * sizeof(MYFLT));
-
-    for (i = 0; i < (self->lh_size + 1); i++)
+    if (add)
     {
-        self->lh_buffer[i] = 0.;
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", add);
     }
-
-    self->proc_func_ptr = PYO_AUDIO_CALLBACK(Expand_compress_soft);
 
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
-
-    (*self->mode_func_ptr)(self);
 
     return (PyObject *)self;
 }
 
-static PyObject * Expand_getServer(Expand* self) { GET_SERVER };
-static PyObject * Expand_getStream(Expand* self) { GET_STREAM };
-static PyObject * Expand_setMul(Expand *self, PyObject *arg) { SET_MUL };
-static PyObject * Expand_setAdd(Expand *self, PyObject *arg) { SET_ADD };
-static PyObject * Expand_setSub(Expand *self, PyObject *arg) { SET_SUB };
-static PyObject * Expand_setDiv(Expand *self, PyObject *arg) { SET_DIV };
-
-static PyObject * Expand_play(Expand *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * Expand_out(Expand *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * Expand_stop(Expand *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * Expand_multiply(Expand *self, PyObject *arg) { MULTIPLY };
-static PyObject * Expand_inplace_multiply(Expand *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * Expand_add(Expand *self, PyObject *arg) { ADD };
-static PyObject * Expand_inplace_add(Expand *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * Expand_sub(Expand *self, PyObject *arg) { SUB };
-static PyObject * Expand_inplace_sub(Expand *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * Expand_div(Expand *self, PyObject *arg) { DIV };
-static PyObject * Expand_inplace_div(Expand *self, PyObject *arg) { INPLACE_DIV };
-
-static PyObject * Expand_setRiseTime(Expand *self, PyObject *arg) { SET_PARAM(self->risetime, self->risetime_stream, 2); }
-static PyObject * Expand_setFallTime(Expand *self, PyObject *arg) { SET_PARAM(self->falltime, self->falltime_stream, 3); }
-static PyObject * Expand_setUpThresh(Expand *self, PyObject *arg) { SET_PARAM(self->upthresh, self->upthresh_stream, 4); }
-static PyObject * Expand_setDownThresh(Expand *self, PyObject *arg) { SET_PARAM(self->downthresh, self->downthresh_stream, 5); }
-static PyObject * Expand_setRatio(Expand *self, PyObject *arg) { SET_PARAM(self->ratio, self->ratio_stream, 6); }
-
-static PyObject *
-Expand_setLookAhead(Expand *self, PyObject *arg)
+static PyObject *Expand_getServer(Expand *self)
 {
-    MYFLT tmp;
+    GET_SERVER
+}
 
-    ASSERT_ARG_NOT_NULL
+static PyObject *Expand_getStream(Expand *self)
+{
+    GET_STREAM
+}
 
+static PyObject *Expand_setMul(Expand *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *Expand_setAdd(Expand *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *Expand_setSub(Expand *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *Expand_setDiv(Expand *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *Expand_play(Expand *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 0);
+}
+
+static PyObject *Expand_out(Expand *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 1);
+}
+
+static PyObject *Expand_stop(Expand *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Stop(&self->dsp.base, args, kwds);
+}
+
+static PyObject *Expand_multiply(Expand *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject *Expand_inplace_multiply(Expand *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject *Expand_add(Expand *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject *Expand_inplace_add(Expand *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject *Expand_sub(Expand *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject *Expand_inplace_sub(Expand *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject *Expand_div(Expand *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject *Expand_inplace_div(Expand *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject *Expand_getMulAttribute(Expand *self, void *closure)
+{
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int Expand_setMulAttribute(Expand *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete mul.");
+
+        return -1;
+    }
+
+    PyObject *result = Expand_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *Expand_getAddAttribute(Expand *self, void *closure)
+{
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int Expand_setAddAttribute(Expand *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete add.");
+
+        return -1;
+    }
+
+    PyObject *result = Expand_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *Expand_getInputAttribute(Expand *self, void *closure)
+{
+    return Py_NewRef(self->input);
+}
+
+static int Expand_setInputAttribute(Expand *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete input.");
+
+        return -1;
+    }
+
+    Stream *stream = Asig_GetStream(value, self->dsp.base.bufsize);
+    if (!stream)
+    {
+        return -1;
+    }
+
+    if (asig_expand_set_input(&self->dsp, stream->core) != ASIG_OK)
+    {
+        Py_DECREF(stream);
+        PyErr_SetString(PyExc_ValueError, "Invalid math input connection.");
+
+        return -1;
+    }
+
+    PyObject *previous_input = self->input;
+    Stream *previous_stream = self->input_stream;
+    self->input = Py_NewRef(value);
+    self->input_stream = stream;
+    Py_XDECREF(previous_stream);
+    Py_XDECREF(previous_input);
+
+    return 0;
+}
+
+static void Expand_applyDownThresh(void *context, double value, const asig_stream *source)
+{
+    asig_expand *self = context;
+    asig_status status;
+    if (source)
+    {
+        status = asig_expand_set_downthresh_stream(self, source);
+    }
+    else
+    {
+        status = asig_expand_set_downthresh(self, value);
+    }
+
+    dynamics_status(status);
+}
+
+static PyObject *Expand_setDownThresh(Expand *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->downthresh, Expand_applyDownThresh, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *Expand_getDownThreshAttribute(Expand *self, void *closure)
+{
+    return Asig_GetParameter(&self->downthresh, self->dsp.downthresh);
+}
+
+static int Expand_setDownThreshAttribute(Expand *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete downthresh.");
+
+        return -1;
+    }
+
+    PyObject *result = Expand_setDownThresh(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void Expand_applyUpThresh(void *context, double value, const asig_stream *source)
+{
+    asig_expand *self = context;
+    asig_status status;
+    if (source)
+    {
+        status = asig_expand_set_upthresh_stream(self, source);
+    }
+    else
+    {
+        status = asig_expand_set_upthresh(self, value);
+    }
+
+    dynamics_status(status);
+}
+
+static PyObject *Expand_setUpThresh(Expand *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->upthresh, Expand_applyUpThresh, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *Expand_getUpThreshAttribute(Expand *self, void *closure)
+{
+    return Asig_GetParameter(&self->upthresh, self->dsp.upthresh);
+}
+
+static int Expand_setUpThreshAttribute(Expand *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete upthresh.");
+
+        return -1;
+    }
+
+    PyObject *result = Expand_setUpThresh(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void Expand_applyRatio(void *context, double value, const asig_stream *source)
+{
+    asig_expand *self = context;
+    asig_status status;
+    if (source)
+    {
+        status = asig_expand_set_ratio_stream(self, source);
+    }
+    else
+    {
+        status = asig_expand_set_ratio(self, value);
+    }
+
+    dynamics_status(status);
+}
+
+static PyObject *Expand_setRatio(Expand *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->ratio, Expand_applyRatio, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *Expand_getRatioAttribute(Expand *self, void *closure)
+{
+    return Asig_GetParameter(&self->ratio, self->dsp.ratio);
+}
+
+static int Expand_setRatioAttribute(Expand *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete ratio.");
+
+        return -1;
+    }
+
+    PyObject *result = Expand_setRatio(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void Expand_applyRiseTime(void *context, double value, const asig_stream *source)
+{
+    asig_expand *self = context;
+    asig_status status;
+    if (source)
+    {
+        status = asig_expand_set_risetime_stream(self, source);
+    }
+    else
+    {
+        status = asig_expand_set_risetime(self, value);
+    }
+
+    dynamics_status(status);
+}
+
+static PyObject *Expand_setRiseTime(Expand *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->risetime, Expand_applyRiseTime, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *Expand_getRiseTimeAttribute(Expand *self, void *closure)
+{
+    return Asig_GetParameter(&self->risetime, self->dsp.risetime);
+}
+
+static int Expand_setRiseTimeAttribute(Expand *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete risetime.");
+
+        return -1;
+    }
+
+    PyObject *result = Expand_setRiseTime(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void Expand_applyFallTime(void *context, double value, const asig_stream *source)
+{
+    asig_expand *self = context;
+    asig_status status;
+    if (source)
+    {
+        status = asig_expand_set_falltime_stream(self, source);
+    }
+    else
+    {
+        status = asig_expand_set_falltime(self, value);
+    }
+
+    dynamics_status(status);
+}
+
+static PyObject *Expand_setFallTime(Expand *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->falltime, Expand_applyFallTime, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *Expand_getFallTimeAttribute(Expand *self, void *closure)
+{
+    return Asig_GetParameter(&self->falltime, self->dsp.falltime);
+}
+
+static int Expand_setFallTimeAttribute(Expand *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete falltime.");
+
+        return -1;
+    }
+
+    PyObject *result = Expand_setFallTime(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *Expand_setLookAhead(Expand *self, PyObject *arg)
+{
     if (PyNumber_Check(arg))
     {
-        tmp = PyFloat_AsDouble(arg);
-
-        if (tmp <= 25.0)
-            self->lh_delay = (long)(tmp * 0.001 * self->sr);
-        else
-            PySys_WriteStdout("Expand: lookahead argument must be less than 25.0 ms.\n");
+        double value = PyFloat_AsDouble(arg);
+        if (PyErr_Occurred() || dynamics_status(asig_expand_set_lookahead(&self->dsp, value)) < 0)
+        {
+            return NULL;
+        }
     }
 
     Py_RETURN_NONE;
 }
 
+/* Native-backed input/control and arithmetic properties. */
+static PyGetSetDef Expand_getset[] =
+{
+    {"downthresh", (getter)Expand_getDownThreshAttribute, (setter)Expand_setDownThreshAttribute, NULL, NULL},
+    {"upthresh", (getter)Expand_getUpThreshAttribute, (setter)Expand_setUpThreshAttribute, NULL, NULL},
+    {"ratio", (getter)Expand_getRatioAttribute, (setter)Expand_setRatioAttribute, NULL, NULL},
+    {"risetime", (getter)Expand_getRiseTimeAttribute, (setter)Expand_setRiseTimeAttribute, NULL, NULL},
+    {"falltime", (getter)Expand_getFallTimeAttribute, (setter)Expand_setFallTimeAttribute, NULL, NULL},
+
+    {"input", (getter)Expand_getInputAttribute, (setter)Expand_setInputAttribute, NULL, NULL},
+    {"mul", (getter)Expand_getMulAttribute, (setter)Expand_setMulAttribute, NULL, NULL},
+    {"add", (getter)Expand_getAddAttribute, (setter)Expand_setAddAttribute, NULL, NULL},
+    {NULL}
+};
+
+/* Dynamics PyMemberDef declarations. */
 static PyMemberDef Expand_members[] =
 {
     {"server", T_OBJECT_EX, offsetof(Expand, server), 0, "Pyo server."},
     {"stream", T_OBJECT_EX, offsetof(Expand, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(Expand, input), 0, "Input sound object."},
-    {"downthresh", T_OBJECT_EX, offsetof(Expand, downthresh), 0, "Expander lower threshold."},
-    {"upthresh", T_OBJECT_EX, offsetof(Expand, upthresh), 0, "Expander upper threshold."},
-    {"ratio", T_OBJECT_EX, offsetof(Expand, ratio), 0, "Expandor ratio."},
-    {"risetime", T_OBJECT_EX, offsetof(Expand, risetime), 0, "Rising portamento time in seconds."},
-    {"falltime", T_OBJECT_EX, offsetof(Expand, falltime), 0, "Falling portamento time in seconds."},
-    {"mul", T_OBJECT_EX, offsetof(Expand, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(Expand, add), 0, "Add factor."},
     {NULL}  /* Sentinel */
 };
 
+/* Dynamics PyMethodDef declarations. */
 static PyMethodDef Expand_methods[] =
 {
     {"getServer", (PyCFunction)Expand_getServer, METH_NOARGS, "Returns server object."},
@@ -2146,6 +2425,7 @@ static PyMethodDef Expand_methods[] =
     {NULL}  /* Sentinel */
 };
 
+/* Dynamics PyType_Slot declarations. */
 static PyType_Slot ExpandType_slots[] =
 {
     {Py_tp_dealloc, Expand_dealloc},
@@ -2154,6 +2434,7 @@ static PyType_Slot ExpandType_slots[] =
     {Py_tp_clear, Expand_clear},
     {Py_tp_methods, Expand_methods},
     {Py_tp_members, Expand_members},
+    {Py_tp_getset, Expand_getset},
     {Py_nb_add, Expand_add},
     {Py_nb_subtract, Expand_sub},
     {Py_nb_multiply, Expand_multiply},
@@ -2166,6 +2447,7 @@ static PyType_Slot ExpandType_slots[] =
     {0, NULL}
 };
 
+/* Dynamics PyType_Spec declarations. */
 static PyType_Spec ExpandType_spec =
 {
     "_pyo.Expand_base",
@@ -2175,8 +2457,7 @@ static PyType_Spec ExpandType_spec =
     ExpandType_slots
 };
 
-PyTypeObject *
-PyoCreateExpandType(PyObject *module)
+PyTypeObject *PyoCreateExpandType(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &ExpandType_spec, NULL);
 }

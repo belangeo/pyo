@@ -401,6 +401,15 @@ class MatrixPointer(PyoObject):
         self.setY(x)
 
 
+def _validate_matrix_morph_dimensions(matrices, sources):
+    if len(sources) < 2:
+        raise ValueError("MatrixMorph requires at least two source matrices.")
+    sizes = [source.getSize() for source in sources]
+    for matrix in matrices:
+        if any(size != matrix.getSize() for size in sizes):
+            raise ValueError("MatrixMorph sources and destinations must have matching dimensions.")
+
+
 class MatrixMorph(PyoObject):
     """
     Morphs between multiple PyoMatrixObjects.
@@ -420,7 +429,8 @@ class MatrixMorph(PyoObject):
         matrix: NewMatrix
             The matrix where to write morphed function.
         sources: list of PyoMatrixObject
-            List of matrices to interpolate from.
+            List of matrices to interpolate from. Membership is prepared at
+            construction or setSources; call setSources again after editing the list.
 
     .. note::
 
@@ -445,13 +455,16 @@ class MatrixMorph(PyoObject):
 
     def __init__(self, input, matrix, sources):
         pyoArgsAssert(self, "oml", input, matrix, sources)
+        prepared_sources = [source[0] for source in sources]
+        matrix_args, _ = convertArgsToLists(matrix)
+        _validate_matrix_morph_dimensions([wrap(matrix_args, i) for i in range(len(matrix_args))], prepared_sources)
         PyoObject.__init__(self)
         self._input = input
         self._matrix = matrix
         self._sources = sources
         self._in_fader = InputFader(input)
         in_fader, matrix, lmax = convertArgsToLists(self._in_fader, matrix)
-        self._base_sources = [source[0] for source in sources]
+        self._base_sources = prepared_sources
         self._base_objs = [
             MatrixMorph_base(wrap(in_fader, i), wrap(matrix, i), self._base_sources)
             for i in range(len(matrix))
@@ -494,9 +507,12 @@ class MatrixMorph(PyoObject):
 
         """
         pyoArgsAssert(self, "m", x)
-        self._matrix = x
+        requested = x
         x, lmax = convertArgsToLists(x)
-        [obj.setMatrix(wrap(x, i)) for i, obj in enumerate(self._base_objs)]
+        destinations = [wrap(x, i) for i in range(len(self._base_objs))]
+        _validate_matrix_morph_dimensions(destinations, self._base_sources)
+        [obj.setMatrix(destination) for obj, destination in zip(self._base_objs, destinations)]
+        self._matrix = requested
 
     def setSources(self, x):
         """
@@ -509,9 +525,11 @@ class MatrixMorph(PyoObject):
 
         """
         pyoArgsAssert(self, "l", x)
+        prepared = [source[0] for source in x]
+        _validate_matrix_morph_dimensions([obj.matrix for obj in self._base_objs], prepared)
+        [obj.setSources(prepared) for obj in self._base_objs]
         self._sources = x
-        self._base_sources = [source[0] for source in x]
-        [obj.setSources(self._base_sources) for i, obj in enumerate(self._base_objs)]
+        self._base_sources = prepared
 
     @property
     def input(self):

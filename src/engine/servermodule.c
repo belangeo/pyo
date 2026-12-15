@@ -21,6 +21,7 @@
 #define PY_SSIZE_T_CLEAN
 
 #include <Python.h>
+#include <limits.h>
 #include <math.h>
 #include <assert.h>
 #include <stdarg.h>
@@ -29,10 +30,11 @@
 #include <pthread.h>
 
 #include "structmember.h"
-#include "sndfile.h"
+#include "soundfile.h"
 #include "streammodule.h"
 #include "pyomodule.h"
 #include "servermodule.h"
+#include "random.h"
 
 #ifdef USE_PORTAUDIO
 #include "ad_portaudio.h"
@@ -42,6 +44,42 @@ int Server_pa_deinit(Server *self) { return 0; };
 int Server_pa_start(Server *self) { return 0; };
 int Server_pa_stop(Server *self) { return 0; };
 #endif
+
+#ifdef USE_PULSEAUDIO
+
+#include "ad_pulse.h"
+
+#else
+/* Report unavailable PulseAudio support through the normal backend boot path. */
+int Server_pulse_init(Server *self)
+{
+    (void)self;
+
+    return -10;
+}
+
+int Server_pulse_deinit(Server *self)
+{
+    (void)self;
+
+    return 0;
+}
+
+int Server_pulse_start(Server *self)
+{
+    (void)self;
+
+    return -10;
+}
+
+int Server_pulse_stop(Server *self)
+{
+    (void)self;
+
+    return 0;
+}
+
+#endif // USE_PULSEAUDIO
 
 #ifdef USE_JACK
 #include "ad_jack.h"
@@ -85,7 +123,14 @@ void pm_ctlout(Server *self, int ctlnum, int value, int chan, long timestamp) {}
 void pm_programout(Server *self, int value, int chan, long timestamp) {};
 void pm_pressout(Server *self, int value, int chan, long timestamp) {};
 void pm_bendout(Server *self, int value, int chan, long timestamp) {};
-void pm_sysexout(Server *self, unsigned char *msg, long timestamp) {};
+void pm_sysexout(Server *self, const unsigned char *msg, size_t size, long timestamp)
+{
+    (void)self;
+    (void)msg;
+    (void)size;
+    (void)timestamp;
+}
+
 void pm_makenote(Server *self, int pit, int vel, int dur, int chan) {};
 long pm_get_current_time() { return 0; };
 #endif
@@ -122,8 +167,7 @@ unsigned int pyorand()
     if (state == NULL)
         return 1u;
 
-    state->rand_seed = (state->rand_seed * 1664525 + 1013904223) % PYO_RAND_MAX;
-    return state->rand_seed;
+    return asig_random_next(&state->rand_seed);
 }
 
 /** Stream IDs **/
@@ -131,7 +175,7 @@ unsigned int pyorand()
 int
 Server_getNewStreamId(Server *self)
 {
-    return self->next_stream_id++;
+    return asig_server_new_stream_id(&self->dsp);
 }
 
 /** Logging levels. **/
@@ -226,6 +270,20 @@ Server_manual_process(Server *self)
         Server_process_buffers(self);
 }
 
+/* Finalize the server-owned native file while preserving an earlier write failure. */
+static asig_status Server_close_recording(Server *self)
+{
+    asig_status status = asig_soundfile_close(self->recfile);
+    PyMem_RawFree(self->recfile);
+    self->recfile = NULL;
+    if (self->rec_status == ASIG_OK)
+    {
+        self->rec_status = status;
+    }
+
+    return self->rec_status;
+}
+
 /** Offline server. **/
 /*********************/
 
@@ -256,18 +314,23 @@ void
     else
     {
         Server_message(self, "Offline Server rendering file %s dur=%f\n", self->recpath, self->recdur);
-        numBlocks = ceil(self->recdur * self->samplingRate / self->bufferSize);
+        numBlocks = ceil(self->recdur * self->dsp.sampling_rate / self->dsp.buffer_size);
         Server_debug(self, "Offline Server rendering, number of blocks = %i\n", numBlocks);
-        Server_start_rec_internal(self, self->recpath);
+        int opened = Server_start_rec_internal(self, self->recpath) == 0;
 
-        while (numBlocks-- > 0 && self->server_stopped == 0)
+        while (opened && numBlocks-- > 0 && self->server_stopped == 0 && self->rec_status == ASIG_OK)
         {
             offline_process_block((Server *) self);
         }
 
         self->server_started = 0;
         self->record = 0;
-        sf_close(self->recfile);
+        asig_status close_status = Server_close_recording(self);
+        if (!opened || close_status != ASIG_OK)
+        {
+            Server_error(self, "Offline recording failed.\n");
+        }
+
         Server_message(self, "Offline Server rendering finished.\n");
     }
 
@@ -291,16 +354,24 @@ Server_offline_start(Server *self)
 
     if (self->recdur < 0)
     {
+        self->rec_start_status = ASIG_INVALID_ARGUMENT;
+        self->server_started = 0;
+        self->server_stopped = 1;
         Server_error(self, "Duration must be specified for Offline Server (see Server.recordOptions).");
         return -1;
     }
 
     Server_message(self, "Offline Server rendering file %s dur=%f\n", self->recpath, self->recdur);
-    numBlocks = ceil(self->recdur * self->samplingRate / self->bufferSize);
+    numBlocks = ceil(self->recdur * self->dsp.sampling_rate / self->dsp.buffer_size);
     Server_debug(self, "Offline Server rendering, number of blocks = %i\n", numBlocks);
-    Server_start_rec_internal(self, self->recpath);
+    if (Server_start_rec_internal(self, self->recpath) < 0)
+    {
+        self->server_started = 0;
+        self->server_stopped = 1;
+        return -1;
+    }
 
-    while (numBlocks-- > 0 && self->server_stopped == 0)
+    while (numBlocks-- > 0 && self->server_stopped == 0 && self->rec_status == ASIG_OK)
     {
         offline_process_block((Server *) self);
     }
@@ -308,9 +379,10 @@ Server_offline_start(Server *self)
     self->server_started = 0;
     self->server_stopped = 1;
     self->record = 0;
-    sf_close(self->recfile);
+    asig_status close_status = Server_close_recording(self);
     Server_message(self, "Offline Server rendering finished.\n");
-    return 0;
+
+    return close_status == ASIG_OK ? 0 : -1;
 }
 
 int
@@ -351,20 +423,20 @@ int
 Server_embedded_ni_start(Server *self)
 {
     int i, j;
-    float out[self->bufferSize * self->nchnls];
+    float out[self->dsp.buffer_size * self->nchnls];
 
     Server_process_buffers(self);
 
-    for (i = 0; i < (self->bufferSize * self->nchnls); i++)
+    for (i = 0; i < (self->dsp.buffer_size * self->nchnls); i++)
     {
         out[i] = self->output_buffer[i];
     }
 
-    for (i = 0; i < self->bufferSize; i++)
+    for (i = 0; i < self->dsp.buffer_size; i++)
     {
         for (j = 0; j < self->nchnls; j++)
         {
-            self->output_buffer[(j * self->bufferSize) + i] = out[(i * self->nchnls) + j];
+            self->output_buffer[(j * self->dsp.buffer_size) + i] = out[(i * self->nchnls) + j];
         }
     }
 
@@ -398,149 +470,89 @@ Server_embedded_stop(Server *self)
 /** Main Processing functions. **/
 /********************************/
 
-void
-Server_process_buffers(Server *server)
+/* Per-call hook context preserves the existing GIL boundaries. */
+typedef struct {
+    Server *server;
+    PyGILState_STATE gil;
+} ServerRenderContext;
+
+static void Server_before_block(void *context)
 {
-    //clock_t begin = clock();
-
-    float *out = server->output_buffer;
-    MYFLT buffer[server->nchnls][server->bufferSize];
-    int i, j, chnl, nchnls = server->nchnls;
-    MYFLT amp = server->amp;
-    Stream *stream_tmp;
-    MYFLT *data;
-
-    memset(&buffer, 0, sizeof(buffer));
-
-    /* This is the biggest bottle-neck of the callback. Don't know
-       how (or if possible) to improve GIL acquire/release.
-    */
-    PyGILState_STATE s = PyGILState_Ensure();
-
-    if (server->elapsedSamples == 0)
+    ServerRenderContext *render = context;
+    Server *server = render->server;
+    render->gil = PyGILState_Ensure();
+    if (server->dsp.elapsed_samples == 0)
         server->midi_time_offset = pm_get_current_time();
-
-    if (server->CALLBACK != NULL)
-    {
+    if (server->CALLBACK != NULL) {
         PyObject *tuple = PyTuple_New(0);
-        PyObject *result = PyObject_Call((PyObject *)server->CALLBACK, tuple, NULL);
+        if (tuple == NULL) {
+            PyErr_Print();
+            return;
+        }
+        PyObject *result = PyObject_Call(server->CALLBACK, tuple, NULL);
         Py_DECREF(tuple);
         if (result == NULL)
             PyErr_Print();
         else
             Py_DECREF(result);
     }
+}
 
-    for (i = 0; i < server->stream_count; i++)
-    {
-        stream_tmp = (Stream *)PyList_GET_ITEM(server->streams, i);
-
-        if (Stream_getStreamActive(stream_tmp) == 1)
-        {
-            Stream_callFunction(stream_tmp);
-
-            if (Stream_getStreamToDac(stream_tmp) != 0)
-            {
-                data = Stream_getData(stream_tmp);
-                chnl = Stream_getStreamChnl(stream_tmp);
-
-                for (j = 0; j < server->bufferSize; j++)
-                {
-                    buffer[chnl][j] += *data++;
-                }
-            }
-
-            if (Stream_getDuration(stream_tmp) != 0)
-            {
-                Stream_IncrementDurationCount(stream_tmp);
-            }
-        }
-        else if (Stream_getBufferCountWait(stream_tmp) != 0)
-            Stream_IncrementBufferCount(stream_tmp);
-    }
-
-    if (server->withGUI == 1 && nchnls <= 16)
-    {
+static void Server_after_streams(void *context)
+{
+    Server *server = ((ServerRenderContext *)context)->server;
+    if (server->withGUI == 1 && server->nchnls <= 16)
         Server_process_gui(server);
-    }
-
     if (server->withTIME == 1)
-    {
         Server_process_time(server);
-    }
+}
 
-    server->elapsedSamples += server->bufferSize;
+static void Server_before_output(void *context)
+{
+    PyGILState_Release(((ServerRenderContext *)context)->gil);
+}
 
-    PyGILState_Release(s);
-
-    if (amp != server->lastAmp)
-    {
-        server->timeCount = 0;
-        server->stepVal = (amp - server->currentAmp) / server->timeStep;
-        server->lastAmp = amp;
-    }
-
-    for (i = 0; i < server->bufferSize; i++)
-    {
-        if (server->timeCount < server->timeStep)
-        {
-            server->currentAmp += server->stepVal;
-            server->timeCount++;
-        }
-
-        for (j = 0; j < server->nchnls; j++)
-        {
-            out[(i * server->nchnls) + j] = (float)buffer[j][i] * server->currentAmp;
-        }
-    }
-
-    /* Writing to disk is not real time safe. */
+void
+Server_process_buffers(Server *server)
+{
+    static const asig_server_hooks hooks = {
+        Server_before_block, Server_after_streams, Server_before_output
+    };
+    ServerRenderContext context = {server, 0};
+    server->rendering = 1;
+    asig_server_process(&server->dsp, server->output_buffer, &hooks, &context);
+    server->rendering = 0;
+    /* File I/O remains a host adapter operation, outside the GIL as before. */
     if (server->record == 1)
-        sf_write_float(server->recfile, out, server->bufferSize * server->nchnls);
-
-    //clock_t end = clock();
-    //double time_spent = (double)(end - begin) / CLOCKS_PER_SEC;
-    //printf("%f\n", time_spent);
+    {
+        size_t written = 0;
+        asig_status status = asig_soundfile_write_float(
+            server->recfile,
+            server->output_buffer,
+            (size_t)server->dsp.buffer_size,
+            &written
+        );
+        if (status != ASIG_OK || written != (size_t)server->dsp.buffer_size)
+        {
+            server->rec_status = status == ASIG_OK ? ASIG_IO_ERROR : status;
+            server->record = 0;
+        }
+    }
 }
 
 void
 Server_process_gui(Server *server)
 {
     float rms[server->nchnls];
-    float *out = server->output_buffer;
-    float outAmp;
-    int i, j;
-
-    for (j = 0; j < server->nchnls; j++)
-    {
-        rms[j] = 0.0;
-
-        for (i = 0; i < server->bufferSize; i++)
-        {
-            outAmp = out[(i * server->nchnls) + j];
-            outAmp *= outAmp;
-
-            if (outAmp > rms[j])
-                rms[j] = outAmp;
-        }
-    }
+    asig_server_peak_squared(server->output_buffer, server->dsp.buffer_size, server->nchnls, rms);
+    asig_server_smooth_meter(rms, server->lastRms, server->nchnls);
 
     if (server->gcount <= server->numPass)
     {
-        for (j = 0; j < server->nchnls; j++)
-        {
-            server->lastRms[j] = (rms[j] + server->lastRms[j]) * 0.5;
-        }
-
         server->gcount++;
     }
     else
     {
-        for (j = 0; j < server->nchnls; j++)
-        {
-            server->lastRms[j] = (rms[j] + server->lastRms[j]) * 0.5;
-        }
-
         switch (server->nchnls)
         {
             case 1:
@@ -616,7 +628,7 @@ void
 Server_process_time(Server *server)
 {
     int hours, minutes, seconds, milliseconds;
-    float sr = server->samplingRate;
+    float sr = server->dsp.sampling_rate;
     double sampsToSecs;
 
     if (server->tcount <= server->timePass)
@@ -625,7 +637,7 @@ Server_process_time(Server *server)
     }
     else
     {
-        sampsToSecs = (double)(server->elapsedSamples / sr);
+        sampsToSecs = (double)(server->dsp.elapsed_samples / sr);
         seconds = (int)sampsToSecs;
         milliseconds = (int)((sampsToSecs - seconds) * 1000);
         minutes = seconds / 60;
@@ -667,6 +679,7 @@ Server_clear(Server *self)
     if (self->CALLBACK != NULL)
         Py_CLEAR(self->CALLBACK);
 
+    asig_server_clear(&self->dsp);
     Py_CLEAR(self->streams);
     Py_CLEAR(self->jackInputPortNames);
     Py_CLEAR(self->jackOutputPortNames);
@@ -685,7 +698,10 @@ Server_dealloc(Server* self)
     if (self->server_booted == 1)
         Server_shutdown(self);
 
+    Server_close_recording(self);
     Server_clear(self);
+    asig_server_destroy(&self->dsp);
+    asig_input_buffer_clear(&self->capture_input);
     PyMem_RawFree(self->input_buffer);
     PyMem_RawFree(self->output_buffer);
     PyMem_RawFree(self->serverName);
@@ -750,7 +766,8 @@ Server_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
     if (self == NULL)
         return NULL;
     self->server_booted = 0;
-    self->next_stream_id = 1;
+    asig_server_init(&self->dsp, NULL);
+    asig_input_buffer_clear(&self->capture_input);
     self->audio_be_data = NULL;
     self->midi_be_data = NULL;
     self->serverName = (char *) PyMem_RawCalloc(32, sizeof(char));
@@ -768,13 +785,11 @@ Server_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
     self->isJackTransportSlave = 0;
     self->jack_transport_state = 0;
     self->withJackMidi = 0;
-    self->samplingRate = 44100.0;
+    self->dsp.sampling_rate = 44100.0;
     self->nchnls = 2;
     self->ichnls = 2;
     self->record = 0;
-    self->bufferSize = 256;
-    self->currentResampling = 1;
-    self->lastResampling = 1;
+    self->dsp.buffer_size = 256;
     self->duplex = 0;
     self->input = -1;
     self->output = -1;
@@ -791,8 +806,8 @@ Server_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
     self->midiActive = 1;
     self->allowMMMapper = 0; // Disable Microsoft MIDI Mapper by default.
     self->midi_time_offset = 0;
-    self->amp = self->resetAmp = 1.;
-    self->currentAmp = self->lastAmp = 0.; // If set to 0, there is a 5ms fadein at server start.
+    self->dsp.amp = self->resetAmp = 1.;
+    self->dsp.current_amp = self->dsp.last_amp = 0.; // If set to 0, there is a 5ms fadein at server start.
     self->withGUI = 0;
     self->withTIME = 0;
     self->verbosity = 7;
@@ -823,12 +838,16 @@ Server_init(Server *self, PyObject *args, PyObject *kwds)
     char *serverName = "pyo";
 
     if (! PyArg_ParseTupleAndKeywords(args, kwds, "|diiissisi", kwlist,
-                                      &self->samplingRate, &self->nchnls, &self->bufferSize, &self->duplex, &audioType, &serverName, &self->ichnls, &midiType, &self->verbosity))
+                                      &self->dsp.sampling_rate, &self->nchnls, &self->dsp.buffer_size, &self->duplex, &audioType, &serverName, &self->ichnls, &midiType, &self->verbosity))
         return -1;
 
     if (strcmp(audioType, "jack") == 0)
     {
         self->audio_be_type = PyoJack;
+    }
+    else if (strcmp(audioType, "pulseaudio") == 0)
+    {
+        self->audio_be_type = PyoPulseAudio;
     }
     else if (strcmp(audioType, "portaudio") == 0 || strcmp(audioType, "pa") == 0 )
     {
@@ -1018,7 +1037,7 @@ Server_setSamplingRate(Server *self, PyObject *arg)
 
     if (arg != NULL && PyNumber_Check(arg))
     {
-        self->samplingRate = PyFloat_AsDouble(arg);
+        self->dsp.sampling_rate = PyFloat_AsDouble(arg);
     }
     else
     {
@@ -1081,7 +1100,7 @@ Server_setBufferSize(Server *self, PyObject *arg)
 
     if (arg != NULL && PyLong_Check(arg))
     {
-        self->bufferSize = PyLong_AsLong(arg);
+        self->dsp.buffer_size = PyLong_AsLong(arg);
     }
     else
     {
@@ -1352,10 +1371,10 @@ Server_setAmp(Server *self, PyObject *arg)
 
         if (check)
         {
-            self->amp = PyFloat_AsDouble(arg);
+            self->dsp.amp = PyFloat_AsDouble(arg);
 
-            if (self->amp != 0.0)
-                self->resetAmp = self->amp;
+            if (self->dsp.amp != 0.0)
+                self->resetAmp = self->dsp.amp;
         }
     }
 
@@ -1382,7 +1401,7 @@ Server_setAmpCallable(Server *self, PyObject *arg)
 
     for (i = 1; i < 100; i++)
     {
-        if ((self->bufferSize * i / self->samplingRate) > 0.045)
+        if ((self->dsp.buffer_size * i / self->dsp.sampling_rate) > 0.045)
         {
             self->numPass = i;
             break;
@@ -1408,7 +1427,7 @@ Server_setTimeCallable(Server *self, PyObject *arg)
 
     for (i = 1; i < 100; i++)
     {
-        if ((self->bufferSize * i / self->samplingRate) > 0.06)
+        if ((self->dsp.buffer_size * i / self->dsp.sampling_rate) > 0.06)
         {
             self->timePass = i;
             break;
@@ -1489,6 +1508,16 @@ Server_shutdown(Server *self)
         Server_stop((Server *)self);
     }
 
+    if (self->recfile)
+    {
+        self->record = 0;
+        asig_status close_status = Server_close_recording(self);
+        if (close_status != ASIG_OK)
+        {
+            Server_error(self, "Soundfile finalization failed during shutdown.\n");
+        }
+    }
+
     {
         PyoModuleState *state = PyoState_Get();
         if (state != NULL)
@@ -1523,6 +1552,10 @@ Server_shutdown(Server *self)
             ret = Server_coreaudio_deinit(self);
             break;
 
+        case PyoPulseAudio:
+            ret = Server_pulse_deinit(self);
+            break;
+
         case PyoJack:
             ret = Server_jack_deinit(self);
             break;
@@ -1545,6 +1578,7 @@ Server_shutdown(Server *self)
     }
 
     self->server_booted = 0;
+    self->capture_input.data = NULL;
 
     if (ret < 0)
     {
@@ -1558,6 +1592,7 @@ Server_shutdown(Server *self)
         s = PyGILState_Ensure();
     }
 
+    asig_server_clear(&self->dsp);
     if (PyList_Size(self->streams) > 0)
     {
         for (i = PyList_Size(self->streams); i > 0; i--)
@@ -1566,7 +1601,7 @@ Server_shutdown(Server *self)
         }
     }
 
-    self->stream_count = 0;
+    self->dsp.stream_count = 0;
 
     if (self->audio_be_type != PyoEmbedded)
     {
@@ -1588,8 +1623,8 @@ Server_boot(Server *self, PyObject *arg)
     }
 
     self->server_started = 0;
-    self->stream_count = 0;
-    self->elapsedSamples = 0;
+    self->dsp.stream_count = 0;
+    self->dsp.elapsed_samples = 0;
 
     int needNewBuffer = 0;
 
@@ -1616,6 +1651,19 @@ Server_boot(Server *self, PyObject *arg)
 
                 if (audioerr == -10)
                     Server_error(self, "Pyo built without Portaudio support\n");
+            }
+
+            break;
+
+        case PyoPulseAudio:
+            audioerr = Server_pulse_init(self);
+            if (audioerr < 0)
+            {
+                Server_pulse_deinit(self);
+                if (audioerr == -10)
+                {
+                    Server_error(self, "Pyo built without PulseAudio support; rebuild with --use-pulseaudio.\n");
+                }
             }
 
             break;
@@ -1687,30 +1735,92 @@ Server_boot(Server *self, PyObject *arg)
             break;
     }
 
+    if (audioerr != 0)
+    {
+        self->server_booted = 0;
+        Server_error(self, "Server not booted.\n");
+        Py_RETURN_NONE;
+    }
+
+    asig_status dsp_status = asig_server_configure(
+        &self->dsp,
+        self->dsp.sampling_rate,
+        self->dsp.buffer_size,
+        self->nchnls
+    );
+
+    if (dsp_status != ASIG_OK) {
+        /* Shut down any initialized backend before propagating failure. */
+        self->server_booted = 1;
+
+        PyObject *shutdown_result = Server_shutdown(self);
+        Py_XDECREF(shutdown_result);
+
+        if (dsp_status == ASIG_OUT_OF_MEMORY)
+            PyErr_NoMemory();
+        else
+            PyErr_SetString(PyExc_ValueError, "Invalid DSP server configuration.");
+
+        return NULL;
+    }
+
+    if (!asig_input_buffer_size_is_valid(self->dsp.buffer_size, self->ichnls) ||
+        self->ichnls > INT_MAX / self->dsp.buffer_size ||
+        (!needNewBuffer && (!self->input_buffer || !self->output_buffer ||
+            self->capture_input.frames != self->dsp.buffer_size ||
+            self->capture_input.channels != self->ichnls)))
+    {
+        self->server_booted = 1;
+        PyObject *shutdown_result = Server_shutdown(self);
+        Py_XDECREF(shutdown_result);
+        PyErr_SetString(PyExc_ValueError, "Invalid capture dimensions or incompatible retained input buffer.");
+
+        return NULL;
+    }
+
     if (needNewBuffer == 1)
     {
         /* Must allocate buffer after initializing the audio backend in case parameters change there */
+        asig_input_buffer_clear(&self->capture_input);
         if (self->input_buffer)
         {
             PyMem_RawFree(self->input_buffer);
         }
 
-        self->input_buffer = (MYFLT *)PyMem_RawMalloc(self->bufferSize * self->ichnls * sizeof(MYFLT));
+        size_t input_samples = (size_t)self->dsp.buffer_size * self->ichnls;
+        self->input_buffer = PyMem_RawMalloc((input_samples ? input_samples : 1) * sizeof(MYFLT));
 
         if (self->output_buffer)
         {
             PyMem_RawFree(self->output_buffer);
         }
 
-        self->output_buffer = (float *)PyMem_RawMalloc(self->bufferSize * self->nchnls * sizeof(float));
+        self->output_buffer = (float *)PyMem_RawMalloc(self->dsp.buffer_size * self->nchnls * sizeof(float));
     }
 
-    for (i = 0; i < self->bufferSize * self->ichnls; i++)
+    if (!self->input_buffer || !self->output_buffer)
+    {
+        self->server_booted = 1;
+        PyObject *shutdown_result = Server_shutdown(self);
+        Py_XDECREF(shutdown_result);
+        PyErr_NoMemory();
+
+        return NULL;
+    }
+
+    asig_input_buffer_set(
+        &self->capture_input,
+        self->input_buffer,
+        self->dsp.buffer_size,
+        self->ichnls
+    );
+
+    for (i = 0; i < self->dsp.buffer_size * self->ichnls; i++)
     {
         self->input_buffer[i] = 0.0;
     }
 
-    for (i = 0; i < self->bufferSize * self->nchnls; i++)
+    for (i = 0; i < self->dsp.buffer_size * self->nchnls; i++)
     {
         self->output_buffer[i] = 0.0;
     }
@@ -1777,18 +1887,20 @@ Server_start(Server *self)
         Py_RETURN_NONE;
     }
 
-    Server_debug(self, "Number of streams at Server start = %d\n", self->stream_count);
+    Server_debug(self, "Number of streams at Server start = %d\n", self->dsp.stream_count);
 
     self->server_stopped = 0;
     self->server_started = 1;
-    self->timeStep = (int)(0.005 * self->samplingRate);
+    self->dsp.time_step = (int)(0.005 * self->dsp.sampling_rate);
+    if (self->dsp.time_step < 1)
+        self->dsp.time_step = 1;
 
     if (self->startoffset > 0.0)
     {
         Server_message(self, "Rendering %.2f seconds offline...\n", self->startoffset);
-        int numBlocks = ceil(self->startoffset * self->samplingRate / self->bufferSize);
-        self->lastAmp = 1.0;
-        self->amp = 0.0;
+        int numBlocks = ceil(self->startoffset * self->dsp.sampling_rate / self->dsp.buffer_size);
+        self->dsp.last_amp = 1.0;
+        self->dsp.amp = 0.0;
 
         while (numBlocks-- > 0)
         {
@@ -1799,7 +1911,7 @@ Server_start(Server *self)
         self->startoffset = 0.0;
     }
 
-    self->amp = self->resetAmp;
+    self->dsp.amp = self->resetAmp;
 
     switch (self->audio_be_type)
     {
@@ -1809,6 +1921,10 @@ Server_start(Server *self)
 
         case PyoCoreaudio:
             err = Server_coreaudio_start(self);
+            break;
+
+        case PyoPulseAudio:
+            err = Server_pulse_start(self);
             break;
 
         case PyoJack:
@@ -1835,6 +1951,13 @@ Server_start(Server *self)
     if (err)
     {
         Server_error(self, "Error starting server.\n");
+        if (self->audio_be_type == PyoOffline)
+        {
+            asig_soundfile error = {0};
+            error.status = self->rec_status != ASIG_OK ? self->rec_status : self->rec_start_status;
+            PyErr_SetString(PyExc_OSError, asig_soundfile_error(&error));
+            return NULL;
+        }
     }
 
     if (self->withGUI && PyObject_HasAttrString((PyObject *)self->GUI, "setStartButtonState"))
@@ -1862,6 +1985,10 @@ Server_stop(Server *self)
 
         case PyoCoreaudio:
             err = Server_coreaudio_stop(self);
+            break;
+
+        case PyoPulseAudio:
+            err = Server_pulse_stop(self);
             break;
 
         case PyoJack:
@@ -1928,53 +2055,63 @@ Server_start_rec(Server *self, PyObject *args, PyObject *kwds)
         return PyLong_FromLong(-1);
     }
 
-    Server_start_rec_internal(self, filename);
+    if (Server_start_rec_internal(self, filename) < 0)
+    {
+        asig_soundfile error = {0};
+        error.status = self->rec_start_status;
+        PyErr_SetString(PyExc_OSError, asig_soundfile_error(&error));
+        return NULL;
+    }
 
     Py_RETURN_NONE;
 }
 
-int
-Server_start_rec_internal(Server *self, char *filename)
+int Server_start_rec_internal(Server *self, char *filename)
 {
-    /* Prepare sfinfo */
-    self->recinfo.samplerate = (int)self->samplingRate;
-    self->recinfo.channels = self->nchnls;
+    const char *path = filename ? filename : self->recpath;
+    if (self->recformat < 0 || self->recformat > 7 || self->rectype < 0 || self->rectype > 6 ||
+        !isfinite(self->recquality) || self->recquality < 0 || self->recquality > 1 ||
+        self->dsp.sampling_rate <= 0 || self->dsp.sampling_rate > INT_MAX)
+    {
+        self->rec_start_status = ASIG_INVALID_ARGUMENT;
+        return -1;
+    }
 
-    Server_debug(self, "Recording samplerate = %i\n", self->recinfo.samplerate);
-    Server_debug(self, "Recording number of channels = %i\n", self->recinfo.channels);
-
+    asig_soundfile_info info = {0};
+    info.sample_rate = (int)self->dsp.sampling_rate;
+    info.channels = self->nchnls;
     switch (self->recformat)
     {
         case 0:
-            self->recinfo.format = SF_FORMAT_WAV;
+            info.format = ASIG_FORMAT_WAV;
             break;
 
         case 1:
-            self->recinfo.format = SF_FORMAT_AIFF;
+            info.format = ASIG_FORMAT_AIFF;
             break;
 
         case 2:
-            self->recinfo.format = SF_FORMAT_AU;
+            info.format = ASIG_FORMAT_AU;
             break;
 
         case 3:
-            self->recinfo.format = SF_FORMAT_RAW;
+            info.format = ASIG_FORMAT_RAW;
             break;
 
         case 4:
-            self->recinfo.format = SF_FORMAT_SD2;
+            info.format = ASIG_FORMAT_SD2;
             break;
 
         case 5:
-            self->recinfo.format = SF_FORMAT_FLAC;
+            info.format = ASIG_FORMAT_FLAC;
             break;
 
         case 6:
-            self->recinfo.format = SF_FORMAT_CAF;
+            info.format = ASIG_FORMAT_CAF;
             break;
 
         case 7:
-            self->recinfo.format = SF_FORMAT_OGG | SF_FORMAT_VORBIS;
+            info.format = ASIG_FORMAT_OGG | ASIG_FORMAT_VORBIS;
             break;
     }
 
@@ -1983,68 +2120,70 @@ Server_start_rec_internal(Server *self, char *filename)
         switch (self->rectype)
         {
             case 0:
-                self->recinfo.format = self->recinfo.format | SF_FORMAT_PCM_16;
+                info.format = info.format | ASIG_FORMAT_PCM_16;
                 break;
 
             case 1:
-                self->recinfo.format = self->recinfo.format | SF_FORMAT_PCM_24;
+                info.format = info.format | ASIG_FORMAT_PCM_24;
                 break;
 
             case 2:
-                self->recinfo.format = self->recinfo.format | SF_FORMAT_PCM_32;
+                info.format = info.format | ASIG_FORMAT_PCM_32;
                 break;
 
             case 3:
-                self->recinfo.format = self->recinfo.format | SF_FORMAT_FLOAT;
+                info.format = info.format | ASIG_FORMAT_FLOAT;
                 break;
 
             case 4:
-                self->recinfo.format = self->recinfo.format | SF_FORMAT_DOUBLE;
+                info.format = info.format | ASIG_FORMAT_DOUBLE;
                 break;
 
             case 5:
-                self->recinfo.format = self->recinfo.format | SF_FORMAT_ULAW;
+                info.format = info.format | ASIG_FORMAT_ULAW;
                 break;
 
             case 6:
-                self->recinfo.format = self->recinfo.format | SF_FORMAT_ALAW;
+                info.format = info.format | ASIG_FORMAT_ALAW;
                 break;
         }
     }
 
-    Server_debug(self, "Recording format = %i\n", self->recinfo.format);
-
-    /* Open the output file. */
-    if (filename == NULL)
+    asig_soundfile *file = PyMem_RawCalloc(1, sizeof(*file));
+    if (!file)
     {
-        Server_debug(self, "Recording path = %s\n", self->recpath);
-
-        if (! (self->recfile = sf_open(self->recpath, SFM_WRITE, &self->recinfo)))
-        {
-            Server_error(self, "Not able to open output file %s.\n", self->recpath);
-            Server_debug(self, "%s\n", sf_strerror(self->recfile));
-            return -1;
-        }
-    }
-    else
-    {
-        Server_debug(self, "Recording filename path = %s\n", filename);
-
-        if (! (self->recfile = sf_open(filename, SFM_WRITE, &self->recinfo)))
-        {
-            Server_error(self, "Not able to open output file %s.\n", filename);
-            Server_debug(self, "%s\n", sf_strerror(self->recfile));
-            return -1;
-        }
+        self->rec_start_status = ASIG_OUT_OF_MEMORY;
+        return -1;
     }
 
-    /* Sets the encoding quality for FLAC and OGG compressed formats. */
-    if (self->recformat == 5 || self->recformat == 7)
+    self->rec_start_status = asig_soundfile_open(file, path, ASIG_SOUNDFILE_WRITE, &info, NULL);
+    if (self->rec_start_status == ASIG_OK && (self->recformat == 5 || self->recformat == 7))
     {
-        sf_command(self->recfile, SFC_SET_VBR_ENCODING_QUALITY, &self->recquality, sizeof(double));
+        self->rec_start_status = asig_soundfile_set_quality(file, self->recquality);
     }
 
+    if (self->rec_start_status != ASIG_OK)
+    {
+        Server_error(self, "Cannot open recording file: %s\n", asig_soundfile_error(file));
+        asig_soundfile_close(file);
+        PyMem_RawFree(file);
+        return -1;
+    }
+
+    asig_status previous_status = self->recfile ? Server_close_recording(self) : ASIG_OK;
+    if (previous_status != ASIG_OK)
+    {
+        asig_soundfile_close(file);
+        PyMem_RawFree(file);
+        self->record = 0;
+        self->rec_start_status = previous_status;
+        return -1;
+    }
+
+    self->recfile = file;
+    self->rec_status = ASIG_OK;
     self->record = 1;
+
     return 0;
 }
 
@@ -2052,7 +2191,13 @@ static PyObject *
 Server_stop_rec(Server *self, PyObject *args)
 {
     self->record = 0;
-    sf_close(self->recfile);
+    asig_status close_status = Server_close_recording(self);
+
+    if (close_status != ASIG_OK)
+    {
+        PyErr_SetString(PyExc_OSError, "Soundfile finalization failed.");
+        return NULL;
+    }
 
     Py_RETURN_NONE;
 }
@@ -2060,23 +2205,55 @@ Server_stop_rec(Server *self, PyObject *args)
 static PyObject *
 Server_addStream(Server *self, PyObject *args)
 {
-    PyObject *streamtmp;
+    Stream *stream;
+    if (!PyArg_ParseTuple(args, "O", &stream))
+        return NULL;
 
-    if (! PyArg_ParseTuple(args, "O", &streamtmp))
-        return PyLong_FromLong(-1);
-
-    if (streamtmp == NULL)
-    {
-        Server_error(self, "Server_addStream function needs a PyoObject as argument.\n");
-        return PyLong_FromLong(-1);
+    if (!PyObject_TypeCheck((PyObject *)stream, PyoType_GetCurrent(PYO_RUNTIME_TYPE_STREAM))) {
+        PyErr_SetString(PyExc_TypeError, "Expected a Stream object.");
+        return NULL;
     }
 
-    int sid = Stream_getStreamId((Stream *)streamtmp);
-    Server_debug(self, "Added stream id %d\n", sid);
+    if (!stream->core || !stream->object || !stream->funcptr)
+    {
+        PyErr_SetString(PyExc_ValueError, "Cannot register an unbound or detached Stream.");
+        return NULL;
+    }
 
-    PyList_Append(self->streams, streamtmp);
+    /* Reserve first; an allocation failure must leave both registries intact. */
+    if (self->dsp.stream_count == INT_MAX) {
+        PyErr_SetString(PyExc_OverflowError, "Too many streams.");
+        return NULL;
+    }
 
-    self->stream_count++;
+    size_t capacity = (size_t)self->dsp.stream_count + 1;
+    if (capacity > self->dsp.capacity) {
+        capacity = self->dsp.capacity ? self->dsp.capacity * 2 : 16;
+        if (capacity > INT_MAX)
+            capacity = INT_MAX;
+        if (asig_server_reserve(&self->dsp, capacity) != ASIG_OK)
+            return PyErr_NoMemory();
+    }
+
+    /* Validate uniqueness before Python ownership changes. */
+    for (int i = 0; i < self->dsp.stream_count; ++i) {
+        if (self->dsp.streams[i] == stream->core) {
+            PyErr_SetString(PyExc_ValueError, "Stream already registered.");
+            return NULL;
+        }
+    }
+
+    if (PyList_Append(self->streams, (PyObject *)stream) < 0)
+        return NULL;
+
+    asig_status status = asig_server_add(&self->dsp, stream->core);
+    if (status != ASIG_OK) {
+        PySequence_DelItem(self->streams, PyList_GET_SIZE(self->streams) - 1);
+        PyErr_SetString(PyExc_ValueError, "Stream belongs to another server or has no available ID.");
+        return NULL;
+    }
+
+    Server_debug(self, "Added stream id %d\n", Stream_getStreamId(stream));
 
     Py_RETURN_NONE;
 }
@@ -2084,40 +2261,27 @@ Server_addStream(Server *self, PyObject *args)
 PyObject *
 Server_removeStream(Server *self, int id)
 {
-    int i, sid;
-    Stream *stream_tmp;
-    PyGILState_STATE s = 0;
+    PyGILState_STATE gil = 0;
 
     if (self->audio_be_type != PyoEmbedded)
-    {
-        s = PyGILState_Ensure();
-    }
+        gil = PyGILState_Ensure();
 
-    if (PySequence_Size(self->streams) != -1)
-    {
-        for (i = 0; i < self->stream_count; i++)
-        {
-            stream_tmp = (Stream *)PyList_GetItem(self->streams, i);
+    if (self->streams != NULL) {
+        for (int i = 0; i < self->dsp.stream_count; ++i) {
+            Stream *stream = (Stream *)PyList_GetItem(self->streams, i);
+            if (stream && Stream_getStreamId(stream) == id) {
+                /* Remove borrowed state before decref can free its owner. */
+                asig_server_remove(&self->dsp, stream->core);
 
-            if (stream_tmp != NULL)
-            {
-                sid = Stream_getStreamId(stream_tmp);
+                if (PySequence_DelItem(self->streams, i) < 0)
+                    PyErr_Print();
 
-                if (sid == id)
-                {
-                    Server_debug(self, "Removed stream id %d\n", id);
-                    PySequence_DelItem(self->streams, i);
-                    self->stream_count--;
-                    break;
-                }
+                break;
             }
         }
     }
-
     if (self->audio_be_type != PyoEmbedded)
-    {
-        PyGILState_Release(s);
-    }
+        PyGILState_Release(gil);
 
     Py_RETURN_NONE;
 }
@@ -2125,43 +2289,46 @@ Server_removeStream(Server *self, int id)
 PyObject *
 Server_changeStreamPosition(Server *self, PyObject *args)
 {
-    int i, rsid, csid, sid;
-    Stream *ref_stream_tmp, *cur_stream_tmp, *stream_tmp;
+    Stream *reference, *stream;
+    if (!PyArg_ParseTuple(args, "OO", &reference, &stream))
+        return NULL;
 
-    if (! PyArg_ParseTuple(args, "OO", &ref_stream_tmp, &cur_stream_tmp))
-        return PyLong_FromLong(-1);
-
-    rsid = Stream_getStreamId(ref_stream_tmp);
-    csid = Stream_getStreamId(cur_stream_tmp);
-
-    for (i = 0; i < self->stream_count; i++)
-    {
-        stream_tmp = (Stream *)PyList_GET_ITEM(self->streams, i);
-        sid = Stream_getStreamId(stream_tmp);
-
-        if (sid == csid)
-        {
-            PySequence_DelItem(self->streams, i);
-            self->stream_count--;
-            break;
-        }
+    if (!PyObject_TypeCheck((PyObject *)stream, PyoType_GetCurrent(PYO_RUNTIME_TYPE_STREAM)) ||
+        !PyObject_TypeCheck((PyObject *)reference, PyoType_GetCurrent(PYO_RUNTIME_TYPE_STREAM))) {
+        PyErr_SetString(PyExc_TypeError, "Expected Stream objects.");
+        return NULL;
     }
 
-    for (i = 0; i < self->stream_count; i++)
-    {
-        stream_tmp = (Stream *)PyList_GET_ITEM(self->streams, i);
-        sid = Stream_getStreamId(stream_tmp);
-
-        if (sid == rsid)
-        {
-            break;
-        }
+    int from = -1, to = -1;
+    for (int i = 0; i < self->dsp.stream_count; ++i) {
+        if (self->dsp.streams[i] == stream->core)
+            from = i;
+        if (self->dsp.streams[i] == reference->core)
+            to = i;
     }
 
-    Py_INCREF(cur_stream_tmp);
-    PyList_Insert(self->streams, i, (PyObject *)cur_stream_tmp);
-    self->stream_count++;
+    if (from < 0 || to < 0) {
+        PyErr_SetString(PyExc_ValueError, "Both streams must belong to this server.");
+        return NULL;
+    }
 
+    if (from == to)
+        to = self->dsp.stream_count; /* Legacy self-reference appends. */
+    /* Reorder list slots directly: no allocation, decref or finalizer while the
+     * Python and C registries temporarily have different orders. */
+    PyObject *item = PyList_GET_ITEM(self->streams, from);
+
+    if (from < to) {
+        for (int i = from; i < to - 1; ++i)
+            PyList_SET_ITEM(self->streams, i, PyList_GET_ITEM(self->streams, i + 1));
+        PyList_SET_ITEM(self->streams, to - 1, item);
+    } else {
+        for (int i = from; i > to; --i)
+            PyList_SET_ITEM(self->streams, i, PyList_GET_ITEM(self->streams, i - 1));
+        PyList_SET_ITEM(self->streams, to, item);
+    }
+
+    asig_server_move_before(&self->dsp, stream->core, reference->core);
     Py_RETURN_NONE;
 }
 
@@ -2380,7 +2547,7 @@ Server_sysexout(Server *self, PyObject *args)
         switch (self->midi_be_type)
         {
             case PyoPortmidi:
-                pm_sysexout(self, msg, timestamp);
+                pm_sysexout(self, msg, (size_t)size, timestamp);
                 break;
 
             default:
@@ -2426,6 +2593,19 @@ Server_getInputBuffer(Server *self)
     return (MYFLT *)self->input_buffer;
 }
 
+/* Publish current host event metadata, including events injected by earlier callbacks in this block. */
+const asig_midi_input *Server_getMidiInput(Server *self)
+{
+    self->midi_input_block.events = self->midiEvents;
+    self->midi_input_block.capacity = PYO_MIDI_EVENT_CAPACITY;
+    self->midi_input_block.count = self->midi_count < 0 ? 0 : (size_t)self->midi_count;
+    self->midi_input_block.timestamp_offset = self->midi_time_offset;
+    self->midi_input_block.elapsed_samples = self->dsp.elapsed_samples;
+    self->midi_input_block.sample_offsets = self->withJackMidi;
+
+    return &self->midi_input_block;
+}
+
 PyoMidiEvent *
 Server_getMidiEventBuffer(Server *self)
 {
@@ -2446,7 +2626,7 @@ Server_getMidiTimeOffset(Server *self)
 
 unsigned long Server_getElapsedTime(Server *self)
 {
-    return self->elapsedSamples;
+    return self->dsp.elapsed_samples;
 }
 
 static PyObject *
@@ -2473,22 +2653,19 @@ Server_addMidiEvent(Server *self, PyObject *args)
 int
 Server_getCurrentResamplingFactor(Server *self)
 {
-    return self->currentResampling;
+    return asig_server_get_resampling(&self->dsp);
 }
 
 int
 Server_getLastResamplingFactor(Server *self)
 {
-    return self->lastResampling;
+    return asig_server_get_last_resampling(&self->dsp);
 }
 
 static PyObject *
 Server_getSamplingRate(Server *self)
 {
-    if (self->currentResampling < 0)
-        return PyFloat_FromDouble(self->samplingRate / -self->currentResampling);
-    else
-        return PyFloat_FromDouble(self->samplingRate * self->currentResampling);
+    return PyFloat_FromDouble(asig_server_get_sample_rate(&self->dsp));
 }
 
 static PyObject *
@@ -2512,10 +2689,7 @@ Server_getGlobalSeed(Server *self)
 static PyObject *
 Server_getBufferSize(Server *self)
 {
-    if (self->currentResampling < 0)
-        return PyLong_FromLong(self->bufferSize / -self->currentResampling);
-    else
-        return PyLong_FromLong(self->bufferSize * self->currentResampling);
+    return PyLong_FromLong(asig_server_get_buffer_size(&self->dsp));
 }
 
 static PyObject *
@@ -2533,10 +2707,15 @@ Server_getGlobalDel(Server *self)
 static PyObject *
 Server_beginResamplingBlock(Server *self, PyObject *arg)
 {
-    if (PyLong_Check(arg))
-    {
-        self->lastResampling = self->currentResampling;
-        self->currentResampling = PyLong_AsLong(arg);
+    long factor = PyLong_AsLong(arg);
+
+    if (PyErr_Occurred())
+        return NULL;
+
+    if (factor < INT_MIN || factor > INT_MAX ||
+        asig_server_begin_resampling(&self->dsp, (int)factor) != ASIG_OK) {
+        PyErr_SetString(PyExc_ValueError, "Resampling factor must be a representable power of two with a nonempty buffer.");
+        return NULL;
     }
 
     Py_RETURN_NONE;
@@ -2545,8 +2724,7 @@ Server_beginResamplingBlock(Server *self, PyObject *arg)
 static PyObject *
 Server_endResamplingBlock(Server *self)
 {
-    self->lastResampling = self->currentResampling;
-    self->currentResampling = 1;
+    asig_server_end_resampling(&self->dsp);
     Py_RETURN_NONE;
 }
 
@@ -2655,11 +2833,11 @@ static PyObject *
 Server_getCurrentTime(Server *self)
 {
     int hours, minutes, seconds, milliseconds;
-    float sr = self->samplingRate;
+    float sr = self->dsp.sampling_rate;
     double sampsToSecs;
     char curtime[36];
 
-    sampsToSecs = (double)(self->elapsedSamples / sr);
+    sampsToSecs = (double)(self->dsp.elapsed_samples / sr);
     seconds = (int)sampsToSecs;
     milliseconds = (int)((sampsToSecs - seconds) * 1000);
     minutes = seconds / 60;
@@ -2673,7 +2851,7 @@ Server_getCurrentTime(Server *self)
 static PyObject *
 Server_getCurrentTimeInSamples(Server *self)
 {
-    return PyLong_FromLong(self->elapsedSamples);
+    return PyLong_FromLong(self->dsp.elapsed_samples);
 }
 
 static PyObject *
@@ -2681,23 +2859,8 @@ Server_getCurrentAmp(Server *self)
 {
     PyObject *amplist;
     float rms[self->nchnls];
-    float *out = self->output_buffer;
-    float outAmp;
-    int i, j;
-
-    for (j = 0; j < self->nchnls; j++)
-    {
-        rms[j] = 0.0;
-
-        for (i = 0; i < self->bufferSize; i++)
-        {
-            outAmp = out[(i * self->nchnls) + j];
-            outAmp *= outAmp;
-
-            if (outAmp > rms[j])
-                rms[j] = outAmp;
-        }
-    }
+    int i;
+    asig_server_peak_squared(self->output_buffer, self->dsp.buffer_size, self->nchnls, rms);
 
     amplist = PyTuple_New(self->nchnls);
 
@@ -2729,6 +2892,12 @@ Server_getAutoStartChildren(Server *self)
 static PyObject *
 Server_manualProcess(Server *self)
 {
+    if (self->rendering)
+    {
+        PyErr_SetString(PyExc_RuntimeError, "Recursive server processing from a callback is not supported.");
+        return NULL;
+    }
+
     Server_manual_process(self);
 
     Py_RETURN_NONE;

@@ -1,48 +1,32 @@
-Welcome to this quick guide for those of you who want to write their 
-own pyo objects. These few steps explain how to add custom objects, 
-written in C, to the pyo library.
+This example builds a native-backed Gain processor and its Python facade.
 
-In this folder, there is three self-documented files that can be used 
-as a template to build an effect processor (I intend to write examples 
-for more object's types in the future). These files can be used as is 
-to compile a "Gain" object, which is modifying the volume of a signal 
-according to a value, static or audio, given in decibel.
+Copy and rename these files within externals/:
 
-Files are:
-    - externalmodule-template.c : C part of the object. Here is defined 
-    all the DSP and the python object structure using the Python-C API. 
-    It creates an object called "Gain_base".
+    externalmodule-template.c  -> externalmodule.c
+    externalmodule-template.h  -> externalmodule.h
+    external-template.py       -> external.py
 
-    - externalmodule-template.h : This file indicates to the "_pyo" 
-    module which objects to compile.
+Build with:
 
-    - external-template.py : Python part of the object. Here is defined 
-    the user interface of the object. An audio processor is a class that 
-    inherits from the PyoObject. In this example, the object is simply 
-    called "Gain" and uses "Gain_base" as the real processing part and 
-    for multi-channel expansion purpose.
+    python setup.py build_ext --inplace --compile-externals
 
-=== Steps to compile the "Gain" objects ===
+Add --use-double to build both extension precisions. The build copies the
+Python facade into pyo/lib/external.py and registers Gain_base per interpreter.
 
-1. All three files must be copied and renamed respectively:
-    - externalmodule.c
-    - externalmodule.h
-    - external.py
+The header/source pair defines one native asig_gain object plus its Python Gain
+adapter. The native object owns asig_object output, arithmetic and scheduling;
+it borrows typed input/control streams and keeps numerical state outside Python.
+Processing performs no allocation or Python calls. Initialization, processing,
+setters and destruction have documented contracts in the header.
 
-2. Compile pyo with the flag --compile-externals
+The Python adapter uses asig_audio_HEAD, AsigParameter and
+INIT_OBJECT_COMMON_DSP. It retains providers and stream wrappers, validates
+connections, exposes checked properties, binds the concrete native stream, and
+unregisters/detaches before releasing native storage. The Python facade supplies
+argument expansion and InputFader routing.
 
-That's it! The setup.py will add these files to the compilation chain 
-and create a "Gain" object in the pyo library.
-
-To add other processing objects, all you have to do is to copy everthing 
-about the "Gain" object and then change the name, attributes, methods 
-and the processing part according to your new functionnality.
-
-* VERY IMPORTANT *
-Only these three files are added to the compilation, so, for the time 
-being, all objects MUST be written in those files. Perhaps one day, 
-it will be possible to write new objects in separated files but actually, 
-it's not possible.
-
-For questions and comments, please write to the pyo-discuss mailing list:
-pyo-discuss(at)googlegroups(dot)com 
+Legacy pyo_audio_HEAD, INIT_OBJECT_COMMON, PLAY/OUT/STOP, SET_PARAM,
+POST_PROCESSING and table-edit macros have been removed. Custom external objects
+using them must adopt the native-backed interface and rebuild. Use this example
+as the current starting point. The callbacks and Python reference helpers still
+used by native-backed bindings remain available.

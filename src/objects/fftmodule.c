@@ -21,307 +21,295 @@
 #define PY_SSIZE_T_CLEAN
 
 #include <Python.h>
+#include <limits.h>
+#include <math.h>
 #include "structmember.h"
+#include <math.h>
+#include <limits.h>
 #include <math.h>
 #include "pyomodule.h"
 #include "streammodule.h"
 #include "servermodule.h"
 #include "dummymodule.h"
-#include "fft.h"
-#include "wind.h"
-#include "sndfile.h"
+#include "soundfile.h"
 #include "matrixmodule.h"
 
-static int
-isPowerOfTwo(int x)
+#include "asigmodule.h"
+
+static int spectral_error(asig_status status)
 {
-    return (x != 0) && ((x & (x - 1)) == 0);
+    if (status == ASIG_OK)
+    {
+        return 0;
+    }
+
+    if (status == ASIG_OUT_OF_MEMORY)
+    {
+        PyErr_NoMemory();
+    }
+    else
+    {
+        PyErr_SetString(PyExc_ValueError, "Invalid spectral size, hop, selector, or stream connection.");
+    }
+
+    return -1;
 }
 
+static int spectral_input(AsigParameter *reference, PyObject *object, int frames)
+{
+    reference->stream = Asig_GetStream(object, frames);
+    if (!reference->stream)
+    {
+        return -1;
+    }
+
+    Py_INCREF(object);
+    reference->object = object;
+    return 0;
+}
+
+/* Access converter producers defined after the inverse-transform section. */
+static asig_multi_output *CarToPolMain_get_base(PyObject *object);
+static asig_multi_output *PolToCarMain_get_base(PyObject *object);
+static asig_multi_output *FrameDeltaMain_get_base(PyObject *object);
+static asig_multi_output *FrameAccumMain_get_base(PyObject *object);
+static asig_multi_output *VectralMain_get_base(PyObject *object);
+
+
+/* Python-owned connections and native state for FFTMain. */
 typedef struct
 {
-    pyo_audio_HEAD
-    PyObject *input;
-    Stream *input_stream;
-    int size;
-    int hsize;
-    int hopsize;
-    int wintype;
-    int incount;
-    MYFLT *inframe;
-    MYFLT *outframe;
-    MYFLT *window;
-    MYFLT **twiddle;
-    //MYFLT *twiddle2;
-    MYFLT *buffer_streams;
-    int allocated;
+    PyObject_HEAD
+    PyObject *server;
+    Stream *stream;
+    AsigParameter input;
+    asig_fft dsp;
 } FFTMain;
 
-static void
-FFTMain_realloc_memories(FFTMain *self)
+static void FFTMain_compute(FFTMain *self)
 {
-    int i, n8;
-    self->hsize = self->size / 2;
-    n8 = self->size >> 3;
-    self->inframe = (MYFLT *)PyMem_RawRealloc(self->inframe, self->size * sizeof(MYFLT));
-    self->outframe = (MYFLT *)PyMem_RawRealloc(self->outframe, self->size * sizeof(MYFLT));
-
-    for (i = 0; i < self->size; i++)
-        self->inframe[i] = self->outframe[i] = 0.0;
-
-    self->buffer_streams = (MYFLT *)PyMem_RawRealloc(self->buffer_streams, 3 * self->bufsize * sizeof(MYFLT));
-
-    for (i = 0; i < (self->bufsize * 3); i++)
-        self->buffer_streams[i] = 0.0;
-
-    self->twiddle = (MYFLT **)PyMem_RawRealloc(self->twiddle, 4 * sizeof(MYFLT *));
-
-    for (i = 0; i < 4; i++)
-    {
-        if (self->allocated)
-        {
-            PyMem_RawFree(self->twiddle[i]);
-        }
-        self->twiddle[i] = (MYFLT *)PyMem_RawMalloc(n8 * sizeof(MYFLT));
-    }
-
-    fft_compute_split_twiddle(self->twiddle, self->size);
-    //self->twiddle2 = (MYFLT *)PyMem_RawRealloc(self->twiddle2, self->size * sizeof(MYFLT));
-    //fft_compute_radix2_twiddle(self->twiddle2, self->size);
-    self->window = (MYFLT *)PyMem_RawRealloc(self->window, self->size * sizeof(MYFLT));
-    gen_window(self->window, self->size, self->wintype);
-    self->incount = -self->hopsize;
-
-    self->allocated = 1;
+    asig_fft_process(&self->dsp);
 }
 
-static void
-FFTMain_filters(FFTMain *self)
+static int FFTMain_traverse(FFTMain *self, visitproc visit, void *arg)
 {
-    int i, incount;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    incount = self->incount;
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        if (incount >= 0)
-        {
-            self->inframe[incount] = in[i] * self->window[incount];
-
-            if (incount < self->hsize)
-            {
-                self->buffer_streams[i] = self->outframe[incount];
-
-                if (incount)
-                    self->buffer_streams[i + self->bufsize] = self->outframe[self->size - incount];
-                else
-                    self->buffer_streams[i + self->bufsize] = 0.0;
-            }
-            else if (incount == self->hsize)
-                self->buffer_streams[i] = self->outframe[incount];
-            else
-                self->buffer_streams[i] = self->buffer_streams[i + self->bufsize] = 0.0;
-
-            self->buffer_streams[i + self->bufsize * 2] = (MYFLT)incount;
-        }
-
-        incount++;
-
-        if (incount >= self->size)
-        {
-            incount -= self->size;
-            realfft_split(self->inframe, self->outframe, self->size, self->twiddle);
-        }
-    }
-
-    /*
-    for (i=0; i<self->bufsize; i++) {
-        if (incount >= 0) {
-            self->inframe[incount] = in[i] * self->window[incount];
-            if (incount < self->hsize) {
-                self->buffer_streams[i] = self->outframe[incount*2];
-                self->buffer_streams[i+self->bufsize] = self->outframe[incount*2+1];
-            }
-            else
-                self->buffer_streams[i] = self->buffer_streams[i+self->bufsize] = 0.0;
-            self->buffer_streams[i+self->bufsize*2] = (MYFLT)incount;
-        }
-        incount++;
-        if (incount >= self->size) {
-            incount -= self->size;
-            realfft_packed(self->inframe, self->outframe, self->size, self->twiddle2);
-        }
-    }
-    */
-    self->incount = incount;
-}
-
-MYFLT *
-FFTMain_getSamplesBuffer(FFTMain *self)
-{
-    return (MYFLT *)self->buffer_streams;
-}
-
-static void
-FFTMain_setProcMode(FFTMain *self)
-{
-    self->proc_func_ptr = PYO_AUDIO_CALLBACK(FFTMain_filters);
-}
-
-static void
-FFTMain_compute_next_data_frame(FFTMain *self)
-{
-    (*self->proc_func_ptr)(self);
-}
-
-static int
-FFTMain_traverse(FFTMain *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->input);
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->input.object);
+    Py_VISIT(self->input.stream);
     return 0;
 }
 
-static int
-FFTMain_clear(FFTMain *self)
+static int FFTMain_clear(FFTMain *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->input);
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_fft_destroy(&self->dsp);
+    Asig_ClearParameter(&self->input);
+    Py_CLEAR(self->server);
     return 0;
 }
 
-static void
-FFTMain_dealloc(FFTMain* self)
+static void FFTMain_dealloc(FFTMain *self)
 {
-    int i;
-    pyo_DEALLOC
-    PyMem_RawFree(self->inframe);
-    PyMem_RawFree(self->outframe);
-    PyMem_RawFree(self->window);
-    PyMem_RawFree(self->buffer_streams);
-
-    for (i = 0; i < 4; i++)
-    {
-        PyMem_RawFree(self->twiddle[i]);
-    }
-
-    PyMem_RawFree(self->twiddle);
-    //free(self->twiddle2);
+    pyo_GC_UNTRACK(self);
     FFTMain_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-FFTMain_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject *FFTMain_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
 {
-    int i;
-    PyObject *inputtmp, *input_streamtmp;
-    FFTMain *self;
-    self = (FFTMain *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    PyObject *input;
+    int size = 1024, hopsize = 0, wintype = 2;
+
+    static char *keywords[] = {"input", "size", "hopsize", "wintype", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "O|iii", keywords, &input, &size, &hopsize, &wintype))
+    {
         return NULL;
+    }
 
-    self->size = 1024;
-    self->wintype = 2;
-    self->allocated = 0;
-    INIT_OBJECT_COMMON
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(FFTMain_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(FFTMain_setProcMode);
+    FFTMain *self = (FFTMain *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        return NULL;
+    }
 
-    static char *kwlist[] = {"input", "size", "hopsize", "wintype", NULL};
+    INIT_OBJECT_COMMON_DSP
 
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "O|iii", kwlist, &inputtmp, &self->size, &self->hopsize, &self->wintype)) {
+    asig_server *server = &((Server *)self->server)->dsp;
+    int frames = asig_server_get_buffer_size(server);
+    if (spectral_input(&self->input, input, frames) < 0)
+    {
         Py_DECREF(self);
         return NULL;
     }
 
-    INIT_INPUT_STREAM
+    asig_status status = asig_fft_init_from_server(
+        &self->dsp,
+        server,
+        self->input.stream->core,
+        size,
+        hopsize,
+        (asig_window_type)wintype,
+        NULL
+    );
+
+    if (spectral_error(status) < 0)
+    {
+        Py_DECREF(self);
+        return NULL;
+    }
+
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(FFTMain_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
 
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
-
-    FFTMain_realloc_memories(self);
-
-    (*self->mode_func_ptr)(self);
 
     return (PyObject *)self;
 }
 
-static PyObject * FFTMain_getServer(FFTMain* self) { GET_SERVER };
-static PyObject * FFTMain_getStream(FFTMain* self) { GET_STREAM };
+static PyObject *FFTMain_play(FFTMain *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_PlayStream(
+        (PyObject *)self,
+        self->server,
+        &self->dsp.base.stream,
+        self->dsp.base.sr,
+        self->dsp.base.bufsize,
+        args,
+        kwds,
+        0
+    );
+}
 
-static PyObject * FFTMain_play(FFTMain *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * FFTMain_stop(FFTMain *self, PyObject *args, PyObject *kwds) { STOP };
+static PyObject *FFTMain_stop(FFTMain *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_StopStream(&self->dsp.base.stream, self->dsp.base.sr, self->dsp.base.bufsize, args, kwds);
+}
 
-static PyObject *
-FFTMain_setSize(FFTMain *self, PyObject *args, PyObject *kwds)
+static PyObject *FFTMain_getServer(FFTMain *self)
+{
+    GET_SERVER
+}
+
+static PyObject *FFTMain_getStream(FFTMain *self)
+{
+    GET_STREAM
+}
+
+static int FFTMain_set_input(FFTMain *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Expected a spectral input stream.");
+        return -1;
+    }
+
+    AsigParameter next = {NULL, NULL};
+    if (spectral_input(&next, value, self->dsp.base.bufsize) < 0)
+    {
+        return -1;
+    }
+
+    asig_status status = asig_fft_set_inputs(&self->dsp, next.stream->core);
+    if (spectral_error(status) < 0)
+    {
+        Asig_ClearParameter(&next);
+        return -1;
+    }
+
+    AsigParameter *reference = &self->input;
+    AsigParameter previous = *reference;
+    *reference = next;
+    Asig_ClearParameter(&previous);
+    return 0;
+}
+
+static PyObject *FFTMain_get_input(FFTMain *self, void *closure)
+{
+    (void)closure;
+    return Asig_GetParameter(&self->input, 0);
+}
+
+/* Native connections with retained Python source owners. */
+static PyGetSetDef FFTMain_getset[] = {
+    {"input", (getter)FFTMain_get_input, (setter)FFTMain_set_input, NULL, NULL},
+    {NULL}
+};
+
+/* Immutable server and scheduling stream identities for FFTMain. */
+static PyMemberDef FFTMain_members[] = {
+    {"server", T_OBJECT_EX, offsetof(FFTMain, server), READONLY, "Server."},
+    {"stream", T_OBJECT_EX, offsetof(FFTMain, stream), READONLY, "Scheduling stream."},
+    {NULL}
+};
+
+static PyObject *FFTMain_setSize(FFTMain *self, PyObject *args, PyObject *kwds)
 {
     int size, hopsize;
-
-    static char *kwlist[] = {"size", "hopsize", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "ii", kwlist, &size, &hopsize))
+    static char *keywords[] = {"size", "hopsize", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "ii", keywords, &size, &hopsize) ||
+        spectral_error(asig_fft_set_size(&self->dsp, size, hopsize)) < 0)
     {
-        Py_RETURN_NONE;
-    }
-
-    if (isPowerOfTwo(size))
-    {
-        self->size = size;
-        self->hopsize = hopsize;
-        FFTMain_realloc_memories(self);
-    }
-    else
-        PySys_WriteStdout("FFT size must be a power of two!\n");
-
-    Py_RETURN_NONE;
-}
-
-static PyObject *
-FFTMain_setWinType(FFTMain *self, PyObject *arg)
-{
-    if (PyLong_Check(arg))
-    {
-        self->wintype = PyLong_AsLong(arg);
-        gen_window(self->window, self->size, self->wintype);
+        return NULL;
     }
 
     Py_RETURN_NONE;
 }
 
-static PyMemberDef FFTMain_members[] =
+static PyObject *FFTMain_setWinType(FFTMain *self, PyObject *arg)
 {
-    {"server", T_OBJECT_EX, offsetof(FFTMain, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(FFTMain, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(FFTMain, input), 0, "FFT sound object."},
-    {NULL}  /* Sentinel */
+    long value = PyLong_AsLong(arg);
+    if (PyErr_Occurred())
+    {
+        return NULL;
+    }
+
+    if (value < INT_MIN || value > INT_MAX)
+    {
+        PyErr_SetString(PyExc_OverflowError, "Window selector exceeds C int range.");
+        return NULL;
+    }
+
+    asig_fft_set_window(&self->dsp, (asig_window_type)value);
+    Py_RETURN_NONE;
+}
+
+/* Methods of the FFTMain processing-only producer. */
+static PyMethodDef FFTMain_methods[] = {
+    {"getServer", (PyCFunction)FFTMain_getServer, METH_NOARGS, "Return server."},
+    {"_getStream", (PyCFunction)FFTMain_getStream, METH_NOARGS, "Return scheduling stream."},
+    {"play", (PyCFunction)FFTMain_play, METH_VARARGS | METH_KEYWORDS, "Start processing."},
+    {"stop", (PyCFunction)FFTMain_stop, METH_VARARGS | METH_KEYWORDS, "Stop processing."},
+    {"setSize", (PyCFunction)FFTMain_setSize, METH_VARARGS | METH_KEYWORDS, "Replace transform size and offset."},
+    {"setWinType", (PyCFunction)FFTMain_setWinType, METH_O, "Replace window."},
+    {NULL}
 };
 
-static PyMethodDef FFTMain_methods[] =
-{
-    {"getServer", (PyCFunction)FFTMain_getServer, METH_NOARGS, "Returns server object."},
-    {"_getStream", (PyCFunction)FFTMain_getStream, METH_NOARGS, "Returns stream object."},
-    {"play", (PyCFunction)FFTMain_play, METH_VARARGS | METH_KEYWORDS, "Starts computing without sending sound to soundcard."},
-    {"stop", (PyCFunction)FFTMain_stop, METH_VARARGS | METH_KEYWORDS, "Stops computing."},
-    {"setSize", (PyCFunction)FFTMain_setSize, METH_VARARGS | METH_KEYWORDS, "Sets a new FFT size."},
-    {"setWinType", (PyCFunction)FFTMain_setWinType, METH_O, "Sets a new window."},
-    {NULL}  /* Sentinel */
-};
-
+/* Python type metadata for FFTMain. */
 static PyType_Slot FFTMainType_slots[] = {
     {Py_tp_dealloc, FFTMain_dealloc},
-    {Py_tp_doc, "FFTMain objects. FFT transform."},
     {Py_tp_traverse, FFTMain_traverse},
     {Py_tp_clear, FFTMain_clear},
     {Py_tp_methods, FFTMain_methods},
     {Py_tp_members, FFTMain_members},
+    {Py_tp_getset, FFTMain_getset},
     {Py_tp_new, FFTMain_new},
     {0, NULL}
 };
 
-static PyType_Spec FFTMainType_spec =
-{
+/* Heap type specification for FFTMain. */
+static PyType_Spec FFTMainType_spec = {
     "_pyo.FFTMain_base",
     sizeof(FFTMain),
     0,
@@ -329,601 +317,796 @@ static PyType_Spec FFTMainType_spec =
     FFTMainType_slots
 };
 
-PyTypeObject *
-PyoCreateFFTMainType(PyObject *module)
+PyTypeObject *PyoCreateFFTMainType(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &FFTMainType_spec, NULL);
 }
 
-/************************************************************************************************/
-/* FFT streamer object */
-/************************************************************************************************/
+/* Python-owned selected component; arithmetic and scheduling belong to its native view. */
 typedef struct
 {
-    pyo_audio_HEAD
-    FFTMain *mainSplitter;
-    int modebuffer[2];
-    int chnl; // 0 = real, 1 = imag, 2 = bin
-} FFT;
+    asig_audio_HEAD
+    PyObject *producer;
+    asig_output dsp;
+} SpectralOutput;
 
-static void FFT_postprocessing_ii(FFT *self) { POST_PROCESSING_II };
-static void FFT_postprocessing_ai(FFT *self) { POST_PROCESSING_AI };
-static void FFT_postprocessing_ia(FFT *self) { POST_PROCESSING_IA };
-static void FFT_postprocessing_aa(FFT *self) { POST_PROCESSING_AA };
-static void FFT_postprocessing_ireva(FFT *self) { POST_PROCESSING_IREVA };
-static void FFT_postprocessing_areva(FFT *self) { POST_PROCESSING_AREVA };
-static void FFT_postprocessing_revai(FFT *self) { POST_PROCESSING_REVAI };
-static void FFT_postprocessing_revaa(FFT *self) { POST_PROCESSING_REVAA };
-static void FFT_postprocessing_revareva(FFT *self) { POST_PROCESSING_REVAREVA };
-
-static void
-FFT_setProcMode(FFT *self)
+static void SpectralOutput_compute(SpectralOutput *self)
 {
-    int muladdmode;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(FFT_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(FFT_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(FFT_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(FFT_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(FFT_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(FFT_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(FFT_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(FFT_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(FFT_postprocessing_revareva);
-            break;
-    }
+    asig_output_process(&self->dsp);
 }
 
-static void
-FFT_compute_next_data_frame(FFT *self)
+static int SpectralOutput_traverse(SpectralOutput *self, visitproc visit, void *arg)
 {
-    int i;
-    MYFLT *tmp;
-    int offset = self->chnl * self->bufsize;
-    tmp = FFTMain_getSamplesBuffer((FFTMain *)self->mainSplitter);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        self->data[i] = tmp[i + offset];
-    }
-
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-FFT_traverse(FFT *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->mainSplitter);
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
+    Py_VISIT(self->producer);
     return 0;
 }
 
-static int
-FFT_clear(FFT *self)
+static int SpectralOutput_clear(SpectralOutput *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->mainSplitter);
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_output_destroy(&self->dsp);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Py_CLEAR(self->producer);
+    Py_CLEAR(self->server);
     return 0;
 }
 
-static void
-FFT_dealloc(FFT* self)
+static void SpectralOutput_dealloc(SpectralOutput *self)
 {
-    pyo_DEALLOC
-    FFT_clear(self);
+    pyo_GC_UNTRACK(self);
+    SpectralOutput_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-FFT_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject *SpectralOutput_getServer(SpectralOutput *self)
 {
-    int i;
-    PyObject *maintmp = NULL, *multmp = NULL, *addtmp = NULL;
-    FFT *self;
-    self = (FFT *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    GET_SERVER
+}
+
+static PyObject *SpectralOutput_getStream(SpectralOutput *self)
+{
+    GET_STREAM
+}
+
+static PyObject *SpectralOutput_play(SpectralOutput *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 0);
+}
+
+static PyObject *SpectralOutput_stop(SpectralOutput *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Stop(&self->dsp.base, args, kwds);
+}
+
+static PyObject *SpectralOutput_setMul(SpectralOutput *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *SpectralOutput_setAdd(SpectralOutput *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *SpectralOutput_setDiv(SpectralOutput *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *SpectralOutput_setSub(SpectralOutput *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *SpectralOutput_multiply(SpectralOutput *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject *SpectralOutput_add(SpectralOutput *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject *SpectralOutput_sub(SpectralOutput *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject *SpectralOutput_div(SpectralOutput *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject *SpectralOutput_inplace_multiply(SpectralOutput *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject *SpectralOutput_inplace_add(SpectralOutput *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject *SpectralOutput_inplace_sub(SpectralOutput *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject *SpectralOutput_inplace_div(SpectralOutput *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject *SpectralOutput_get_mul(SpectralOutput *self, void *closure)
+{
+    (void)closure;
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int SpectralOutput_set_mul(SpectralOutput *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = SpectralOutput_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+    return 0;
+}
+
+static PyObject *SpectralOutput_get_add(SpectralOutput *self, void *closure)
+{
+    (void)closure;
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int SpectralOutput_set_add(SpectralOutput *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = SpectralOutput_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+    return 0;
+}
+
+static PyObject *SpectralOutput_get_input(SpectralOutput *self, void *closure)
+{
+    return PyObject_GetAttrString(self->producer, closure ? "input2" : "input");
+}
+
+static int SpectralOutput_set_input(SpectralOutput *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete spectral inputs.");
+        return -1;
+    }
+
+    return PyObject_SetAttrString(self->producer, closure ? "input2" : "input", value);
+}
+
+/* Native arithmetic properties with retained Python source lifetimes. */
+static PyGetSetDef SpectralOutput_getset[] = {
+    {"input", (getter)SpectralOutput_get_input, (setter)SpectralOutput_set_input, NULL, NULL},
+    {"input2", (getter)SpectralOutput_get_input, (setter)SpectralOutput_set_input, NULL, (void *)1},
+    {"mul", (getter)SpectralOutput_get_mul, (setter)SpectralOutput_set_mul, NULL, NULL},
+    {"add", (getter)SpectralOutput_get_add, (setter)SpectralOutput_set_add, NULL, NULL},
+    {NULL}
+};
+
+/* Immutable registry and stream ownership for audio bindings. */
+static PyMemberDef SpectralOutput_members[] = {
+    {"server", T_OBJECT_EX, offsetof(SpectralOutput, server), READONLY, "Server."},
+    {"stream", T_OBJECT_EX, offsetof(SpectralOutput, stream), READONLY, "Audio stream."},
+    {NULL}
+};
+
+static PyObject *SpectralOutput_new_kind(PyTypeObject *type, PyObject *args, PyObject *kwds, int kind)
+{
+    PyObject *input, *input2 = NULL, *producer = NULL, *mul = NULL, *add = NULL;
+    int channel;
+    int private_producer;
+    static char *fft_keywords[] = {"mainSplitter", "chnl", "mul", "add", NULL};
+    static char *pair_keywords[] = {"input", "input2", "chnl", "mul", "add", "producer", NULL};
+    if (kind == 0 || kind >= 3)
+    {
+        if (!PyArg_ParseTupleAndKeywords(args, kwds, "Oi|OO", fft_keywords, &producer, &channel, &mul, &add))
+        {
+            return NULL;
+        }
+    }
+    else if (!PyArg_ParseTupleAndKeywords(
+        args,
+        kwds,
+        "OOi|OOO",
+        pair_keywords,
+        &input,
+        &input2,
+        &channel,
+        &mul,
+        &add,
+        &producer
+    ))
+    {
         return NULL;
+    }
 
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
+    PyTypeObject *producer_type = PyoType_GetCurrent(kind == 0 ? PYO_RUNTIME_TYPE_FFTMAIN :
+        kind == 1 ? PYO_RUNTIME_TYPE_CARTOPOLMAIN : kind == 2 ? PYO_RUNTIME_TYPE_POLTOCARMAIN :
+        kind == 3 ? PYO_RUNTIME_TYPE_FRAMEDELTAMAIN : kind == 4 ? PYO_RUNTIME_TYPE_FRAMEACCUMMAIN :
+        PYO_RUNTIME_TYPE_VECTRALMAIN);
+    private_producer = producer == NULL;
+    if (producer)
+    {
+        if (!PyObject_TypeCheck(producer, producer_type))
+        {
+            PyErr_SetString(PyExc_TypeError, "Expected a matching spectral producer.");
+            return NULL;
+        }
 
-    INIT_OBJECT_COMMON
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(FFT_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(FFT_setProcMode);
+        Py_INCREF(producer);
+    }
+    else
+    {
+        producer = PyObject_CallFunction((PyObject *)producer_type, "OO", input, input2);
+        if (!producer)
+        {
+            return NULL;
+        }
+    }
 
-    static char *kwlist[] = {"mainSplitter", "chnl", "mul", "add", NULL};
+    SpectralOutput *self = (SpectralOutput *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        Py_DECREF(producer);
+        return NULL;
+    }
 
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "Oi|OO", kwlist, &maintmp, &self->chnl, &multmp, &addtmp)) {
+    self->producer = producer;
+    INIT_OBJECT_COMMON_DSP
+    asig_multi_output *base;
+    if (kind == 0)
+    {
+        base = &((FFTMain *)producer)->dsp.base;
+    }
+    else if (kind == 1)
+    {
+        base = CarToPolMain_get_base(producer);
+    }
+    else if (kind == 2)
+    {
+        base = PolToCarMain_get_base(producer);
+    }
+    else if (kind == 3)
+    {
+        base = FrameDeltaMain_get_base(producer);
+    }
+    else if (kind == 4)
+    {
+        base = FrameAccumMain_get_base(producer);
+    }
+    else
+    {
+        base = VectralMain_get_base(producer);
+    }
+
+
+    const asig_stream *source = asig_multi_output_get_output(base, (size_t)channel);
+    if (spectral_error(asig_output_init(&self->dsp, base->sr, base->bufsize, source, NULL)) < 0)
+    {
         Py_DECREF(self);
         return NULL;
     }
 
-    self->mainSplitter = (FFTMain *)maintmp;
-    Py_INCREF(self->mainSplitter);
-
-    if (multmp)
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(SpectralOutput_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    if (mul)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
+        PyObject *result = SpectralOutput_setMul(self, mul);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
     }
 
-    if (addtmp)
+    if (add)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
+        PyObject *result = SpectralOutput_setAdd(self, add);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
+    }
+
+    /* A private converter producer follows the lifetime of its selected view. */
+    if (private_producer)
+    {
+        asig_stream_start(&base->stream, 0, 0, 0, 0);
     }
 
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
-
-    (*self->mode_func_ptr)(self);
-
     return (PyObject *)self;
 }
 
-static PyObject * FFT_getServer(FFT* self) { GET_SERVER };
-static PyObject * FFT_getStream(FFT* self) { GET_STREAM };
-static PyObject * FFT_setMul(FFT *self, PyObject *arg) { SET_MUL };
-static PyObject * FFT_setAdd(FFT *self, PyObject *arg) { SET_ADD };
-static PyObject * FFT_setSub(FFT *self, PyObject *arg) { SET_SUB };
-static PyObject * FFT_setDiv(FFT *self, PyObject *arg) { SET_DIV };
-
-static PyObject * FFT_play(FFT *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * FFT_stop(FFT *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * FFT_multiply(FFT *self, PyObject *arg) { MULTIPLY };
-static PyObject * FFT_inplace_multiply(FFT *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * FFT_add(FFT *self, PyObject *arg) { ADD };
-static PyObject * FFT_inplace_add(FFT *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * FFT_sub(FFT *self, PyObject *arg) { SUB };
-static PyObject * FFT_inplace_sub(FFT *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * FFT_div(FFT *self, PyObject *arg) { DIV };
-static PyObject * FFT_inplace_div(FFT *self, PyObject *arg) { INPLACE_DIV };
-
-static PyMemberDef FFT_members[] =
+static PyObject *FFT_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
 {
-    {"server", T_OBJECT_EX, offsetof(FFT, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(FFT, stream), 0, "Stream object."},
-    {"mul", T_OBJECT_EX, offsetof(FFT, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(FFT, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
+    return SpectralOutput_new_kind(type, args, kwds, 0);
+}
+
+/* Methods of the migrated FFT audio output. */
+static PyMethodDef FFT_methods[] = {
+    {"getServer", (PyCFunction)SpectralOutput_getServer, METH_NOARGS, "Return server."},
+    {"_getStream", (PyCFunction)SpectralOutput_getStream, METH_NOARGS, "Return audio stream."},
+    {"play", (PyCFunction)SpectralOutput_play, METH_VARARGS | METH_KEYWORDS, "Start selected output."},
+    {"stop", (PyCFunction)SpectralOutput_stop, METH_VARARGS | METH_KEYWORDS, "Stop selected output."},
+    {"setMul", (PyCFunction)SpectralOutput_setMul, METH_O, "Set arithmetic parameter."},
+    {"setAdd", (PyCFunction)SpectralOutput_setAdd, METH_O, "Set arithmetic parameter."},
+    {"setSub", (PyCFunction)SpectralOutput_setSub, METH_O, "Set arithmetic parameter."},
+    {"setDiv", (PyCFunction)SpectralOutput_setDiv, METH_O, "Set arithmetic parameter."},
+    {NULL}
 };
 
-static PyMethodDef FFT_methods[] =
-{
-    {"getServer", (PyCFunction)FFT_getServer, METH_NOARGS, "Returns server object."},
-    {"_getStream", (PyCFunction)FFT_getStream, METH_NOARGS, "Returns stream object."},
-    {"play", (PyCFunction)FFT_play, METH_VARARGS | METH_KEYWORDS, "Starts computing without sending sound to soundcard."},
-    {"stop", (PyCFunction)FFT_stop, METH_VARARGS | METH_KEYWORDS, "Stops computing."},
-    {"setMul", (PyCFunction)FFT_setMul, METH_O, "Sets FFT mul factor."},
-    {"setAdd", (PyCFunction)FFT_setAdd, METH_O, "Sets FFT add factor."},
-    {"setSub", (PyCFunction)FFT_setSub, METH_O, "Sets inverse add factor."},
-    {"setDiv", (PyCFunction)FFT_setDiv, METH_O, "Sets inverse mul factor."},
-    {NULL}  /* Sentinel */
-};
-
+/* Heap type slots for FFT. */
 static PyType_Slot FFTType_slots[] = {
-    {Py_tp_dealloc, FFT_dealloc},
-    {Py_tp_doc, "FFT objects. Reads one band (real, imag or bins) from a FFT transform."},
-    {Py_tp_traverse, FFT_traverse},
-    {Py_tp_clear, FFT_clear},
+    {Py_tp_dealloc, SpectralOutput_dealloc},
+    {Py_tp_traverse, SpectralOutput_traverse},
+    {Py_tp_clear, SpectralOutput_clear},
     {Py_tp_methods, FFT_methods},
-    {Py_tp_members, FFT_members},
-    {Py_nb_add, FFT_add},
-    {Py_nb_subtract, FFT_sub},
-    {Py_nb_multiply, FFT_multiply},
-    {Py_nb_true_divide, FFT_div},
-    {Py_nb_inplace_add, FFT_inplace_add},
-    {Py_nb_inplace_subtract, FFT_inplace_sub},
-    {Py_nb_inplace_multiply, FFT_inplace_multiply},
-    {Py_nb_inplace_true_divide, FFT_inplace_div},
+    {Py_tp_getset, SpectralOutput_getset},
+    {Py_tp_members, SpectralOutput_members},
     {Py_tp_new, FFT_new},
+    {Py_nb_add, SpectralOutput_add},
+    {Py_nb_subtract, SpectralOutput_sub},
+    {Py_nb_multiply, SpectralOutput_multiply},
+    {Py_nb_true_divide, SpectralOutput_div},
+    {Py_nb_inplace_add, SpectralOutput_inplace_add},
+    {Py_nb_inplace_subtract, SpectralOutput_inplace_sub},
+    {Py_nb_inplace_multiply, SpectralOutput_inplace_multiply},
+    {Py_nb_inplace_true_divide, SpectralOutput_inplace_div},
     {0, NULL}
 };
 
-static PyType_Spec FFTType_spec =
-{
+/* Heap type specification for FFT. */
+static PyType_Spec FFTType_spec = {
     "_pyo.FFT_base",
-    sizeof(FFT),
+    sizeof(SpectralOutput),
     0,
     Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
     FFTType_slots
 };
 
-PyTypeObject *
-PyoCreateFFTType(PyObject *module)
+PyTypeObject *PyoCreateFFTType(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &FFTType_spec, NULL);
 }
 
+/* Python-owned inverse transform and its two retained input streams. */
 typedef struct
 {
-    pyo_audio_HEAD
-    PyObject *inreal;
-    Stream *inreal_stream;
-    PyObject *inimag;
-    Stream *inimag_stream;
-    int size;
-    int hsize;
-    int hopsize;
-    int wintype;
-    int incount;
-    MYFLT *inframe;
-    MYFLT *outframe;
-    MYFLT *window;
-    MYFLT **twiddle;
-    //MYFLT *twiddle2;
-    int modebuffer[2];
-    int allocated;
+    asig_audio_HEAD
+    AsigParameter input;
+    AsigParameter input2;
+    asig_ifft dsp;
 } IFFT;
 
-static void
-IFFT_realloc_memories(IFFT *self)
+static void IFFT_compute(IFFT *self)
 {
-    int i, n8;
-    self->hsize = self->size / 2;
-    n8 = self->size >> 3;
-    self->inframe = (MYFLT *)PyMem_RawRealloc(self->inframe, self->size * sizeof(MYFLT));
-    self->outframe = (MYFLT *)PyMem_RawRealloc(self->outframe, self->size * sizeof(MYFLT));
-
-    for (i = 0; i < self->size; i++)
-        self->inframe[i] = self->outframe[i] = 0.0;
-
-    self->twiddle = (MYFLT **)PyMem_RawRealloc(self->twiddle, 4 * sizeof(MYFLT *));
-
-    for (i = 0; i < 4; i++)
-    {
-        if (self->allocated)
-        {
-            PyMem_RawFree(self->twiddle[i]);
-        }
-        self->twiddle[i] = (MYFLT *)PyMem_RawMalloc(n8 * sizeof(MYFLT));
-    }
-
-    fft_compute_split_twiddle(self->twiddle, self->size);
-    //self->twiddle2 = (MYFLT *)PyMem_RawRealloc(self->twiddle2, self->size * sizeof(MYFLT));
-    //fft_compute_radix2_twiddle(self->twiddle2, self->size);
-    self->window = (MYFLT *)PyMem_RawRealloc(self->window, self->size * sizeof(MYFLT));
-    gen_window(self->window, self->size, self->wintype);
-    self->incount = -self->hopsize;
-
-    self->allocated = 1;
+    asig_ifft_process(&self->dsp);
 }
 
-static void
-IFFT_filters(IFFT *self)
+static int IFFT_traverse(IFFT *self, visitproc visit, void *arg)
 {
-    int i, incount;
-    MYFLT data;
-    MYFLT *inreal = Stream_getData((Stream *)self->inreal_stream);
-    MYFLT *inimag = Stream_getData((Stream *)self->inimag_stream);
-
-    incount = self->incount;
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        if (incount >= 0)
-        {
-            if (incount < self->hsize)
-            {
-                self->inframe[incount] = inreal[i];
-
-                if (incount)
-                    self->inframe[self->size - incount] = inimag[i];
-            }
-            else if (incount == self->hsize)
-                self->inframe[incount] = inreal[i];
-
-            data = self->outframe[incount] * self->window[incount];
-            self->data[i] = data;
-        }
-
-        incount++;
-
-        if (incount >= self->size)
-        {
-            incount -= self->size;
-            irealfft_split(self->inframe, self->outframe, self->size, self->twiddle);
-        }
-    }
-
-    /*
-    for (i=0; i<self->bufsize; i++) {
-        if (incount >= 0) {
-            if (incount < self->hsize) {
-                self->inframe[incount*2] = inreal[i];
-                self->inframe[incount*2+1] = inimag[i];
-            }
-            self->data[i] = self->outframe[incount] * self->window[incount];
-        }
-        incount++;
-        if (incount >= self->size) {
-            incount -= self->size;
-            irealfft_packed(self->inframe, self->outframe, self->size, self->twiddle2);
-        }
-    }
-    */
-    self->incount = incount;
-}
-
-static void IFFT_postprocessing_ii(IFFT *self) { POST_PROCESSING_II };
-static void IFFT_postprocessing_ai(IFFT *self) { POST_PROCESSING_AI };
-static void IFFT_postprocessing_ia(IFFT *self) { POST_PROCESSING_IA };
-static void IFFT_postprocessing_aa(IFFT *self) { POST_PROCESSING_AA };
-static void IFFT_postprocessing_ireva(IFFT *self) { POST_PROCESSING_IREVA };
-static void IFFT_postprocessing_areva(IFFT *self) { POST_PROCESSING_AREVA };
-static void IFFT_postprocessing_revai(IFFT *self) { POST_PROCESSING_REVAI };
-static void IFFT_postprocessing_revaa(IFFT *self) { POST_PROCESSING_REVAA };
-static void IFFT_postprocessing_revareva(IFFT *self) { POST_PROCESSING_REVAREVA };
-
-static void
-IFFT_setProcMode(IFFT *self)
-{
-    int muladdmode;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
-
-    self->proc_func_ptr = PYO_AUDIO_CALLBACK(IFFT_filters);
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(IFFT_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(IFFT_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(IFFT_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(IFFT_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(IFFT_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(IFFT_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(IFFT_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(IFFT_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(IFFT_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-IFFT_compute_next_data_frame(IFFT *self)
-{
-    (*self->proc_func_ptr)(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-IFFT_traverse(IFFT *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->inreal);
-    Py_VISIT(self->inimag);
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
+    Py_VISIT(self->input.object);
+    Py_VISIT(self->input.stream);
+    Py_VISIT(self->input2.object);
+    Py_VISIT(self->input2.stream);
     return 0;
 }
 
-static int
-IFFT_clear(IFFT *self)
+static int IFFT_clear(IFFT *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->inreal);
-    Py_CLEAR(self->inimag);
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_ifft_destroy(&self->dsp);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Asig_ClearParameter(&self->input);
+    Asig_ClearParameter(&self->input2);
+    Py_CLEAR(self->server);
     return 0;
 }
 
-static void
-IFFT_dealloc(IFFT* self)
+static void IFFT_dealloc(IFFT *self)
 {
-    int i;
-    pyo_DEALLOC
-    PyMem_RawFree(self->inframe);
-    PyMem_RawFree(self->outframe);
-    PyMem_RawFree(self->window);
-
-    for (i = 0; i < 4; i++)
-    {
-        PyMem_RawFree(self->twiddle[i]);
-    }
-
-    PyMem_RawFree(self->twiddle);
-    //free(self->twiddle2);
+    pyo_GC_UNTRACK(self);
     IFFT_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-IFFT_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject *IFFT_getServer(IFFT *self)
 {
-    int i;
-    PyObject *inrealtmp, *inreal_streamtmp, *inimagtmp, *inimag_streamtmp, *multmp = NULL, *addtmp = NULL;
-    IFFT *self;
-    self = (IFFT *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    GET_SERVER
+}
+
+static PyObject *IFFT_getStream(IFFT *self)
+{
+    GET_STREAM
+}
+
+static PyObject *IFFT_play(IFFT *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 0);
+}
+
+static PyObject *IFFT_stop(IFFT *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Stop(&self->dsp.base, args, kwds);
+}
+
+static PyObject *IFFT_setMul(IFFT *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *IFFT_setAdd(IFFT *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *IFFT_setDiv(IFFT *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *IFFT_setSub(IFFT *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *IFFT_multiply(IFFT *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject *IFFT_add(IFFT *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject *IFFT_sub(IFFT *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject *IFFT_div(IFFT *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject *IFFT_inplace_multiply(IFFT *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject *IFFT_inplace_add(IFFT *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject *IFFT_inplace_sub(IFFT *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject *IFFT_inplace_div(IFFT *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject *IFFT_get_mul(IFFT *self, void *closure)
+{
+    (void)closure;
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int IFFT_set_mul(IFFT *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = IFFT_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+    return 0;
+}
+
+static PyObject *IFFT_get_add(IFFT *self, void *closure)
+{
+    (void)closure;
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int IFFT_set_add(IFFT *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = IFFT_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+    return 0;
+}
+
+static PyObject *IFFT_get_input(IFFT *self, void *closure)
+{
+    return Asig_GetParameter(closure ? &self->input2 : &self->input, 0);
+}
+
+static int IFFT_set_input(IFFT *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete transform inputs.");
+        return -1;
+    }
+
+    AsigParameter next = {NULL, NULL};
+    if (spectral_input(&next, value, self->dsp.base.bufsize) < 0)
+    {
+        return -1;
+    }
+
+    const asig_stream *real = closure ? self->input.stream->core : next.stream->core;
+    const asig_stream *imag = closure ? next.stream->core : self->input2.stream->core;
+    if (spectral_error(asig_ifft_set_inputs(&self->dsp, real, imag)) < 0)
+    {
+        Asig_ClearParameter(&next);
+        return -1;
+    }
+
+    AsigParameter *reference = closure ? &self->input2 : &self->input;
+    AsigParameter previous = *reference;
+    *reference = next;
+    Asig_ClearParameter(&previous);
+
+    return 0;
+}
+
+/* Native arithmetic properties with retained Python source lifetimes. */
+static PyGetSetDef IFFT_getset[] = {
+    {"inreal", (getter)IFFT_get_input, (setter)IFFT_set_input, NULL, NULL},
+    {"inimag", (getter)IFFT_get_input, (setter)IFFT_set_input, NULL, (void *)1},
+    {"mul", (getter)IFFT_get_mul, (setter)IFFT_set_mul, NULL, NULL},
+    {"add", (getter)IFFT_get_add, (setter)IFFT_set_add, NULL, NULL},
+    {NULL}
+};
+
+/* Immutable registry and stream ownership for audio bindings. */
+static PyMemberDef IFFT_members[] = {
+    {"server", T_OBJECT_EX, offsetof(IFFT, server), READONLY, "Server."},
+    {"stream", T_OBJECT_EX, offsetof(IFFT, stream), READONLY, "Audio stream."},
+    {NULL}
+};
+
+static PyObject *IFFT_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+{
+    PyObject *input, *input2, *mul = NULL, *add = NULL;
+    int size = 1024, hopsize = 0, wintype = 2;
+    static char *keywords[] = {"inreal", "inimag", "size", "hopsize", "wintype", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(
+        args,
+        kwds,
+        "OO|iiiOO",
+        keywords,
+        &input,
+        &input2,
+        &size,
+        &hopsize,
+        &wintype,
+        &mul,
+        &add
+    ))
+    {
         return NULL;
+    }
 
-    self->size = 1024;
-    self->wintype = 2;
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
-    self->allocated = 0;
+    IFFT *self = (IFFT *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        return NULL;
+    }
 
-    INIT_OBJECT_COMMON
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(IFFT_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(IFFT_setProcMode);
+    INIT_OBJECT_COMMON_DSP
 
-    static char *kwlist[] = {"inreal", "inimag", "size", "hopsize", "wintype", "mul", "add", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "OO|iiiOO", kwlist, &inrealtmp, &inimagtmp, &self->size, &self->hopsize, &self->wintype, &multmp, &addtmp)) {
+    asig_server *server = &((Server *)self->server)->dsp;
+    int frames = asig_server_get_buffer_size(server);
+    if (spectral_input(&self->input, input, frames) < 0 || spectral_input(&self->input2, input2, frames) < 0)
+    {
         Py_DECREF(self);
         return NULL;
     }
 
-    self->inimag = inimagtmp;
-    Py_INCREF(self->inimag);
-    inimag_streamtmp = PYO_CALL_METHOD_RET((PyObject *)self->inimag, "_getStream", NULL);
-    self->inimag_stream = (Stream *)inimag_streamtmp;
-    Py_INCREF(self->inimag_stream);
-
-    self->inreal = inrealtmp;
-    Py_INCREF(self->inreal);
-    inreal_streamtmp = PYO_CALL_METHOD_RET((PyObject *)self->inreal, "_getStream", NULL);
-    self->inreal_stream = (Stream *)inreal_streamtmp;
-    Py_INCREF(self->inreal_stream);
-
-    if (multmp)
+    asig_status status = asig_ifft_init_from_server(
+        &self->dsp,
+        server,
+        self->input.stream->core,
+        self->input2.stream->core,
+        size,
+        hopsize,
+        (asig_window_type)wintype,
+        NULL
+    );
+    if (spectral_error(status) < 0)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
+        Py_DECREF(self);
+        return NULL;
     }
 
-    if (addtmp)
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(IFFT_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    if (mul)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
+        PyObject *result = IFFT_setMul(self, mul);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
+    }
+
+    if (add)
+    {
+        PyObject *result = IFFT_setAdd(self, add);
+        if (!result)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        Py_DECREF(result);
     }
 
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
-
-    IFFT_realloc_memories(self);
-
-    (*self->mode_func_ptr)(self);
-
     return (PyObject *)self;
 }
 
-static PyObject * IFFT_getServer(IFFT* self) { GET_SERVER };
-static PyObject * IFFT_getStream(IFFT* self) { GET_STREAM };
-static PyObject * IFFT_setMul(IFFT *self, PyObject *arg) { SET_MUL };
-static PyObject * IFFT_setAdd(IFFT *self, PyObject *arg) { SET_ADD };
-static PyObject * IFFT_setSub(IFFT *self, PyObject *arg) { SET_SUB };
-static PyObject * IFFT_setDiv(IFFT *self, PyObject *arg) { SET_DIV };
+static PyObject *IFFT_out(IFFT *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 1);
+}
 
-static PyObject * IFFT_play(IFFT *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * IFFT_out(IFFT *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * IFFT_stop(IFFT *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * IFFT_multiply(IFFT *self, PyObject *arg) { MULTIPLY };
-static PyObject * IFFT_inplace_multiply(IFFT *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * IFFT_add(IFFT *self, PyObject *arg) { ADD };
-static PyObject * IFFT_inplace_add(IFFT *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * IFFT_sub(IFFT *self, PyObject *arg) { SUB };
-static PyObject * IFFT_inplace_sub(IFFT *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * IFFT_div(IFFT *self, PyObject *arg) { DIV };
-static PyObject * IFFT_inplace_div(IFFT *self, PyObject *arg) { INPLACE_DIV };
-
-static PyObject *
-IFFT_setSize(IFFT *self, PyObject *args, PyObject *kwds)
+static PyObject *IFFT_setSize(IFFT *self, PyObject *args, PyObject *kwds)
 {
     int size, hopsize;
-
-    static char *kwlist[] = {"size", "hopsize", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "ii", kwlist, &size, &hopsize))
+    static char *keywords[] = {"size", "hopsize", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "ii", keywords, &size, &hopsize) ||
+        spectral_error(asig_ifft_set_size(&self->dsp, size, hopsize)) < 0)
     {
-        Py_RETURN_NONE;
-    }
-
-    if (isPowerOfTwo(size))
-    {
-        self->size = size;
-        self->hopsize = hopsize;
-        IFFT_realloc_memories(self);
-    }
-    else
-        PySys_WriteStdout("IFFT size must be a power of two!\n");
-
-    Py_RETURN_NONE;
-}
-
-static PyObject *
-IFFT_setWinType(IFFT *self, PyObject *arg)
-{
-    if (PyLong_Check(arg))
-    {
-        self->wintype = PyLong_AsLong(arg);
-        gen_window(self->window, self->size, self->wintype);
+        return NULL;
     }
 
     Py_RETURN_NONE;
 }
 
-static PyMemberDef IFFT_members[] =
+static PyObject *IFFT_setWinType(IFFT *self, PyObject *arg)
 {
-    {"server", T_OBJECT_EX, offsetof(IFFT, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(IFFT, stream), 0, "Stream object."},
-    {"inreal", T_OBJECT_EX, offsetof(IFFT, inreal), 0, "Real input."},
-    {"inimag", T_OBJECT_EX, offsetof(IFFT, inimag), 0, "Imaginary input."},
-    {"mul", T_OBJECT_EX, offsetof(IFFT, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(IFFT, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
+    long value = PyLong_AsLong(arg);
+    if (PyErr_Occurred())
+    {
+        return NULL;
+    }
+
+    if (value < INT_MIN || value > INT_MAX)
+    {
+        PyErr_SetString(PyExc_OverflowError, "Window selector exceeds C int range.");
+        return NULL;
+    }
+
+    asig_ifft_set_window(&self->dsp, (asig_window_type)value);
+
+    Py_RETURN_NONE;
+}
+
+/* Methods of the migrated IFFT audio output. */
+static PyMethodDef IFFT_methods[] = {
+    {"getServer", (PyCFunction)IFFT_getServer, METH_NOARGS, "Return server."},
+    {"_getStream", (PyCFunction)IFFT_getStream, METH_NOARGS, "Return audio stream."},
+    {"play", (PyCFunction)IFFT_play, METH_VARARGS | METH_KEYWORDS, "Start selected output."},
+    {"stop", (PyCFunction)IFFT_stop, METH_VARARGS | METH_KEYWORDS, "Stop selected output."},
+    {"setMul", (PyCFunction)IFFT_setMul, METH_O, "Set arithmetic parameter."},
+    {"setAdd", (PyCFunction)IFFT_setAdd, METH_O, "Set arithmetic parameter."},
+    {"setSub", (PyCFunction)IFFT_setSub, METH_O, "Set arithmetic parameter."},
+    {"setDiv", (PyCFunction)IFFT_setDiv, METH_O, "Set arithmetic parameter."},
+    {"out", (PyCFunction)IFFT_out, METH_VARARGS | METH_KEYWORDS, "Route to output channel."},
+    {"setSize", (PyCFunction)IFFT_setSize, METH_VARARGS | METH_KEYWORDS, "Replace transform size and offset."},
+    {"setWinType", (PyCFunction)IFFT_setWinType, METH_O, "Replace window."},
+    {NULL}
 };
 
-static PyMethodDef IFFT_methods[] =
-{
-    {"getServer", (PyCFunction)IFFT_getServer, METH_NOARGS, "Returns server object."},
-    {"_getStream", (PyCFunction)IFFT_getStream, METH_NOARGS, "Returns stream object."},
-    {"play", (PyCFunction)IFFT_play, METH_VARARGS | METH_KEYWORDS, "Starts computing without sending sound to soundcard."},
-    {"out", (PyCFunction)IFFT_out, METH_VARARGS | METH_KEYWORDS, "Starts computing and sends sound to soundcard channel speficied by argument."},
-    {"stop", (PyCFunction)IFFT_stop, METH_VARARGS | METH_KEYWORDS, "Stops computing."},
-    {"setSize", (PyCFunction)IFFT_setSize, METH_VARARGS | METH_KEYWORDS, "Sets a new IFFT size."},
-    {"setWinType", (PyCFunction)IFFT_setWinType, METH_O, "Sets a new window."},
-    {"setMul", (PyCFunction)IFFT_setMul, METH_O, "Sets oscillator mul factor."},
-    {"setAdd", (PyCFunction)IFFT_setAdd, METH_O, "Sets oscillator add factor."},
-    {"setSub", (PyCFunction)IFFT_setSub, METH_O, "Sets inverse add factor."},
-    {"setDiv", (PyCFunction)IFFT_setDiv, METH_O, "Sets inverse mul factor."},
-    {NULL}  /* Sentinel */
-};
-
+/* Heap type slots for IFFT. */
 static PyType_Slot IFFTType_slots[] = {
     {Py_tp_dealloc, IFFT_dealloc},
-    {Py_tp_doc, "IFFT objects. Synthesize audio from an FFT real and imaginary parts."},
     {Py_tp_traverse, IFFT_traverse},
     {Py_tp_clear, IFFT_clear},
     {Py_tp_methods, IFFT_methods},
+    {Py_tp_getset, IFFT_getset},
     {Py_tp_members, IFFT_members},
+    {Py_tp_new, IFFT_new},
     {Py_nb_add, IFFT_add},
     {Py_nb_subtract, IFFT_sub},
     {Py_nb_multiply, IFFT_multiply},
@@ -932,12 +1115,11 @@ static PyType_Slot IFFTType_slots[] = {
     {Py_nb_inplace_subtract, IFFT_inplace_sub},
     {Py_nb_inplace_multiply, IFFT_inplace_multiply},
     {Py_nb_inplace_true_divide, IFFT_inplace_div},
-    {Py_tp_new, IFFT_new},
     {0, NULL}
 };
 
-static PyType_Spec IFFTType_spec =
-{
+/* Heap type specification for IFFT. */
+static PyType_Spec IFFTType_spec = {
     "_pyo.IFFT_base",
     sizeof(IFFT),
     0,
@@ -945,2865 +1127,2908 @@ static PyType_Spec IFFTType_spec =
     IFFTType_slots
 };
 
-PyTypeObject *
-PyoCreateIFFTType(PyObject *module)
+PyTypeObject *PyoCreateIFFTType(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &IFFTType_spec, NULL);
 }
 
+/* Python-owned connections and native state for CarToPolMain. */
 typedef struct
 {
-    pyo_audio_HEAD
-    PyObject *input; /* real input */
-    Stream *input_stream;
-    PyObject *input2; /* imag input */
-    Stream *input2_stream;
-    int modebuffer[2];
-    int chnl; // 0 = mag, 1 = ang
-} CarToPol;
+    PyObject_HEAD
+    PyObject *server;
+    Stream *stream;
+    AsigParameter input;
+    AsigParameter input2;
+    asig_car_to_pol dsp;
+} CarToPolMain;
 
-static void
-CarToPol_generate(CarToPol *self)
+/* Borrow native producer storage for the shared output adapter. */
+static asig_multi_output *CarToPolMain_get_base(PyObject *object)
 {
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT *in2 = Stream_getData((Stream *)self->input2_stream);
-
-    if (self->chnl == 0)
-    {
-        for (i = 0; i < self->bufsize; i++)
-        {
-            self->data[i] = MYSQRT(in[i] * in[i] + in2[i] * in2[i]);
-        }
-    }
-    else
-    {
-        for (i = 0; i < self->bufsize; i++)
-        {
-            self->data[i] = MYATAN2(in2[i], in[i]);
-        }
-    }
+    CarToPolMain *self = (CarToPolMain *)object;
+    return &self->dsp.base;
 }
 
-static void CarToPol_postprocessing_ii(CarToPol *self) { POST_PROCESSING_II };
-static void CarToPol_postprocessing_ai(CarToPol *self) { POST_PROCESSING_AI };
-static void CarToPol_postprocessing_ia(CarToPol *self) { POST_PROCESSING_IA };
-static void CarToPol_postprocessing_aa(CarToPol *self) { POST_PROCESSING_AA };
-static void CarToPol_postprocessing_ireva(CarToPol *self) { POST_PROCESSING_IREVA };
-static void CarToPol_postprocessing_areva(CarToPol *self) { POST_PROCESSING_AREVA };
-static void CarToPol_postprocessing_revai(CarToPol *self) { POST_PROCESSING_REVAI };
-static void CarToPol_postprocessing_revaa(CarToPol *self) { POST_PROCESSING_REVAA };
-static void CarToPol_postprocessing_revareva(CarToPol *self) { POST_PROCESSING_REVAREVA };
-
-static void
-CarToPol_setProcMode(CarToPol *self)
+static void CarToPolMain_compute(CarToPolMain *self)
 {
-    int muladdmode;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
-
-    self->proc_func_ptr = PYO_AUDIO_CALLBACK(CarToPol_generate);
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(CarToPol_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(CarToPol_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(CarToPol_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(CarToPol_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(CarToPol_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(CarToPol_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(CarToPol_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(CarToPol_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(CarToPol_postprocessing_revareva);
-            break;
-    }
+    asig_car_to_pol_process(&self->dsp);
 }
 
-static void
-CarToPol_compute_next_data_frame(CarToPol *self)
+static int CarToPolMain_traverse(CarToPolMain *self, visitproc visit, void *arg)
 {
-    (*self->proc_func_ptr)(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-CarToPol_traverse(CarToPol *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->input);
-    Py_VISIT(self->input2);
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->input.object);
+    Py_VISIT(self->input.stream);
+    Py_VISIT(self->input2.object);
+    Py_VISIT(self->input2.stream);
     return 0;
 }
 
-static int
-CarToPol_clear(CarToPol *self)
+static int CarToPolMain_clear(CarToPolMain *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->input);
-    Py_CLEAR(self->input2);
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_car_to_pol_destroy(&self->dsp);
+    Asig_ClearParameter(&self->input);
+    Asig_ClearParameter(&self->input2);
+    Py_CLEAR(self->server);
     return 0;
 }
 
-static void
-CarToPol_dealloc(CarToPol* self)
+static void CarToPolMain_dealloc(CarToPolMain *self)
 {
-    pyo_DEALLOC
-    CarToPol_clear(self);
+    pyo_GC_UNTRACK(self);
+    CarToPolMain_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-CarToPol_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject *CarToPolMain_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
 {
-    int i;
-    PyObject *inputtmp, *input_streamtmp, *input2tmp, *input2_streamtmp, *multmp = NULL, *addtmp = NULL;
-    CarToPol *self;
-    self = (CarToPol *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    PyObject *input, *input2;
+    static char *keywords[] = {"input", "input2", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "OO", keywords, &input, &input2))
+    {
         return NULL;
+    }
 
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
+    CarToPolMain *self = (CarToPolMain *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        return NULL;
+    }
 
-    INIT_OBJECT_COMMON
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(CarToPol_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(CarToPol_setProcMode);
+    INIT_OBJECT_COMMON_DSP
 
-    static char *kwlist[] = {"input", "input2", "chnl", "mul", "add", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "OOi|OO", kwlist, &inputtmp, &input2tmp, &self->chnl, &multmp, &addtmp)) {
+    asig_server *server = &((Server *)self->server)->dsp;
+    int frames = asig_server_get_buffer_size(server);
+    if (spectral_input(&self->input, input, frames) < 0 ||
+        spectral_input(&self->input2, input2, frames) < 0)
+    {
         Py_DECREF(self);
         return NULL;
     }
 
-    INIT_INPUT_STREAM
-
-    self->input2 = input2tmp;
-    Py_INCREF(self->input2);
-    input2_streamtmp = PYO_CALL_METHOD_RET((PyObject *)self->input2, "_getStream", NULL);
-    self->input2_stream = (Stream *)input2_streamtmp;
-    Py_INCREF(self->input2_stream);
-
-    if (multmp)
+    asig_status status = asig_car_to_pol_init_from_server(
+        &self->dsp,
+        server,
+        self->input.stream->core,
+        self->input2.stream->core,
+        NULL
+    );
+    if (spectral_error(status) < 0)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
+        Py_DECREF(self);
+        return NULL;
     }
 
-    if (addtmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
-    }
-
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(CarToPolMain_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
-
-    (*self->mode_func_ptr)(self);
-
     return (PyObject *)self;
 }
 
-static PyObject * CarToPol_getServer(CarToPol* self) { GET_SERVER };
-static PyObject * CarToPol_getStream(CarToPol* self) { GET_STREAM };
-static PyObject * CarToPol_setMul(CarToPol *self, PyObject *arg) { SET_MUL };
-static PyObject * CarToPol_setAdd(CarToPol *self, PyObject *arg) { SET_ADD };
-static PyObject * CarToPol_setSub(CarToPol *self, PyObject *arg) { SET_SUB };
-static PyObject * CarToPol_setDiv(CarToPol *self, PyObject *arg) { SET_DIV };
-
-static PyObject * CarToPol_play(CarToPol *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * CarToPol_stop(CarToPol *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * CarToPol_multiply(CarToPol *self, PyObject *arg) { MULTIPLY };
-static PyObject * CarToPol_inplace_multiply(CarToPol *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * CarToPol_add(CarToPol *self, PyObject *arg) { ADD };
-static PyObject * CarToPol_inplace_add(CarToPol *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * CarToPol_sub(CarToPol *self, PyObject *arg) { SUB };
-static PyObject * CarToPol_inplace_sub(CarToPol *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * CarToPol_div(CarToPol *self, PyObject *arg) { DIV };
-static PyObject * CarToPol_inplace_div(CarToPol *self, PyObject *arg) { INPLACE_DIV };
-
-static PyMemberDef CarToPol_members[] =
+static PyObject *CarToPolMain_play(CarToPolMain *self, PyObject *args, PyObject *kwds)
 {
-    {"server", T_OBJECT_EX, offsetof(CarToPol, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(CarToPol, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(CarToPol, input), 0, "Real sound object."},
-    {"input2", T_OBJECT_EX, offsetof(CarToPol, input2), 0, "Imaginary sound object."},
-    {"mul", T_OBJECT_EX, offsetof(CarToPol, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(CarToPol, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
+    return Asig_PlayStream(
+        (PyObject *)self,
+        self->server,
+        &self->dsp.base.stream,
+        self->dsp.base.sr,
+        self->dsp.base.bufsize,
+        args,
+        kwds,
+        0
+    );
+}
+
+static PyObject *CarToPolMain_stop(CarToPolMain *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_StopStream(&self->dsp.base.stream, self->dsp.base.sr, self->dsp.base.bufsize, args, kwds);
+}
+
+static PyObject *CarToPolMain_getServer(CarToPolMain *self)
+{
+    GET_SERVER
+}
+
+static PyObject *CarToPolMain_getStream(CarToPolMain *self)
+{
+    GET_STREAM
+}
+
+static int CarToPolMain_set_input(CarToPolMain *self, PyObject *value, void *closure)
+{
+    int second = closure != NULL;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Expected a spectral input stream.");
+        return -1;
+    }
+
+    AsigParameter next = {NULL, NULL};
+    if (spectral_input(&next, value, self->dsp.base.bufsize) < 0)
+    {
+        return -1;
+    }
+
+    const asig_stream *first_stream = second ? self->input.stream->core : next.stream->core;
+    const asig_stream *second_stream = second ? next.stream->core : self->input2.stream->core;
+    asig_status status = asig_car_to_pol_set_inputs(&self->dsp, first_stream, second_stream);
+    if (spectral_error(status) < 0)
+    {
+        Asig_ClearParameter(&next);
+        return -1;
+    }
+
+    AsigParameter *reference = second ? &self->input2 : &self->input;
+    AsigParameter previous = *reference;
+    *reference = next;
+    Asig_ClearParameter(&previous);
+
+    return 0;
+}
+
+static PyObject *CarToPolMain_get_input(CarToPolMain *self, void *closure)
+{
+    return Asig_GetParameter(closure ? &self->input2 : &self->input, 0);
+}
+
+/* Native connections with retained Python source owners. */
+static PyGetSetDef CarToPolMain_getset[] = {
+    {"input", (getter)CarToPolMain_get_input, (setter)CarToPolMain_set_input, NULL, NULL},
+    {"input2", (getter)CarToPolMain_get_input, (setter)CarToPolMain_set_input, NULL, (void *)1},
+    {NULL}
 };
 
-static PyMethodDef CarToPol_methods[] =
-{
-    {"getServer", (PyCFunction)CarToPol_getServer, METH_NOARGS, "Returns server object."},
-    {"_getStream", (PyCFunction)CarToPol_getStream, METH_NOARGS, "Returns stream object."},
-    {"play", (PyCFunction)CarToPol_play, METH_VARARGS | METH_KEYWORDS, "Starts computing without sending sound to soundcard."},
-    {"stop", (PyCFunction)CarToPol_stop, METH_VARARGS | METH_KEYWORDS, "Stops computing."},
-    {"setMul", (PyCFunction)CarToPol_setMul, METH_O, "Sets CarToPol mul factor."},
-    {"setAdd", (PyCFunction)CarToPol_setAdd, METH_O, "Sets CarToPol add factor."},
-    {"setSub", (PyCFunction)CarToPol_setSub, METH_O, "Sets inverse add factor."},
-    {"setDiv", (PyCFunction)CarToPol_setDiv, METH_O, "Sets inverse mul factor."},
-    {NULL}  /* Sentinel */
+/* Immutable server and scheduling stream identities for CarToPolMain. */
+static PyMemberDef CarToPolMain_members[] = {
+    {"server", T_OBJECT_EX, offsetof(CarToPolMain, server), READONLY, "Server."},
+    {"stream", T_OBJECT_EX, offsetof(CarToPolMain, stream), READONLY, "Scheduling stream."},
+    {NULL}
 };
 
-static PyType_Slot CarToPolType_slots[] = {
-    {Py_tp_dealloc, CarToPol_dealloc},
-    {Py_tp_doc, "CarToPol objects. Cartesian to polar transform."},
-    {Py_tp_traverse, CarToPol_traverse},
-    {Py_tp_clear, CarToPol_clear},
-    {Py_tp_methods, CarToPol_methods},
-    {Py_tp_members, CarToPol_members},
-    {Py_nb_add, CarToPol_add},
-    {Py_nb_subtract, CarToPol_sub},
-    {Py_nb_multiply, CarToPol_multiply},
-    {Py_nb_true_divide, CarToPol_div},
-    {Py_nb_inplace_add, CarToPol_inplace_add},
-    {Py_nb_inplace_subtract, CarToPol_inplace_sub},
-    {Py_nb_inplace_multiply, CarToPol_inplace_multiply},
-    {Py_nb_inplace_true_divide, CarToPol_inplace_div},
-    {Py_tp_new, CarToPol_new},
+/* Methods of the CarToPolMain processing-only producer. */
+static PyMethodDef CarToPolMain_methods[] = {
+    {"getServer", (PyCFunction)CarToPolMain_getServer, METH_NOARGS, "Return server."},
+    {"_getStream", (PyCFunction)CarToPolMain_getStream, METH_NOARGS, "Return scheduling stream."},
+    {"play", (PyCFunction)CarToPolMain_play, METH_VARARGS | METH_KEYWORDS, "Start processing."},
+    {"stop", (PyCFunction)CarToPolMain_stop, METH_VARARGS | METH_KEYWORDS, "Stop processing."},
+    {NULL}
+};
+
+/* Python type metadata for CarToPolMain. */
+static PyType_Slot CarToPolMainType_slots[] = {
+    {Py_tp_dealloc, CarToPolMain_dealloc},
+    {Py_tp_traverse, CarToPolMain_traverse},
+    {Py_tp_clear, CarToPolMain_clear},
+    {Py_tp_methods, CarToPolMain_methods},
+    {Py_tp_members, CarToPolMain_members},
+    {Py_tp_getset, CarToPolMain_getset},
+    {Py_tp_new, CarToPolMain_new},
     {0, NULL}
 };
 
-static PyType_Spec CarToPolType_spec =
+/* Heap type specification for CarToPolMain. */
+static PyType_Spec CarToPolMainType_spec = {
+    "_pyo.CarToPolMain_base",
+    sizeof(CarToPolMain),
+    0,
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
+    CarToPolMainType_slots
+};
+
+PyTypeObject *PyoCreateCarToPolMainType(PyObject *module)
 {
+    return (PyTypeObject *)PyType_FromModuleAndSpec(module, &CarToPolMainType_spec, NULL);
+}
+
+static PyObject *CarToPol_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+{
+    return SpectralOutput_new_kind(type, args, kwds, 1);
+}
+
+/* Methods of the migrated CarToPol audio output. */
+static PyMethodDef CarToPol_methods[] = {
+    {"getServer", (PyCFunction)SpectralOutput_getServer, METH_NOARGS, "Return server."},
+    {"_getStream", (PyCFunction)SpectralOutput_getStream, METH_NOARGS, "Return audio stream."},
+    {"play", (PyCFunction)SpectralOutput_play, METH_VARARGS | METH_KEYWORDS, "Start selected output."},
+    {"stop", (PyCFunction)SpectralOutput_stop, METH_VARARGS | METH_KEYWORDS, "Stop selected output."},
+    {"setMul", (PyCFunction)SpectralOutput_setMul, METH_O, "Set arithmetic parameter."},
+    {"setAdd", (PyCFunction)SpectralOutput_setAdd, METH_O, "Set arithmetic parameter."},
+    {"setSub", (PyCFunction)SpectralOutput_setSub, METH_O, "Set arithmetic parameter."},
+    {"setDiv", (PyCFunction)SpectralOutput_setDiv, METH_O, "Set arithmetic parameter."},
+    {NULL}
+};
+
+/* Heap type slots for CarToPol. */
+static PyType_Slot CarToPolType_slots[] = {
+    {Py_tp_dealloc, SpectralOutput_dealloc},
+    {Py_tp_traverse, SpectralOutput_traverse},
+    {Py_tp_clear, SpectralOutput_clear},
+    {Py_tp_methods, CarToPol_methods},
+    {Py_tp_getset, SpectralOutput_getset},
+    {Py_tp_members, SpectralOutput_members},
+    {Py_tp_new, CarToPol_new},
+    {Py_nb_add, SpectralOutput_add},
+    {Py_nb_subtract, SpectralOutput_sub},
+    {Py_nb_multiply, SpectralOutput_multiply},
+    {Py_nb_true_divide, SpectralOutput_div},
+    {Py_nb_inplace_add, SpectralOutput_inplace_add},
+    {Py_nb_inplace_subtract, SpectralOutput_inplace_sub},
+    {Py_nb_inplace_multiply, SpectralOutput_inplace_multiply},
+    {Py_nb_inplace_true_divide, SpectralOutput_inplace_div},
+    {0, NULL}
+};
+
+/* Heap type specification for CarToPol. */
+static PyType_Spec CarToPolType_spec = {
     "_pyo.CarToPol_base",
-    sizeof(CarToPol),
+    sizeof(SpectralOutput),
     0,
     Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
     CarToPolType_slots
 };
 
-PyTypeObject *
-PyoCreateCarToPolType(PyObject *module)
+PyTypeObject *PyoCreateCarToPolType(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &CarToPolType_spec, NULL);
 }
 
+/* Python-owned connections and native state for PolToCarMain. */
 typedef struct
 {
-    pyo_audio_HEAD
-    PyObject *input; /* mag input */
-    Stream *input_stream;
-    PyObject *input2; /* ang input */
-    Stream *input2_stream;
-    int modebuffer[2];
-    int chnl; // 0 = real, 1 = imag
-} PolToCar;
+    PyObject_HEAD
+    PyObject *server;
+    Stream *stream;
+    AsigParameter input;
+    AsigParameter input2;
+    asig_pol_to_car dsp;
+} PolToCarMain;
 
-static void
-PolToCar_generate(PolToCar *self)
+/* Borrow native producer storage for the shared output adapter. */
+static asig_multi_output *PolToCarMain_get_base(PyObject *object)
 {
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT *in2 = Stream_getData((Stream *)self->input2_stream);
-
-    if (self->chnl == 0)
-    {
-        for (i = 0; i < self->bufsize; i++)
-        {
-            self->data[i] = in[i] * MYCOS(in2[i]);
-        }
-    }
-    else
-    {
-        for (i = 0; i < self->bufsize; i++)
-        {
-            self->data[i] = in[i] * MYSIN(in2[i]);
-        }
-    }
+    PolToCarMain *self = (PolToCarMain *)object;
+    return &self->dsp.base;
 }
 
-static void PolToCar_postprocessing_ii(PolToCar *self) { POST_PROCESSING_II };
-static void PolToCar_postprocessing_ai(PolToCar *self) { POST_PROCESSING_AI };
-static void PolToCar_postprocessing_ia(PolToCar *self) { POST_PROCESSING_IA };
-static void PolToCar_postprocessing_aa(PolToCar *self) { POST_PROCESSING_AA };
-static void PolToCar_postprocessing_ireva(PolToCar *self) { POST_PROCESSING_IREVA };
-static void PolToCar_postprocessing_areva(PolToCar *self) { POST_PROCESSING_AREVA };
-static void PolToCar_postprocessing_revai(PolToCar *self) { POST_PROCESSING_REVAI };
-static void PolToCar_postprocessing_revaa(PolToCar *self) { POST_PROCESSING_REVAA };
-static void PolToCar_postprocessing_revareva(PolToCar *self) { POST_PROCESSING_REVAREVA };
-
-static void
-PolToCar_setProcMode(PolToCar *self)
+static void PolToCarMain_compute(PolToCarMain *self)
 {
-    int muladdmode;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
-
-    self->proc_func_ptr = PYO_AUDIO_CALLBACK(PolToCar_generate);
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(PolToCar_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(PolToCar_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(PolToCar_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(PolToCar_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(PolToCar_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(PolToCar_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(PolToCar_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(PolToCar_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(PolToCar_postprocessing_revareva);
-            break;
-    }
+    asig_pol_to_car_process(&self->dsp);
 }
 
-static void
-PolToCar_compute_next_data_frame(PolToCar *self)
+static int PolToCarMain_traverse(PolToCarMain *self, visitproc visit, void *arg)
 {
-    (*self->proc_func_ptr)(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-PolToCar_traverse(PolToCar *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->input);
-    Py_VISIT(self->input2);
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->input.object);
+    Py_VISIT(self->input.stream);
+    Py_VISIT(self->input2.object);
+    Py_VISIT(self->input2.stream);
     return 0;
 }
 
-static int
-PolToCar_clear(PolToCar *self)
+static int PolToCarMain_clear(PolToCarMain *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->input);
-    Py_CLEAR(self->input2);
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_pol_to_car_destroy(&self->dsp);
+    Asig_ClearParameter(&self->input);
+    Asig_ClearParameter(&self->input2);
+    Py_CLEAR(self->server);
     return 0;
 }
 
-static void
-PolToCar_dealloc(PolToCar* self)
+static void PolToCarMain_dealloc(PolToCarMain *self)
 {
-    pyo_DEALLOC
-    PolToCar_clear(self);
+    pyo_GC_UNTRACK(self);
+    PolToCarMain_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-PolToCar_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject *PolToCarMain_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
 {
-    int i;
-    PyObject *inputtmp, *input_streamtmp, *input2tmp, *input2_streamtmp, *multmp = NULL, *addtmp = NULL;
-    PolToCar *self;
-    self = (PolToCar *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    PyObject *input, *input2;
+    static char *keywords[] = {"input", "input2", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "OO", keywords, &input, &input2))
+    {
         return NULL;
+    }
 
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
+    PolToCarMain *self = (PolToCarMain *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        return NULL;
+    }
 
-    INIT_OBJECT_COMMON
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(PolToCar_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(PolToCar_setProcMode);
+    INIT_OBJECT_COMMON_DSP
 
-    static char *kwlist[] = {"input", "input2", "chnl", "mul", "add", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "OOi|OO", kwlist, &inputtmp, &input2tmp, &self->chnl, &multmp, &addtmp)) {
+    asig_server *server = &((Server *)self->server)->dsp;
+    int frames = asig_server_get_buffer_size(server);
+    if (spectral_input(&self->input, input, frames) < 0 ||
+        spectral_input(&self->input2, input2, frames) < 0)
+    {
         Py_DECREF(self);
         return NULL;
     }
 
-    INIT_INPUT_STREAM
-
-    self->input2 = input2tmp;
-    Py_INCREF(self->input2);
-    input2_streamtmp = PYO_CALL_METHOD_RET((PyObject *)self->input2, "_getStream", NULL);
-    self->input2_stream = (Stream *)input2_streamtmp;
-    Py_INCREF(self->input2_stream);
-
-    if (multmp)
+    asig_status status = asig_pol_to_car_init_from_server(
+        &self->dsp,
+        server,
+        self->input.stream->core,
+        self->input2.stream->core,
+        NULL
+    );
+    if (spectral_error(status) < 0)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
+        Py_DECREF(self);
+        return NULL;
     }
 
-    if (addtmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
-    }
-
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(PolToCarMain_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
-
-    (*self->mode_func_ptr)(self);
-
     return (PyObject *)self;
 }
 
-static PyObject * PolToCar_getServer(PolToCar* self) { GET_SERVER };
-static PyObject * PolToCar_getStream(PolToCar* self) { GET_STREAM };
-static PyObject * PolToCar_setMul(PolToCar *self, PyObject *arg) { SET_MUL };
-static PyObject * PolToCar_setAdd(PolToCar *self, PyObject *arg) { SET_ADD };
-static PyObject * PolToCar_setSub(PolToCar *self, PyObject *arg) { SET_SUB };
-static PyObject * PolToCar_setDiv(PolToCar *self, PyObject *arg) { SET_DIV };
-
-static PyObject * PolToCar_play(PolToCar *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * PolToCar_stop(PolToCar *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * PolToCar_multiply(PolToCar *self, PyObject *arg) { MULTIPLY };
-static PyObject * PolToCar_inplace_multiply(PolToCar *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * PolToCar_add(PolToCar *self, PyObject *arg) { ADD };
-static PyObject * PolToCar_inplace_add(PolToCar *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * PolToCar_sub(PolToCar *self, PyObject *arg) { SUB };
-static PyObject * PolToCar_inplace_sub(PolToCar *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * PolToCar_div(PolToCar *self, PyObject *arg) { DIV };
-static PyObject * PolToCar_inplace_div(PolToCar *self, PyObject *arg) { INPLACE_DIV };
-
-static PyMemberDef PolToCar_members[] =
+static PyObject *PolToCarMain_play(PolToCarMain *self, PyObject *args, PyObject *kwds)
 {
-    {"server", T_OBJECT_EX, offsetof(PolToCar, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(PolToCar, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(PolToCar, input), 0, "Magnitude sound object."},
-    {"input2", T_OBJECT_EX, offsetof(PolToCar, input2), 0, "Angle sound object."},
-    {"mul", T_OBJECT_EX, offsetof(PolToCar, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(PolToCar, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
+    return Asig_PlayStream(
+        (PyObject *)self,
+        self->server,
+        &self->dsp.base.stream,
+        self->dsp.base.sr,
+        self->dsp.base.bufsize,
+        args,
+        kwds,
+        0
+    );
+}
+
+static PyObject *PolToCarMain_stop(PolToCarMain *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_StopStream(&self->dsp.base.stream, self->dsp.base.sr, self->dsp.base.bufsize, args, kwds);
+}
+
+static PyObject *PolToCarMain_getServer(PolToCarMain *self)
+{
+    GET_SERVER
+}
+
+static PyObject *PolToCarMain_getStream(PolToCarMain *self)
+{
+    GET_STREAM
+}
+
+static int PolToCarMain_set_input(PolToCarMain *self, PyObject *value, void *closure)
+{
+    int second = closure != NULL;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Expected a spectral input stream.");
+        return -1;
+    }
+
+    AsigParameter next = {NULL, NULL};
+    if (spectral_input(&next, value, self->dsp.base.bufsize) < 0)
+    {
+        return -1;
+    }
+
+    const asig_stream *first_stream = second ? self->input.stream->core : next.stream->core;
+    const asig_stream *second_stream = second ? next.stream->core : self->input2.stream->core;
+    asig_status status = asig_pol_to_car_set_inputs(&self->dsp, first_stream, second_stream);
+    if (spectral_error(status) < 0)
+    {
+        Asig_ClearParameter(&next);
+        return -1;
+    }
+
+    AsigParameter *reference = second ? &self->input2 : &self->input;
+    AsigParameter previous = *reference;
+    *reference = next;
+    Asig_ClearParameter(&previous);
+
+    return 0;
+}
+
+static PyObject *PolToCarMain_get_input(PolToCarMain *self, void *closure)
+{
+    return Asig_GetParameter(closure ? &self->input2 : &self->input, 0);
+}
+
+/* Native connections with retained Python source owners. */
+static PyGetSetDef PolToCarMain_getset[] = {
+    {"input", (getter)PolToCarMain_get_input, (setter)PolToCarMain_set_input, NULL, NULL},
+    {"input2", (getter)PolToCarMain_get_input, (setter)PolToCarMain_set_input, NULL, (void *)1},
+    {NULL}
 };
 
-static PyMethodDef PolToCar_methods[] =
-{
-    {"getServer", (PyCFunction)PolToCar_getServer, METH_NOARGS, "Returns server object."},
-    {"_getStream", (PyCFunction)PolToCar_getStream, METH_NOARGS, "Returns stream object."},
-    {"play", (PyCFunction)PolToCar_play, METH_VARARGS | METH_KEYWORDS, "Starts computing without sending sound to soundcard."},
-    {"stop", (PyCFunction)PolToCar_stop, METH_VARARGS | METH_KEYWORDS, "Stops computing."},
-    {"setMul", (PyCFunction)PolToCar_setMul, METH_O, "Sets PolToCar mul factor."},
-    {"setAdd", (PyCFunction)PolToCar_setAdd, METH_O, "Sets PolToCar add factor."},
-    {"setSub", (PyCFunction)PolToCar_setSub, METH_O, "Sets inverse add factor."},
-    {"setDiv", (PyCFunction)PolToCar_setDiv, METH_O, "Sets inverse mul factor."},
-    {NULL}  /* Sentinel */
+/* Immutable server and scheduling stream identities for PolToCarMain. */
+static PyMemberDef PolToCarMain_members[] = {
+    {"server", T_OBJECT_EX, offsetof(PolToCarMain, server), READONLY, "Server."},
+    {"stream", T_OBJECT_EX, offsetof(PolToCarMain, stream), READONLY, "Scheduling stream."},
+    {NULL}
 };
 
-static PyType_Slot PolToCarType_slots[] = {
-    {Py_tp_dealloc, PolToCar_dealloc},
-    {Py_tp_doc, "PolToCar objects. Polar to cartesian transform."},
-    {Py_tp_traverse, PolToCar_traverse},
-    {Py_tp_clear, PolToCar_clear},
-    {Py_tp_methods, PolToCar_methods},
-    {Py_tp_members, PolToCar_members},
-    {Py_nb_add, PolToCar_add},
-    {Py_nb_subtract, PolToCar_sub},
-    {Py_nb_multiply, PolToCar_multiply},
-    {Py_nb_true_divide, PolToCar_div},
-    {Py_nb_inplace_add, PolToCar_inplace_add},
-    {Py_nb_inplace_subtract, PolToCar_inplace_sub},
-    {Py_nb_inplace_multiply, PolToCar_inplace_multiply},
-    {Py_nb_inplace_true_divide, PolToCar_inplace_div},
-    {Py_tp_new, PolToCar_new},
+/* Methods of the PolToCarMain processing-only producer. */
+static PyMethodDef PolToCarMain_methods[] = {
+    {"getServer", (PyCFunction)PolToCarMain_getServer, METH_NOARGS, "Return server."},
+    {"_getStream", (PyCFunction)PolToCarMain_getStream, METH_NOARGS, "Return scheduling stream."},
+    {"play", (PyCFunction)PolToCarMain_play, METH_VARARGS | METH_KEYWORDS, "Start processing."},
+    {"stop", (PyCFunction)PolToCarMain_stop, METH_VARARGS | METH_KEYWORDS, "Stop processing."},
+    {NULL}
+};
+
+/* Python type metadata for PolToCarMain. */
+static PyType_Slot PolToCarMainType_slots[] = {
+    {Py_tp_dealloc, PolToCarMain_dealloc},
+    {Py_tp_traverse, PolToCarMain_traverse},
+    {Py_tp_clear, PolToCarMain_clear},
+    {Py_tp_methods, PolToCarMain_methods},
+    {Py_tp_members, PolToCarMain_members},
+    {Py_tp_getset, PolToCarMain_getset},
+    {Py_tp_new, PolToCarMain_new},
     {0, NULL}
 };
 
-static PyType_Spec PolToCarType_spec =
+/* Heap type specification for PolToCarMain. */
+static PyType_Spec PolToCarMainType_spec = {
+    "_pyo.PolToCarMain_base",
+    sizeof(PolToCarMain),
+    0,
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
+    PolToCarMainType_slots
+};
+
+PyTypeObject *PyoCreatePolToCarMainType(PyObject *module)
 {
+    return (PyTypeObject *)PyType_FromModuleAndSpec(module, &PolToCarMainType_spec, NULL);
+}
+
+static PyObject *PolToCar_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+{
+    return SpectralOutput_new_kind(type, args, kwds, 2);
+}
+
+/* Methods of the migrated PolToCar audio output. */
+static PyMethodDef PolToCar_methods[] = {
+    {"getServer", (PyCFunction)SpectralOutput_getServer, METH_NOARGS, "Return server."},
+    {"_getStream", (PyCFunction)SpectralOutput_getStream, METH_NOARGS, "Return audio stream."},
+    {"play", (PyCFunction)SpectralOutput_play, METH_VARARGS | METH_KEYWORDS, "Start selected output."},
+    {"stop", (PyCFunction)SpectralOutput_stop, METH_VARARGS | METH_KEYWORDS, "Stop selected output."},
+    {"setMul", (PyCFunction)SpectralOutput_setMul, METH_O, "Set arithmetic parameter."},
+    {"setAdd", (PyCFunction)SpectralOutput_setAdd, METH_O, "Set arithmetic parameter."},
+    {"setSub", (PyCFunction)SpectralOutput_setSub, METH_O, "Set arithmetic parameter."},
+    {"setDiv", (PyCFunction)SpectralOutput_setDiv, METH_O, "Set arithmetic parameter."},
+    {NULL}
+};
+
+/* Heap type slots for PolToCar. */
+static PyType_Slot PolToCarType_slots[] = {
+    {Py_tp_dealloc, SpectralOutput_dealloc},
+    {Py_tp_traverse, SpectralOutput_traverse},
+    {Py_tp_clear, SpectralOutput_clear},
+    {Py_tp_methods, PolToCar_methods},
+    {Py_tp_getset, SpectralOutput_getset},
+    {Py_tp_members, SpectralOutput_members},
+    {Py_tp_new, PolToCar_new},
+    {Py_nb_add, SpectralOutput_add},
+    {Py_nb_subtract, SpectralOutput_sub},
+    {Py_nb_multiply, SpectralOutput_multiply},
+    {Py_nb_true_divide, SpectralOutput_div},
+    {Py_nb_inplace_add, SpectralOutput_inplace_add},
+    {Py_nb_inplace_subtract, SpectralOutput_inplace_sub},
+    {Py_nb_inplace_multiply, SpectralOutput_inplace_multiply},
+    {Py_nb_inplace_true_divide, SpectralOutput_inplace_div},
+    {0, NULL}
+};
+
+/* Heap type specification for PolToCar. */
+static PyType_Spec PolToCarType_spec = {
     "_pyo.PolToCar_base",
-    sizeof(PolToCar),
+    sizeof(SpectralOutput),
     0,
     Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
     PolToCarType_slots
 };
 
-PyTypeObject *
-PyoCreatePolToCarType(PyObject *module)
+PyTypeObject *PyoCreatePolToCarType(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &PolToCarType_spec, NULL);
 }
 
+/* Snapshot Python lists and resolve all streams before committing a producer connection. */
+static int spectral_inputs(
+    PyObject *input,
+    int overlaps,
+    int frames,
+    PyObject **objects,
+    PyObject **streams,
+    const asig_stream ***sources
+)
+{
+    if (!PyList_Check(input) || overlaps <= 0 || PyList_GET_SIZE(input) != overlaps)
+    {
+        PyErr_SetString(PyExc_ValueError, "Expected one input stream per positive overlap.");
+
+        return -1;
+    }
+
+    *objects = PyList_AsTuple(input);
+    *streams = PyTuple_New(overlaps);
+    *sources = PyMem_Malloc((size_t)overlaps * sizeof(**sources));
+    if (!*objects || !*streams || !*sources)
+    {
+        Py_CLEAR(*objects);
+        Py_CLEAR(*streams);
+        PyMem_Free(*sources);
+        *sources = NULL;
+        PyErr_NoMemory();
+
+        return -1;
+    }
+
+    for (int j = 0; j < overlaps; j++)
+    {
+        Stream *stream = Asig_GetStream(PyTuple_GET_ITEM(*objects, j), frames);
+        if (!stream)
+        {
+            Py_CLEAR(*objects);
+            Py_CLEAR(*streams);
+            PyMem_Free(*sources);
+            *sources = NULL;
+
+            return -1;
+        }
+
+        PyTuple_SET_ITEM(*streams, j, (PyObject *)stream);
+        (*sources)[j] = stream->core;
+    }
+
+    return 0;
+}
+
+/* Reject integers outside the native dimension range without narrowing them. */
+static int spectral_int(PyObject *value, int *result)
+{
+    long number = PyLong_AsLong(value);
+    if (PyErr_Occurred())
+    {
+        return -1;
+    }
+
+    if (number < INT_MIN || number > INT_MAX)
+    {
+        PyErr_SetString(PyExc_ValueError, "Spectral integer is outside the native range.");
+
+        return -1;
+    }
+
+    *result = (int)number;
+
+    return 0;
+}
+
+/* Python ownership and native state for FrameDeltaMain. */
 typedef struct
 {
-    pyo_audio_HEAD
+    PyObject_HEAD
+    PyObject *server;
+    Stream *stream;
     PyObject *input;
-    int inputSize;
-    int modebuffer[2];
-    int frameSize;
-    int overlaps;
-    int hopsize;
-    int count;
-    MYFLT **frameBuffer;
-    MYFLT *buffer_streams;
+    PyObject *input_streams;
+    asig_frame_delta dsp;
 } FrameDeltaMain;
 
-static void
-FrameDeltaMain_generate(FrameDeltaMain *self)
+static asig_multi_output *FrameDeltaMain_get_base(PyObject *object)
 {
-    int i, j, which, where;
-    MYFLT curPhase, lastPhase, diff;
-
-    MYFLT ins[self->overlaps][self->bufsize];
-
-    for (j = 0; j < self->overlaps; j++)
-    {
-        PyObject *streamobj = PYO_CALL_METHOD_RET((PyObject *)PyList_GET_ITEM(self->input, j), "_getStream", NULL);
-        MYFLT *in = Stream_getData((Stream *)streamobj);
-        Py_DECREF(streamobj);
-
-        for (i = 0; i < self->bufsize; i++)
-        {
-            ins[j][i] = in[i];
-        }
-    }
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        for (j = 0; j < self->overlaps; j++)
-        {
-            curPhase = ins[j][i];
-            which = j - 1;
-
-            if (which < 0)
-                which = self->overlaps - 1;
-
-            where = self->count - self->hopsize;
-
-            if (where < 0)
-                where += self->frameSize;
-
-            lastPhase = self->frameBuffer[which][where];
-            diff = curPhase - lastPhase;
-
-            while (diff < -PI)
-            {
-                diff += TWOPI;
-            }
-
-            while (diff > PI)
-            {
-                diff -= TWOPI;
-            }
-
-            self->frameBuffer[j][self->count] = curPhase;
-            self->buffer_streams[i + j * self->bufsize] = diff;
-        }
-
-        self->count++;
-
-        if (self->count >= self->frameSize)
-            self->count = 0;
-    }
+    return &((FrameDeltaMain *)object)->dsp.base;
 }
 
-MYFLT *
-FrameDeltaMain_getSamplesBuffer(FrameDeltaMain *self)
+static void FrameDeltaMain_compute(FrameDeltaMain *self)
 {
-    return (MYFLT *)self->buffer_streams;
+    asig_frame_delta_process(&self->dsp);
 }
 
-static void
-FrameDeltaMain_setProcMode(FrameDeltaMain *self)
+static int FrameDeltaMain_traverse(FrameDeltaMain *self, visitproc visit, void *arg)
 {
-    self->proc_func_ptr = PYO_AUDIO_CALLBACK(FrameDeltaMain_generate);
-}
-
-static void
-FrameDeltaMain_compute_next_data_frame(FrameDeltaMain *self)
-{
-    (*self->proc_func_ptr)(self);
-}
-
-static int
-FrameDeltaMain_traverse(FrameDeltaMain *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
     Py_VISIT(self->input);
+    Py_VISIT(self->input_streams);
+
     return 0;
 }
 
-static int
-FrameDeltaMain_clear(FrameDeltaMain *self)
+static int FrameDeltaMain_clear(FrameDeltaMain *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->input);
-    return 0;
-}
-
-static void
-FrameDeltaMain_dealloc(FrameDeltaMain* self)
-{
-    int i;
-    pyo_DEALLOC
-
-    for (i = 0; i < self->overlaps; i++)
+    if (self->server && self->stream)
     {
-        PyMem_RawFree(self->frameBuffer[i]);
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
     }
 
-    PyMem_RawFree(self->frameBuffer);
-    PyMem_RawFree(self->buffer_streams);
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_frame_delta_destroy(&self->dsp);
+    Py_CLEAR(self->input);
+    Py_CLEAR(self->input_streams);
+    Py_CLEAR(self->server);
+
+    return 0;
+}
+
+static void FrameDeltaMain_dealloc(FrameDeltaMain *self)
+{
+    pyo_GC_UNTRACK(self);
     FrameDeltaMain_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-FrameDeltaMain_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject *FrameDeltaMain_play(FrameDeltaMain *self, PyObject *args, PyObject *kwds)
 {
-    int i, j;
-    PyObject *inputtmp;
-    FrameDeltaMain *self;
-    self = (FrameDeltaMain *)type->tp_alloc(type, 0);
-    if (self == NULL)
-        return NULL;
+    return Asig_PlayStream(
+        (PyObject *)self,
+        self->server,
+        &self->dsp.base.stream,
+        self->dsp.base.sr,
+        self->dsp.base.bufsize,
+        args,
+        kwds,
+        0
+    );
+}
 
-    self->count = 0;
-    self->input = PyList_New(0);
+static PyObject *FrameDeltaMain_stop(FrameDeltaMain *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_StopStream(&self->dsp.base.stream, self->dsp.base.sr, self->dsp.base.bufsize, args, kwds);
+}
 
-    INIT_OBJECT_COMMON
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(FrameDeltaMain_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(FrameDeltaMain_setProcMode);
+static PyObject *FrameDeltaMain_getServer(FrameDeltaMain *self)
+{
+    GET_SERVER
+}
 
-    static char *kwlist[] = {"input", "frameSize", "overlaps", NULL};
+static PyObject *FrameDeltaMain_getStream(FrameDeltaMain *self)
+{
+    GET_STREAM
+}
 
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "Oii", kwlist, &inputtmp, &self->frameSize, &self->overlaps)) {
-        Py_DECREF(self);
-        return NULL;
-    }
-
-    if (inputtmp)
+static int FrameDeltaMain_set_input(FrameDeltaMain *self, PyObject *value, void *closure)
+{
+    PyObject *objects = NULL, *streams = NULL;
+    const asig_stream **sources = NULL;
+    if (!value || spectral_inputs(
+        value,
+        self->dsp.overlaps,
+        self->dsp.base.bufsize,
+        &objects,
+        &streams,
+        &sources
+    ) < 0)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setInput", inputtmp);
-    }
-
-    PYO_ADD_STREAM_OR_RETURN_NULL(self);
-
-    self->hopsize = self->frameSize / self->overlaps;
-    self->frameBuffer = (MYFLT **)PyMem_RawRealloc(self->frameBuffer, self->overlaps * sizeof(MYFLT *));
-
-    for (i = 0; i < self->overlaps; i++)
-    {
-        self->frameBuffer[i] = (MYFLT *)PyMem_RawMalloc(self->frameSize * sizeof(MYFLT));
-
-        for (j = 0; j < self->frameSize; j++)
+        if (!value)
         {
-            self->frameBuffer[i][j] = 0.0;
+            PyErr_SetString(PyExc_TypeError, "Cannot delete input.");
         }
+
+        return -1;
     }
 
-    self->buffer_streams = (MYFLT *)PyMem_RawRealloc(self->buffer_streams, self->overlaps * self->bufsize * sizeof(MYFLT));
-
-    for (i = 0; i < (self->overlaps * self->bufsize); i++)
+    int result = spectral_error(asig_frame_delta_set_inputs(&self->dsp, sources));
+    PyMem_Free(sources);
+    if (result < 0)
     {
-        self->buffer_streams[i] = 0.0;
+        Py_DECREF(objects);
+        Py_DECREF(streams);
+
+        return -1;
     }
 
-    (*self->mode_func_ptr)(self);
+    Py_XSETREF(self->input, objects);
+    Py_XSETREF(self->input_streams, streams);
+
+    return 0;
+}
+
+static PyObject *FrameDeltaMain_get_input(FrameDeltaMain *self, void *closure)
+{
+    return PySequence_List(self->input);
+}
+
+static PyObject *FrameDeltaMain_setInput(FrameDeltaMain *self, PyObject *arg)
+{
+    if (FrameDeltaMain_set_input(self, arg, NULL) < 0)
+    {
+        return NULL;
+    }
+
+    Py_RETURN_NONE;
+}
+
+static PyObject *FrameDeltaMain_setFrameSize(FrameDeltaMain *self, PyObject *arg)
+{
+    int size;
+    if (spectral_int(arg, &size) < 0 || spectral_error(asig_frame_delta_set_frame_size(&self->dsp, size)) < 0)
+    {
+        return NULL;
+    }
+
+    Py_RETURN_NONE;
+}
+
+static PyObject *FrameDeltaMain_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+{
+    PyObject *input;
+    int size, overlaps;
+    /* Public constructor keywords. */
+    static char *keywords[] = {"input", "frameSize", "overlaps", NULL};
+    if (!PyArg_ParseTupleAndKeywords(
+        args,
+        kwds,
+        "Oii",
+        keywords,
+        &input,
+        &size,
+        &overlaps
+    ))
+    {
+        return NULL;
+    }
+
+    FrameDeltaMain *self = (FrameDeltaMain *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        return NULL;
+    }
+
+    INIT_OBJECT_COMMON_DSP
+    asig_server *server = &((Server *)self->server)->dsp;
+    int frames = asig_server_get_buffer_size(server);
+    const asig_stream **sources = NULL;
+    if (spectral_inputs(input, overlaps, frames, &self->input, &self->input_streams, &sources) < 0)
+    {
+        Py_DECREF(self);
+
+        return NULL;
+    }
+
+    asig_status status = asig_frame_delta_init(
+        &self->dsp,
+        asig_server_get_sample_rate(server),
+        frames,
+        sources,
+        size,
+        overlaps,
+        NULL
+    );
+    PyMem_Free(sources);
+    if (spectral_error(status) < 0)
+    {
+        Py_DECREF(self);
+
+        return NULL;
+    }
+
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(FrameDeltaMain_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    PYO_ADD_STREAM_OR_RETURN_NULL(self);
 
     return (PyObject *)self;
 }
 
-static PyObject * FrameDeltaMain_getServer(FrameDeltaMain* self) { GET_SERVER };
-static PyObject * FrameDeltaMain_getStream(FrameDeltaMain* self) { GET_STREAM };
-
-static PyObject * FrameDeltaMain_play(FrameDeltaMain *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * FrameDeltaMain_stop(FrameDeltaMain *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject *
-FrameDeltaMain_setInput(FrameDeltaMain *self, PyObject *arg)
-{
-    if (! PyList_Check(arg))
-    {
-        PyErr_SetString(PyExc_TypeError, "The inputs attribute must be a list.");
-        Py_RETURN_NONE;
-    }
-
-    Py_DECREF(self->input);
-
-    self->inputSize = PyList_Size(arg);
-    self->input = arg;
-    Py_INCREF(self->input);
-
-    Py_RETURN_NONE;
-}
-
-static PyObject *
-FrameDeltaMain_setFrameSize(FrameDeltaMain *self, PyObject *arg)
-{
-    int i, j, tmp;
-
-    if (PyLong_Check(arg))
-    {
-        tmp = PyLong_AsLong(arg);
-
-        if (isPowerOfTwo(tmp))
-        {
-            self->frameSize = tmp;
-            self->hopsize = self->frameSize / self->overlaps;
-
-            self->frameBuffer = (MYFLT **)PyMem_RawRealloc(self->frameBuffer, self->overlaps * sizeof(MYFLT *));
-
-            for (i = 0; i < self->overlaps; i++)
-            {
-                PyMem_RawFree(self->frameBuffer[i]);
-                self->frameBuffer[i] = (MYFLT *)PyMem_RawMalloc(self->frameSize * sizeof(MYFLT));
-
-                for (j = 0; j < self->frameSize; j++)
-                {
-                    self->frameBuffer[i][j] = 0.0;
-                }
-            }
-
-            self->count = 0;
-        }
-    }
-    else
-        PySys_WriteStdout("frameSize must be a power of two!\n");
-
-    Py_RETURN_NONE;
-}
-
-static PyMemberDef FrameDeltaMain_members[] =
-{
-    {"server", T_OBJECT_EX, offsetof(FrameDeltaMain, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(FrameDeltaMain, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(FrameDeltaMain, input), 0, "Phase input object."},
-    {NULL}  /* Sentinel */
+/* Native-backed properties and immutable binding identities for FrameDeltaMain. */
+static PyGetSetDef FrameDeltaMain_getset[] = {
+    {"input", (getter)FrameDeltaMain_get_input, (setter)FrameDeltaMain_set_input, NULL, NULL},
+    {NULL}
 };
 
-static PyMethodDef FrameDeltaMain_methods[] =
-{
-    {"getServer", (PyCFunction)FrameDeltaMain_getServer, METH_NOARGS, "Returns server object."},
-    {"_getStream", (PyCFunction)FrameDeltaMain_getStream, METH_NOARGS, "Returns stream object."},
-    {"play", (PyCFunction)FrameDeltaMain_play, METH_VARARGS | METH_KEYWORDS, "Starts computing without sending sound to soundcard."},
-    {"stop", (PyCFunction)FrameDeltaMain_stop, METH_VARARGS | METH_KEYWORDS, "Stops computing."},
-    {"setInput", (PyCFunction)FrameDeltaMain_setInput, METH_O, "Sets list of input streams."},
-    {"setFrameSize", (PyCFunction)FrameDeltaMain_setFrameSize, METH_O, "Sets frame size."},
-    {NULL}  /* Sentinel */
+/* Read-only server and stream references for FrameDeltaMain. */
+static PyMemberDef FrameDeltaMain_members[] = {
+    {"server", T_OBJECT_EX, offsetof(FrameDeltaMain, server), READONLY, "Server."},
+    {"stream", T_OBJECT_EX, offsetof(FrameDeltaMain, stream), READONLY, "Stream."},
+    {NULL}
 };
 
+/* Public adapter methods for FrameDeltaMain. */
+static PyMethodDef FrameDeltaMain_methods[] = {
+    {"getServer", (PyCFunction)FrameDeltaMain_getServer, METH_NOARGS, "getServer."},
+    {"_getStream", (PyCFunction)FrameDeltaMain_getStream, METH_NOARGS, "_getStream."},
+    {"play", (PyCFunction)FrameDeltaMain_play, METH_VARARGS | METH_KEYWORDS, "play."},
+    {"stop", (PyCFunction)FrameDeltaMain_stop, METH_VARARGS | METH_KEYWORDS, "stop."},
+    {"setInput", (PyCFunction)FrameDeltaMain_setInput, METH_O, "setInput."},
+    {"setFrameSize", (PyCFunction)FrameDeltaMain_setFrameSize, METH_O, "setFrameSize."},
+    {NULL}
+};
+
+/* Python heap type slots for FrameDeltaMain. */
 static PyType_Slot FrameDeltaMainType_slots[] = {
-    {Py_tp_dealloc, FrameDeltaMain_dealloc},
     {Py_tp_doc, "FrameDeltaMain objects. Compute the phase difference between successive frames."},
+    {Py_tp_dealloc, FrameDeltaMain_dealloc},
     {Py_tp_traverse, FrameDeltaMain_traverse},
     {Py_tp_clear, FrameDeltaMain_clear},
     {Py_tp_methods, FrameDeltaMain_methods},
     {Py_tp_members, FrameDeltaMain_members},
+    {Py_tp_getset, FrameDeltaMain_getset},
     {Py_tp_new, FrameDeltaMain_new},
     {0, NULL}
 };
 
-static PyType_Spec FrameDeltaMainType_spec =
-{
-    "_pyo.FrameDeltaMain_base",
-    sizeof(FrameDeltaMain),
-    0,
-    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
-    FrameDeltaMainType_slots
+/* Python heap type specification for FrameDeltaMain. */
+static PyType_Spec FrameDeltaMainType_spec = {
+    "_pyo.FrameDeltaMain_base", sizeof(FrameDeltaMain), 0,
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC, FrameDeltaMainType_slots
 };
 
-PyTypeObject *
-PyoCreateFrameDeltaMainType(PyObject *module)
+PyTypeObject *PyoCreateFrameDeltaMainType(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &FrameDeltaMainType_spec, NULL);
 }
 
-/************************************************************************************************/
-/* FrameDelta streamer object */
-/************************************************************************************************/
-typedef struct
+static PyObject *FrameDelta_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
 {
-    pyo_audio_HEAD
-    FrameDeltaMain *mainSplitter;
-    int modebuffer[2];
-    int chnl; // panning order
-} FrameDelta;
-
-static void FrameDelta_postprocessing_ii(FrameDelta *self) { POST_PROCESSING_II };
-static void FrameDelta_postprocessing_ai(FrameDelta *self) { POST_PROCESSING_AI };
-static void FrameDelta_postprocessing_ia(FrameDelta *self) { POST_PROCESSING_IA };
-static void FrameDelta_postprocessing_aa(FrameDelta *self) { POST_PROCESSING_AA };
-static void FrameDelta_postprocessing_ireva(FrameDelta *self) { POST_PROCESSING_IREVA };
-static void FrameDelta_postprocessing_areva(FrameDelta *self) { POST_PROCESSING_AREVA };
-static void FrameDelta_postprocessing_revai(FrameDelta *self) { POST_PROCESSING_REVAI };
-static void FrameDelta_postprocessing_revaa(FrameDelta *self) { POST_PROCESSING_REVAA };
-static void FrameDelta_postprocessing_revareva(FrameDelta *self) { POST_PROCESSING_REVAREVA };
-
-static void
-FrameDelta_setProcMode(FrameDelta *self)
-{
-    int muladdmode;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(FrameDelta_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(FrameDelta_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(FrameDelta_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(FrameDelta_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(FrameDelta_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(FrameDelta_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(FrameDelta_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(FrameDelta_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(FrameDelta_postprocessing_revareva);
-            break;
-    }
+    return SpectralOutput_new_kind(type, args, kwds, 3);
 }
 
-static void
-FrameDelta_compute_next_data_frame(FrameDelta *self)
-{
-    int i;
-    MYFLT *tmp;
-    int offset = self->chnl * self->bufsize;
-    tmp = FrameDeltaMain_getSamplesBuffer((FrameDeltaMain *)self->mainSplitter);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        self->data[i] = tmp[i + offset];
-    }
-
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-FrameDelta_traverse(FrameDelta *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->mainSplitter);
-    return 0;
-}
-
-static int
-FrameDelta_clear(FrameDelta *self)
-{
-    pyo_CLEAR
-    Py_CLEAR(self->mainSplitter);
-    return 0;
-}
-
-static void
-FrameDelta_dealloc(FrameDelta* self)
-{
-    pyo_DEALLOC
-    FrameDelta_clear(self);
-    Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
-}
-
-static PyObject *
-FrameDelta_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
-{
-    int i;
-    PyObject *maintmp = NULL, *multmp = NULL, *addtmp = NULL;
-    FrameDelta *self;
-    self = (FrameDelta *)type->tp_alloc(type, 0);
-    if (self == NULL)
-        return NULL;
-
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
-
-    INIT_OBJECT_COMMON
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(FrameDelta_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(FrameDelta_setProcMode);
-
-    static char *kwlist[] = {"mainSplitter", "chnl", "mul", "add", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "Oi|OO", kwlist, &maintmp, &self->chnl, &multmp, &addtmp)) {
-        Py_DECREF(self);
-        return NULL;
-    }
-
-    self->mainSplitter = (FrameDeltaMain *)maintmp;
-    Py_INCREF(self->mainSplitter);
-
-    if (multmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
-    }
-
-    if (addtmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
-    }
-
-    PYO_ADD_STREAM_OR_RETURN_NULL(self);
-
-    (*self->mode_func_ptr)(self);
-
-    return (PyObject *)self;
-}
-
-static PyObject * FrameDelta_getServer(FrameDelta* self) { GET_SERVER };
-static PyObject * FrameDelta_getStream(FrameDelta* self) { GET_STREAM };
-static PyObject * FrameDelta_setMul(FrameDelta *self, PyObject *arg) { SET_MUL };
-static PyObject * FrameDelta_setAdd(FrameDelta *self, PyObject *arg) { SET_ADD };
-static PyObject * FrameDelta_setSub(FrameDelta *self, PyObject *arg) { SET_SUB };
-static PyObject * FrameDelta_setDiv(FrameDelta *self, PyObject *arg) { SET_DIV };
-
-static PyObject * FrameDelta_play(FrameDelta *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * FrameDelta_out(FrameDelta *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * FrameDelta_stop(FrameDelta *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * FrameDelta_multiply(FrameDelta *self, PyObject *arg) { MULTIPLY };
-static PyObject * FrameDelta_inplace_multiply(FrameDelta *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * FrameDelta_add(FrameDelta *self, PyObject *arg) { ADD };
-static PyObject * FrameDelta_inplace_add(FrameDelta *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * FrameDelta_sub(FrameDelta *self, PyObject *arg) { SUB };
-static PyObject * FrameDelta_inplace_sub(FrameDelta *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * FrameDelta_div(FrameDelta *self, PyObject *arg) { DIV };
-static PyObject * FrameDelta_inplace_div(FrameDelta *self, PyObject *arg) { INPLACE_DIV };
-
-static PyMemberDef FrameDelta_members[] =
-{
-    {"server", T_OBJECT_EX, offsetof(FrameDelta, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(FrameDelta, stream), 0, "Stream object."},
-    {"mul", T_OBJECT_EX, offsetof(FrameDelta, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(FrameDelta, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
+/* Methods of the migrated FrameDelta audio output. */
+static PyMethodDef FrameDelta_methods[] = {
+    {"getServer", (PyCFunction)SpectralOutput_getServer, METH_NOARGS, "Return server."},
+    {"_getStream", (PyCFunction)SpectralOutput_getStream, METH_NOARGS, "Return audio stream."},
+    {"play", (PyCFunction)SpectralOutput_play, METH_VARARGS | METH_KEYWORDS, "Start selected output."},
+    {"stop", (PyCFunction)SpectralOutput_stop, METH_VARARGS | METH_KEYWORDS, "Stop selected output."},
+    {"setMul", (PyCFunction)SpectralOutput_setMul, METH_O, "Set arithmetic parameter."},
+    {"setAdd", (PyCFunction)SpectralOutput_setAdd, METH_O, "Set arithmetic parameter."},
+    {"setSub", (PyCFunction)SpectralOutput_setSub, METH_O, "Set arithmetic parameter."},
+    {"setDiv", (PyCFunction)SpectralOutput_setDiv, METH_O, "Set arithmetic parameter."},
+    {NULL}
 };
 
-static PyMethodDef FrameDelta_methods[] =
-{
-    {"getServer", (PyCFunction)FrameDelta_getServer, METH_NOARGS, "Returns server object."},
-    {"_getStream", (PyCFunction)FrameDelta_getStream, METH_NOARGS, "Returns stream object."},
-    {"play", (PyCFunction)FrameDelta_play, METH_VARARGS | METH_KEYWORDS, "Starts computing without sending sound to soundcard."},
-    {"out", (PyCFunction)FrameDelta_out, METH_VARARGS | METH_KEYWORDS, "Starts computing and sends sound to soundcard channel speficied by argument."},
-    {"stop", (PyCFunction)FrameDelta_stop, METH_VARARGS | METH_KEYWORDS, "Stops computing."},
-    {"setMul", (PyCFunction)FrameDelta_setMul, METH_O, "Sets FrameDelta mul factor."},
-    {"setAdd", (PyCFunction)FrameDelta_setAdd, METH_O, "Sets FrameDelta add factor."},
-    {"setSub", (PyCFunction)FrameDelta_setSub, METH_O, "Sets inverse add factor."},
-    {"setDiv", (PyCFunction)FrameDelta_setDiv, METH_O, "Sets inverse mul factor."},
-    {NULL}  /* Sentinel */
-};
-
+/* Heap type slots for FrameDelta. */
 static PyType_Slot FrameDeltaType_slots[] = {
-    {Py_tp_dealloc, FrameDelta_dealloc},
-    {Py_tp_doc, "FrameDelta objects. Reads one band from a FrameDeltaMain object."},
-    {Py_tp_traverse, FrameDelta_traverse},
-    {Py_tp_clear, FrameDelta_clear},
+    {Py_tp_dealloc, SpectralOutput_dealloc},
+    {Py_tp_traverse, SpectralOutput_traverse},
+    {Py_tp_clear, SpectralOutput_clear},
     {Py_tp_methods, FrameDelta_methods},
-    {Py_tp_members, FrameDelta_members},
-    {Py_nb_add, FrameDelta_add},
-    {Py_nb_subtract, FrameDelta_sub},
-    {Py_nb_multiply, FrameDelta_multiply},
-    {Py_nb_true_divide, FrameDelta_div},
-    {Py_nb_inplace_add, FrameDelta_inplace_add},
-    {Py_nb_inplace_subtract, FrameDelta_inplace_sub},
-    {Py_nb_inplace_multiply, FrameDelta_inplace_multiply},
-    {Py_nb_inplace_true_divide, FrameDelta_inplace_div},
+    {Py_tp_getset, SpectralOutput_getset},
+    {Py_tp_members, SpectralOutput_members},
     {Py_tp_new, FrameDelta_new},
+    {Py_nb_add, SpectralOutput_add},
+    {Py_nb_subtract, SpectralOutput_sub},
+    {Py_nb_multiply, SpectralOutput_multiply},
+    {Py_nb_true_divide, SpectralOutput_div},
+    {Py_nb_inplace_add, SpectralOutput_inplace_add},
+    {Py_nb_inplace_subtract, SpectralOutput_inplace_sub},
+    {Py_nb_inplace_multiply, SpectralOutput_inplace_multiply},
+    {Py_nb_inplace_true_divide, SpectralOutput_inplace_div},
     {0, NULL}
 };
 
-static PyType_Spec FrameDeltaType_spec =
-{
+/* Heap type specification for FrameDelta. */
+static PyType_Spec FrameDeltaType_spec = {
     "_pyo.FrameDelta_base",
-    sizeof(FrameDelta),
+    sizeof(SpectralOutput),
     0,
     Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
     FrameDeltaType_slots
 };
 
-PyTypeObject *
-PyoCreateFrameDeltaType(PyObject *module)
+PyTypeObject *PyoCreateFrameDeltaType(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &FrameDeltaType_spec, NULL);
 }
 
+/* Python ownership and native state for FrameAccumMain. */
 typedef struct
 {
-    pyo_audio_HEAD
+    PyObject_HEAD
+    PyObject *server;
+    Stream *stream;
     PyObject *input;
-    int inputSize;
-    int modebuffer[2];
-    int frameSize;
-    int overlaps;
-    int hopsize;
-    int count;
-    MYFLT **frameBuffer;
-    MYFLT *buffer_streams;
+    PyObject *input_streams;
+    asig_frame_accum dsp;
 } FrameAccumMain;
 
-static void
-FrameAccumMain_generate(FrameAccumMain *self)
+static asig_multi_output *FrameAccumMain_get_base(PyObject *object)
 {
-    int i, j, which, where;
-    MYFLT curPhase, lastPhase, diff;
-
-    MYFLT ins[self->overlaps][self->bufsize];
-
-    for (j = 0; j < self->overlaps; j++)
-    {
-        PyObject *streamobj = PYO_CALL_METHOD_RET((PyObject *)PyList_GET_ITEM(self->input, j), "_getStream", NULL);
-        MYFLT *in = Stream_getData((Stream *)streamobj);
-        Py_DECREF(streamobj);
-
-        for (i = 0; i < self->bufsize; i++)
-        {
-            ins[j][i] = in[i];
-        }
-    }
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        for (j = 0; j < self->overlaps; j++)
-        {
-            curPhase = ins[j][i];
-            which = j - 1;
-
-            if (which < 0)
-                which = self->overlaps - 1;
-
-            where = self->count - self->hopsize;
-
-            if (where < 0)
-                where += self->frameSize;
-
-            lastPhase = self->frameBuffer[which][where];
-            diff = curPhase + lastPhase;
-            self->frameBuffer[j][self->count] = diff;
-            self->buffer_streams[i + j * self->bufsize] = diff;
-        }
-
-        self->count++;
-
-        if (self->count >= self->frameSize)
-            self->count = 0;
-    }
+    return &((FrameAccumMain *)object)->dsp.base;
 }
 
-MYFLT *
-FrameAccumMain_getSamplesBuffer(FrameAccumMain *self)
+static void FrameAccumMain_compute(FrameAccumMain *self)
 {
-    return (MYFLT *)self->buffer_streams;
+    asig_frame_accum_process(&self->dsp);
 }
 
-static void
-FrameAccumMain_setProcMode(FrameAccumMain *self)
+static int FrameAccumMain_traverse(FrameAccumMain *self, visitproc visit, void *arg)
 {
-    self->proc_func_ptr = PYO_AUDIO_CALLBACK(FrameAccumMain_generate);
-}
-
-static void
-FrameAccumMain_compute_next_data_frame(FrameAccumMain *self)
-{
-    (*self->proc_func_ptr)(self);
-}
-
-static int
-FrameAccumMain_traverse(FrameAccumMain *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
     Py_VISIT(self->input);
+    Py_VISIT(self->input_streams);
+
     return 0;
 }
 
-static int
-FrameAccumMain_clear(FrameAccumMain *self)
+static int FrameAccumMain_clear(FrameAccumMain *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->input);
-    return 0;
-}
-
-static void
-FrameAccumMain_dealloc(FrameAccumMain* self)
-{
-    int i;
-    pyo_DEALLOC
-
-    for (i = 0; i < self->overlaps; i++)
+    if (self->server && self->stream)
     {
-        PyMem_RawFree(self->frameBuffer[i]);
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
     }
 
-    PyMem_RawFree(self->frameBuffer);
-    PyMem_RawFree(self->buffer_streams);
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_frame_accum_destroy(&self->dsp);
+    Py_CLEAR(self->input);
+    Py_CLEAR(self->input_streams);
+    Py_CLEAR(self->server);
+
+    return 0;
+}
+
+static void FrameAccumMain_dealloc(FrameAccumMain *self)
+{
+    pyo_GC_UNTRACK(self);
     FrameAccumMain_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-FrameAccumMain_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject *FrameAccumMain_play(FrameAccumMain *self, PyObject *args, PyObject *kwds)
 {
-    int i, j;
-    PyObject *inputtmp;
-    FrameAccumMain *self;
-    self = (FrameAccumMain *)type->tp_alloc(type, 0);
-    if (self == NULL)
-        return NULL;
+    return Asig_PlayStream(
+        (PyObject *)self,
+        self->server,
+        &self->dsp.base.stream,
+        self->dsp.base.sr,
+        self->dsp.base.bufsize,
+        args,
+        kwds,
+        0
+    );
+}
 
-    self->count = 0;
-    self->input = PyList_New(0);
+static PyObject *FrameAccumMain_stop(FrameAccumMain *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_StopStream(&self->dsp.base.stream, self->dsp.base.sr, self->dsp.base.bufsize, args, kwds);
+}
 
-    INIT_OBJECT_COMMON
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(FrameAccumMain_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(FrameAccumMain_setProcMode);
+static PyObject *FrameAccumMain_getServer(FrameAccumMain *self)
+{
+    GET_SERVER
+}
 
-    static char *kwlist[] = {"input", "framesize", "overlaps", NULL};
+static PyObject *FrameAccumMain_getStream(FrameAccumMain *self)
+{
+    GET_STREAM
+}
 
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "Oii", kwlist, &inputtmp, &self->frameSize, &self->overlaps)) {
-        Py_DECREF(self);
-        return NULL;
-    }
-
-    if (inputtmp)
+static int FrameAccumMain_set_input(FrameAccumMain *self, PyObject *value, void *closure)
+{
+    PyObject *objects = NULL, *streams = NULL;
+    const asig_stream **sources = NULL;
+    if (!value || spectral_inputs(
+        value,
+        self->dsp.overlaps,
+        self->dsp.base.bufsize,
+        &objects,
+        &streams,
+        &sources
+    ) < 0)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setInput", inputtmp);
-    }
-
-    PYO_ADD_STREAM_OR_RETURN_NULL(self);
-
-    self->hopsize = self->frameSize / self->overlaps;
-    self->frameBuffer = (MYFLT **)PyMem_RawRealloc(self->frameBuffer, self->overlaps * sizeof(MYFLT *));
-
-    for (i = 0; i < self->overlaps; i++)
-    {
-        self->frameBuffer[i] = (MYFLT *)PyMem_RawMalloc(self->frameSize * sizeof(MYFLT));
-
-        for (j = 0; j < self->frameSize; j++)
+        if (!value)
         {
-            self->frameBuffer[i][j] = 0.0;
+            PyErr_SetString(PyExc_TypeError, "Cannot delete input.");
         }
+
+        return -1;
     }
 
-    self->buffer_streams = (MYFLT *)PyMem_RawRealloc(self->buffer_streams, self->overlaps * self->bufsize * sizeof(MYFLT));
-
-    for (i = 0; i < (self->overlaps * self->bufsize); i++)
+    int result = spectral_error(asig_frame_accum_set_inputs(&self->dsp, sources));
+    PyMem_Free(sources);
+    if (result < 0)
     {
-        self->buffer_streams[i] = 0.0;
+        Py_DECREF(objects);
+        Py_DECREF(streams);
+
+        return -1;
     }
 
-    (*self->mode_func_ptr)(self);
+    Py_XSETREF(self->input, objects);
+    Py_XSETREF(self->input_streams, streams);
+
+    return 0;
+}
+
+static PyObject *FrameAccumMain_get_input(FrameAccumMain *self, void *closure)
+{
+    return PySequence_List(self->input);
+}
+
+static PyObject *FrameAccumMain_setInput(FrameAccumMain *self, PyObject *arg)
+{
+    if (FrameAccumMain_set_input(self, arg, NULL) < 0)
+    {
+        return NULL;
+    }
+
+    Py_RETURN_NONE;
+}
+
+static PyObject *FrameAccumMain_setFrameSize(FrameAccumMain *self, PyObject *arg)
+{
+    int size;
+    if (spectral_int(arg, &size) < 0 || spectral_error(asig_frame_accum_set_frame_size(&self->dsp, size)) < 0)
+    {
+        return NULL;
+    }
+
+    Py_RETURN_NONE;
+}
+
+static PyObject *FrameAccumMain_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+{
+    PyObject *input;
+    int size, overlaps;
+    /* Public constructor keywords. */
+    static char *keywords[] = {"input", "framesize", "overlaps", NULL};
+    if (!PyArg_ParseTupleAndKeywords(
+        args,
+        kwds,
+        "Oii",
+        keywords,
+        &input,
+        &size,
+        &overlaps
+    ))
+    {
+        return NULL;
+    }
+
+    FrameAccumMain *self = (FrameAccumMain *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        return NULL;
+    }
+
+    INIT_OBJECT_COMMON_DSP
+    asig_server *server = &((Server *)self->server)->dsp;
+    int frames = asig_server_get_buffer_size(server);
+    const asig_stream **sources = NULL;
+    if (spectral_inputs(input, overlaps, frames, &self->input, &self->input_streams, &sources) < 0)
+    {
+        Py_DECREF(self);
+
+        return NULL;
+    }
+
+    asig_status status = asig_frame_accum_init(
+        &self->dsp,
+        asig_server_get_sample_rate(server),
+        frames,
+        sources,
+        size,
+        overlaps,
+        NULL
+    );
+    PyMem_Free(sources);
+    if (spectral_error(status) < 0)
+    {
+        Py_DECREF(self);
+
+        return NULL;
+    }
+
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(FrameAccumMain_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    PYO_ADD_STREAM_OR_RETURN_NULL(self);
 
     return (PyObject *)self;
 }
 
-static PyObject * FrameAccumMain_getServer(FrameAccumMain* self) { GET_SERVER };
-static PyObject * FrameAccumMain_getStream(FrameAccumMain* self) { GET_STREAM };
-
-static PyObject * FrameAccumMain_play(FrameAccumMain *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * FrameAccumMain_stop(FrameAccumMain *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject *
-FrameAccumMain_setInput(FrameAccumMain *self, PyObject *arg)
-{
-    if (! PyList_Check(arg))
-    {
-        PyErr_SetString(PyExc_TypeError, "The inputs attribute must be a list.");
-        Py_RETURN_NONE;
-    }
-
-    Py_DECREF(self->input);
-
-    self->inputSize = PyList_Size(arg);
-    self->input = arg;
-    Py_INCREF(self->input);
-
-    Py_RETURN_NONE;
-}
-
-static PyObject *
-FrameAccumMain_setFrameSize(FrameAccumMain *self, PyObject *arg)
-{
-    int i, j, tmp;
-
-    if (PyLong_Check(arg))
-    {
-        tmp = PyLong_AsLong(arg);
-
-        if (isPowerOfTwo(tmp))
-        {
-            self->frameSize = tmp;
-            self->hopsize = self->frameSize / self->overlaps;
-
-            self->frameBuffer = (MYFLT **)PyMem_RawRealloc(self->frameBuffer, self->overlaps * sizeof(MYFLT *));
-
-            for (i = 0; i < self->overlaps; i++)
-            {
-                PyMem_RawFree(self->frameBuffer[i]);
-                self->frameBuffer[i] = (MYFLT *)PyMem_RawMalloc(self->frameSize * sizeof(MYFLT));
-
-                for (j = 0; j < self->frameSize; j++)
-                {
-                    self->frameBuffer[i][j] = 0.0;
-                }
-            }
-
-            self->count = 0;
-        }
-    }
-    else
-        PySys_WriteStdout("frameSize must be a power of two!\n");
-
-    Py_RETURN_NONE;
-}
-
-static PyMemberDef FrameAccumMain_members[] =
-{
-    {"server", T_OBJECT_EX, offsetof(FrameAccumMain, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(FrameAccumMain, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(FrameAccumMain, input), 0, "Phase input object."},
-    {NULL}  /* Sentinel */
+/* Native-backed properties and immutable binding identities for FrameAccumMain. */
+static PyGetSetDef FrameAccumMain_getset[] = {
+    {"input", (getter)FrameAccumMain_get_input, (setter)FrameAccumMain_set_input, NULL, NULL},
+    {NULL}
 };
 
-static PyMethodDef FrameAccumMain_methods[] =
-{
-    {"getServer", (PyCFunction)FrameAccumMain_getServer, METH_NOARGS, "Returns server object."},
-    {"_getStream", (PyCFunction)FrameAccumMain_getStream, METH_NOARGS, "Returns stream object."},
-    {"play", (PyCFunction)FrameAccumMain_play, METH_VARARGS | METH_KEYWORDS, "Starts computing without sending sound to soundcard."},
-    {"stop", (PyCFunction)FrameAccumMain_stop, METH_VARARGS | METH_KEYWORDS, "Stops computing."},
-    {"setInput", (PyCFunction)FrameAccumMain_setInput, METH_O, "Sets list of input streams."},
-    {"setFrameSize", (PyCFunction)FrameAccumMain_setFrameSize, METH_O, "Sets frame size."},
-    {NULL}  /* Sentinel */
+/* Read-only server and stream references for FrameAccumMain. */
+static PyMemberDef FrameAccumMain_members[] = {
+    {"server", T_OBJECT_EX, offsetof(FrameAccumMain, server), READONLY, "Server."},
+    {"stream", T_OBJECT_EX, offsetof(FrameAccumMain, stream), READONLY, "Stream."},
+    {NULL}
 };
 
+/* Public adapter methods for FrameAccumMain. */
+static PyMethodDef FrameAccumMain_methods[] = {
+    {"getServer", (PyCFunction)FrameAccumMain_getServer, METH_NOARGS, "getServer."},
+    {"_getStream", (PyCFunction)FrameAccumMain_getStream, METH_NOARGS, "_getStream."},
+    {"play", (PyCFunction)FrameAccumMain_play, METH_VARARGS | METH_KEYWORDS, "play."},
+    {"stop", (PyCFunction)FrameAccumMain_stop, METH_VARARGS | METH_KEYWORDS, "stop."},
+    {"setInput", (PyCFunction)FrameAccumMain_setInput, METH_O, "setInput."},
+    {"setFrameSize", (PyCFunction)FrameAccumMain_setFrameSize, METH_O, "setFrameSize."},
+    {NULL}
+};
+
+/* Python heap type slots for FrameAccumMain. */
 static PyType_Slot FrameAccumMainType_slots[] = {
-    {Py_tp_dealloc, FrameAccumMain_dealloc},
     {Py_tp_doc, "FrameAccumMain objects. Integrate the phase difference between successive frames."},
+    {Py_tp_dealloc, FrameAccumMain_dealloc},
     {Py_tp_traverse, FrameAccumMain_traverse},
     {Py_tp_clear, FrameAccumMain_clear},
     {Py_tp_methods, FrameAccumMain_methods},
     {Py_tp_members, FrameAccumMain_members},
+    {Py_tp_getset, FrameAccumMain_getset},
     {Py_tp_new, FrameAccumMain_new},
     {0, NULL}
 };
 
-static PyType_Spec FrameAccumMainType_spec =
-{
-    "_pyo.FrameAccumMain_base",
-    sizeof(FrameAccumMain),
-    0,
-    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
-    FrameAccumMainType_slots
+/* Python heap type specification for FrameAccumMain. */
+static PyType_Spec FrameAccumMainType_spec = {
+    "_pyo.FrameAccumMain_base", sizeof(FrameAccumMain), 0,
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC, FrameAccumMainType_slots
 };
 
-PyTypeObject *
-PyoCreateFrameAccumMainType(PyObject *module)
+PyTypeObject *PyoCreateFrameAccumMainType(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &FrameAccumMainType_spec, NULL);
 }
 
-/************************************************************************************************/
-/* FrameAccum streamer object */
-/************************************************************************************************/
-typedef struct
+static PyObject *FrameAccum_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
 {
-    pyo_audio_HEAD
-    FrameAccumMain *mainSplitter;
-    int modebuffer[2];
-    int chnl; // panning order
-} FrameAccum;
-
-static void FrameAccum_postprocessing_ii(FrameAccum *self) { POST_PROCESSING_II };
-static void FrameAccum_postprocessing_ai(FrameAccum *self) { POST_PROCESSING_AI };
-static void FrameAccum_postprocessing_ia(FrameAccum *self) { POST_PROCESSING_IA };
-static void FrameAccum_postprocessing_aa(FrameAccum *self) { POST_PROCESSING_AA };
-static void FrameAccum_postprocessing_ireva(FrameAccum *self) { POST_PROCESSING_IREVA };
-static void FrameAccum_postprocessing_areva(FrameAccum *self) { POST_PROCESSING_AREVA };
-static void FrameAccum_postprocessing_revai(FrameAccum *self) { POST_PROCESSING_REVAI };
-static void FrameAccum_postprocessing_revaa(FrameAccum *self) { POST_PROCESSING_REVAA };
-static void FrameAccum_postprocessing_revareva(FrameAccum *self) { POST_PROCESSING_REVAREVA };
-
-static void
-FrameAccum_setProcMode(FrameAccum *self)
-{
-    int muladdmode;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(FrameAccum_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(FrameAccum_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(FrameAccum_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(FrameAccum_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(FrameAccum_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(FrameAccum_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(FrameAccum_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(FrameAccum_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(FrameAccum_postprocessing_revareva);
-            break;
-    }
+    return SpectralOutput_new_kind(type, args, kwds, 4);
 }
 
-static void
-FrameAccum_compute_next_data_frame(FrameAccum *self)
-{
-    int i;
-    MYFLT *tmp;
-    int offset = self->chnl * self->bufsize;
-    tmp = FrameAccumMain_getSamplesBuffer((FrameAccumMain *)self->mainSplitter);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        self->data[i] = tmp[i + offset];
-    }
-
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-FrameAccum_traverse(FrameAccum *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->mainSplitter);
-    return 0;
-}
-
-static int
-FrameAccum_clear(FrameAccum *self)
-{
-    pyo_CLEAR
-    Py_CLEAR(self->mainSplitter);
-    return 0;
-}
-
-static void
-FrameAccum_dealloc(FrameAccum* self)
-{
-    pyo_DEALLOC
-    FrameAccum_clear(self);
-    Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
-}
-
-static PyObject *
-FrameAccum_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
-{
-    int i;
-    PyObject *maintmp = NULL, *multmp = NULL, *addtmp = NULL;
-    FrameAccum *self;
-    self = (FrameAccum *)type->tp_alloc(type, 0);
-    if (self == NULL)
-        return NULL;
-
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
-
-    INIT_OBJECT_COMMON
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(FrameAccum_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(FrameAccum_setProcMode);
-
-    static char *kwlist[] = {"mainSplitter", "chnl", "mul", "add", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "Oi|OO", kwlist, &maintmp, &self->chnl, &multmp, &addtmp)) {
-        Py_DECREF(self);
-        return NULL;
-    }
-
-    self->mainSplitter = (FrameAccumMain *)maintmp;
-    Py_INCREF(self->mainSplitter);
-
-    if (multmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
-    }
-
-    if (addtmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
-    }
-
-    PYO_ADD_STREAM_OR_RETURN_NULL(self);
-
-    (*self->mode_func_ptr)(self);
-
-    return (PyObject *)self;
-}
-
-static PyObject * FrameAccum_getServer(FrameAccum* self) { GET_SERVER };
-static PyObject * FrameAccum_getStream(FrameAccum* self) { GET_STREAM };
-static PyObject * FrameAccum_setMul(FrameAccum *self, PyObject *arg) { SET_MUL };
-static PyObject * FrameAccum_setAdd(FrameAccum *self, PyObject *arg) { SET_ADD };
-static PyObject * FrameAccum_setSub(FrameAccum *self, PyObject *arg) { SET_SUB };
-static PyObject * FrameAccum_setDiv(FrameAccum *self, PyObject *arg) { SET_DIV };
-
-static PyObject * FrameAccum_play(FrameAccum *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * FrameAccum_out(FrameAccum *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * FrameAccum_stop(FrameAccum *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * FrameAccum_multiply(FrameAccum *self, PyObject *arg) { MULTIPLY };
-static PyObject * FrameAccum_inplace_multiply(FrameAccum *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * FrameAccum_add(FrameAccum *self, PyObject *arg) { ADD };
-static PyObject * FrameAccum_inplace_add(FrameAccum *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * FrameAccum_sub(FrameAccum *self, PyObject *arg) { SUB };
-static PyObject * FrameAccum_inplace_sub(FrameAccum *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * FrameAccum_div(FrameAccum *self, PyObject *arg) { DIV };
-static PyObject * FrameAccum_inplace_div(FrameAccum *self, PyObject *arg) { INPLACE_DIV };
-
-static PyMemberDef FrameAccum_members[] =
-{
-    {"server", T_OBJECT_EX, offsetof(FrameAccum, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(FrameAccum, stream), 0, "Stream object."},
-    {"mul", T_OBJECT_EX, offsetof(FrameAccum, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(FrameAccum, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
+/* Methods of the migrated FrameAccum audio output. */
+static PyMethodDef FrameAccum_methods[] = {
+    {"getServer", (PyCFunction)SpectralOutput_getServer, METH_NOARGS, "Return server."},
+    {"_getStream", (PyCFunction)SpectralOutput_getStream, METH_NOARGS, "Return audio stream."},
+    {"play", (PyCFunction)SpectralOutput_play, METH_VARARGS | METH_KEYWORDS, "Start selected output."},
+    {"stop", (PyCFunction)SpectralOutput_stop, METH_VARARGS | METH_KEYWORDS, "Stop selected output."},
+    {"setMul", (PyCFunction)SpectralOutput_setMul, METH_O, "Set arithmetic parameter."},
+    {"setAdd", (PyCFunction)SpectralOutput_setAdd, METH_O, "Set arithmetic parameter."},
+    {"setSub", (PyCFunction)SpectralOutput_setSub, METH_O, "Set arithmetic parameter."},
+    {"setDiv", (PyCFunction)SpectralOutput_setDiv, METH_O, "Set arithmetic parameter."},
+    {NULL}
 };
 
-static PyMethodDef FrameAccum_methods[] =
-{
-    {"getServer", (PyCFunction)FrameAccum_getServer, METH_NOARGS, "Returns server object."},
-    {"_getStream", (PyCFunction)FrameAccum_getStream, METH_NOARGS, "Returns stream object."},
-    {"play", (PyCFunction)FrameAccum_play, METH_VARARGS | METH_KEYWORDS, "Starts computing without sending sound to soundcard."},
-    {"out", (PyCFunction)FrameAccum_out, METH_VARARGS | METH_KEYWORDS, "Starts computing and sends sound to soundcard channel speficied by argument."},
-    {"stop", (PyCFunction)FrameAccum_stop, METH_VARARGS | METH_KEYWORDS, "Stops computing."},
-    {"setMul", (PyCFunction)FrameAccum_setMul, METH_O, "Sets FrameAccum mul factor."},
-    {"setAdd", (PyCFunction)FrameAccum_setAdd, METH_O, "Sets FrameAccum add factor."},
-    {"setSub", (PyCFunction)FrameAccum_setSub, METH_O, "Sets inverse add factor."},
-    {"setDiv", (PyCFunction)FrameAccum_setDiv, METH_O, "Sets inverse mul factor."},
-    {NULL}  /* Sentinel */
-};
-
+/* Heap type slots for FrameAccum. */
 static PyType_Slot FrameAccumType_slots[] = {
-    {Py_tp_dealloc, FrameAccum_dealloc},
-    {Py_tp_doc, "FrameAccum objects. Reads one band from a FrameAccumMain object."},
-    {Py_tp_traverse, FrameAccum_traverse},
-    {Py_tp_clear, FrameAccum_clear},
+    {Py_tp_dealloc, SpectralOutput_dealloc},
+    {Py_tp_traverse, SpectralOutput_traverse},
+    {Py_tp_clear, SpectralOutput_clear},
     {Py_tp_methods, FrameAccum_methods},
-    {Py_tp_members, FrameAccum_members},
-    {Py_nb_add, FrameAccum_add},
-    {Py_nb_subtract, FrameAccum_sub},
-    {Py_nb_multiply, FrameAccum_multiply},
-    {Py_nb_true_divide, FrameAccum_div},
-    {Py_nb_inplace_add, FrameAccum_inplace_add},
-    {Py_nb_inplace_subtract, FrameAccum_inplace_sub},
-    {Py_nb_inplace_multiply, FrameAccum_inplace_multiply},
-    {Py_nb_inplace_true_divide, FrameAccum_inplace_div},
+    {Py_tp_getset, SpectralOutput_getset},
+    {Py_tp_members, SpectralOutput_members},
     {Py_tp_new, FrameAccum_new},
+    {Py_nb_add, SpectralOutput_add},
+    {Py_nb_subtract, SpectralOutput_sub},
+    {Py_nb_multiply, SpectralOutput_multiply},
+    {Py_nb_true_divide, SpectralOutput_div},
+    {Py_nb_inplace_add, SpectralOutput_inplace_add},
+    {Py_nb_inplace_subtract, SpectralOutput_inplace_sub},
+    {Py_nb_inplace_multiply, SpectralOutput_inplace_multiply},
+    {Py_nb_inplace_true_divide, SpectralOutput_inplace_div},
     {0, NULL}
 };
 
-static PyType_Spec FrameAccumType_spec =
-{
+/* Heap type specification for FrameAccum. */
+static PyType_Spec FrameAccumType_spec = {
     "_pyo.FrameAccum_base",
-    sizeof(FrameAccum),
+    sizeof(SpectralOutput),
     0,
     Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
     FrameAccumType_slots
 };
 
-PyTypeObject *
-PyoCreateFrameAccumType(PyObject *module)
+PyTypeObject *PyoCreateFrameAccumType(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &FrameAccumType_spec, NULL);
 }
 
+/* Python ownership and native state for VectralMain. */
 typedef struct
 {
-    pyo_audio_HEAD
+    PyObject_HEAD
+    PyObject *server;
+    Stream *stream;
     PyObject *input;
-    PyObject *up;
-    Stream *up_stream;
-    PyObject *down;
-    Stream *down_stream;
-    PyObject *damp;
-    Stream *damp_stream;
-    int inputSize;
-    int modebuffer[5];
-    int frameSize;
-    int overlaps;
-    int hopsize;
-    int count;
-    MYFLT **frameBuffer;
-    MYFLT *buffer_streams;
+    PyObject *input_streams;
+    AsigParameter up;
+    AsigParameter down;
+    AsigParameter damp;
+    asig_vectral dsp;
 } VectralMain;
 
-static void
-VectralMain_generate(VectralMain *self)
+static asig_multi_output *VectralMain_get_base(PyObject *object)
 {
-    int i, j, which, where, bin, halfSize;
-    MYFLT curMag, lastMag, diff, slope, up, down, damp;
-
-    halfSize = self->frameSize / 2;
-
-    if (self->modebuffer[2] == 0)
-        up = PyFloat_AS_DOUBLE(self->up);
-    else
-        up = Stream_getData((Stream *)self->up_stream)[0];
-
-    if (up < 0.001)
-        up = 0.001;
-    else if (up > 1.0)
-        up = 1.0;
-
-    up = MYPOW(up, 4.0);
-
-    if (self->modebuffer[3] == 0)
-        down = PyFloat_AS_DOUBLE(self->down);
-    else
-        down = Stream_getData((Stream *)self->down_stream)[0];
-
-    if (down < 0.001)
-        down = 0.001;
-    else if (down > 1.0)
-        down = 1.0;
-
-    down = MYPOW(down, 4.0);
-
-    if (self->modebuffer[4] == 0)
-        damp = PyFloat_AS_DOUBLE(self->damp);
-    else
-        damp = Stream_getData((Stream *)self->damp_stream)[0];
-
-    if (damp < 0.)
-        damp = 0.;
-    else if (damp > 1.0)
-        damp = 1.0;
-
-    damp = damp * 0.1 + 0.9;
-
-    MYFLT ins[self->overlaps][self->bufsize];
-
-    for (j = 0; j < self->overlaps; j++)
-    {
-        PyObject *streamobj = PYO_CALL_METHOD_RET((PyObject *)PyList_GET_ITEM(self->input, j), "_getStream", NULL);
-        MYFLT *in = Stream_getData((Stream *)streamobj);
-        Py_DECREF(streamobj);
-
-        for (i = 0; i < self->bufsize; i++)
-        {
-            ins[j][i] = in[i];
-        }
-    }
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        for (j = 0; j < self->overlaps; j++)
-        {
-            which = j - 1;
-
-            if (which < 0)
-                which = self->overlaps - 1;
-
-            where = self->count - self->hopsize;
-
-            if (where < 0)
-                where += self->frameSize;
-
-            bin = self->count - (self->hopsize * j);
-
-            if (bin < 0)
-                bin += self->frameSize;
-
-            slope = MYPOW(damp, (MYFLT)(bin % halfSize));
-            curMag = ins[j][i] * slope;
-            lastMag = self->frameBuffer[which][where];
-            diff = curMag - lastMag;
-
-            if (diff < 0.0)
-                curMag = curMag * down + lastMag * (1.0 - down);
-            else if (diff >= 0.0)
-                curMag = curMag * up + lastMag * (1.0 - up);
-
-            self->frameBuffer[j][self->count] = curMag;
-            self->buffer_streams[i + j * self->bufsize] = curMag;
-        }
-
-        self->count++;
-
-        if (self->count >= self->frameSize)
-            self->count = 0;
-    }
+    return &((VectralMain *)object)->dsp.base;
 }
 
-MYFLT *
-VectralMain_getSamplesBuffer(VectralMain *self)
+static void VectralMain_compute(VectralMain *self)
 {
-    return (MYFLT *)self->buffer_streams;
+    asig_vectral_process(&self->dsp);
 }
 
-static void
-VectralMain_setProcMode(VectralMain *self)
+static int VectralMain_traverse(VectralMain *self, visitproc visit, void *arg)
 {
-    self->proc_func_ptr = PYO_AUDIO_CALLBACK(VectralMain_generate);
-}
-
-static void
-VectralMain_compute_next_data_frame(VectralMain *self)
-{
-    (*self->proc_func_ptr)(self);
-}
-
-static int
-VectralMain_traverse(VectralMain *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
     Py_VISIT(self->input);
-    Py_VISIT(self->up);
-    Py_VISIT(self->down);
-    Py_VISIT(self->damp);
+    Py_VISIT(self->input_streams);
+    Py_VISIT(self->up.object);
+    Py_VISIT(self->up.stream);
+    Py_VISIT(self->down.object);
+    Py_VISIT(self->down.stream);
+    Py_VISIT(self->damp.object);
+    Py_VISIT(self->damp.stream);
+
     return 0;
 }
 
-static int
-VectralMain_clear(VectralMain *self)
+static int VectralMain_clear(VectralMain *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->input);
-    Py_CLEAR(self->up);
-    Py_CLEAR(self->down);
-    Py_CLEAR(self->damp);
-    return 0;
-}
-
-static void
-VectralMain_dealloc(VectralMain* self)
-{
-    int i;
-    pyo_DEALLOC
-
-    for (i = 0; i < self->overlaps; i++)
+    if (self->server && self->stream)
     {
-        PyMem_RawFree(self->frameBuffer[i]);
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
     }
 
-    PyMem_RawFree(self->frameBuffer);
-    PyMem_RawFree(self->buffer_streams);
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_vectral_destroy(&self->dsp);
+    Py_CLEAR(self->input);
+    Py_CLEAR(self->input_streams);
+    Asig_ClearParameter(&self->up);
+    Asig_ClearParameter(&self->down);
+    Asig_ClearParameter(&self->damp);
+    Py_CLEAR(self->server);
+
+    return 0;
+}
+
+static void VectralMain_dealloc(VectralMain *self)
+{
+    pyo_GC_UNTRACK(self);
     VectralMain_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-VectralMain_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject *VectralMain_play(VectralMain *self, PyObject *args, PyObject *kwds)
 {
-    int i, j;
-    PyObject *inputtmp, *uptmp = NULL, *downtmp = NULL, *damptmp = NULL;
-    VectralMain *self;
-    self = (VectralMain *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    return Asig_PlayStream(
+        (PyObject *)self,
+        self->server,
+        &self->dsp.base.stream,
+        self->dsp.base.sr,
+        self->dsp.base.bufsize,
+        args,
+        kwds,
+        0
+    );
+}
+
+static PyObject *VectralMain_stop(VectralMain *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_StopStream(&self->dsp.base.stream, self->dsp.base.sr, self->dsp.base.bufsize, args, kwds);
+}
+
+static PyObject *VectralMain_getServer(VectralMain *self)
+{
+    GET_SERVER
+}
+
+static PyObject *VectralMain_getStream(VectralMain *self)
+{
+    GET_STREAM
+}
+
+static void VectralMain_apply_up(void *object, double value, const asig_stream *source)
+{
+    spectral_error(asig_vectral_set_up(object, value, source));
+}
+
+static PyObject *VectralMain_setUp(VectralMain *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->up, VectralMain_apply_up, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *VectralMain_get_up(VectralMain *self, void *closure)
+{
+    return Asig_GetParameter(&self->up, self->dsp.up);
+}
+
+static int VectralMain_set_up(VectralMain *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete up.");
+
+        return -1;
+    }
+
+    PyObject *result = VectralMain_setUp(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void VectralMain_apply_down(void *object, double value, const asig_stream *source)
+{
+    spectral_error(asig_vectral_set_down(object, value, source));
+}
+
+static PyObject *VectralMain_setDown(VectralMain *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->down, VectralMain_apply_down, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *VectralMain_get_down(VectralMain *self, void *closure)
+{
+    return Asig_GetParameter(&self->down, self->dsp.down);
+}
+
+static int VectralMain_set_down(VectralMain *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete down.");
+
+        return -1;
+    }
+
+    PyObject *result = VectralMain_setDown(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void VectralMain_apply_damp(void *object, double value, const asig_stream *source)
+{
+    spectral_error(asig_vectral_set_damp(object, value, source));
+}
+
+static PyObject *VectralMain_setDamp(VectralMain *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->damp, VectralMain_apply_damp, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *VectralMain_get_damp(VectralMain *self, void *closure)
+{
+    return Asig_GetParameter(&self->damp, self->dsp.damp);
+}
+
+static int VectralMain_set_damp(VectralMain *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete damp.");
+
+        return -1;
+    }
+
+    PyObject *result = VectralMain_setDamp(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static int VectralMain_set_input(VectralMain *self, PyObject *value, void *closure)
+{
+    PyObject *objects = NULL, *streams = NULL;
+    const asig_stream **sources = NULL;
+    if (!value || spectral_inputs(
+        value,
+        self->dsp.overlaps,
+        self->dsp.base.bufsize,
+        &objects,
+        &streams,
+        &sources
+    ) < 0)
+    {
+        if (!value)
+        {
+            PyErr_SetString(PyExc_TypeError, "Cannot delete input.");
+        }
+
+        return -1;
+    }
+
+    int result = spectral_error(asig_vectral_set_inputs(&self->dsp, sources));
+    PyMem_Free(sources);
+    if (result < 0)
+    {
+        Py_DECREF(objects);
+        Py_DECREF(streams);
+
+        return -1;
+    }
+
+    Py_XSETREF(self->input, objects);
+    Py_XSETREF(self->input_streams, streams);
+
+    return 0;
+}
+
+static PyObject *VectralMain_get_input(VectralMain *self, void *closure)
+{
+    return PySequence_List(self->input);
+}
+
+static PyObject *VectralMain_setInput(VectralMain *self, PyObject *arg)
+{
+    if (VectralMain_set_input(self, arg, NULL) < 0)
+    {
         return NULL;
+    }
 
-    self->input = PyList_New(0);
-    self->up = PyFloat_FromDouble(1.0);
-    self->down = PyFloat_FromDouble(0.7);
-    self->damp = PyFloat_FromDouble(0.9);
-    self->count = 0;
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
-    self->modebuffer[2] = 0;
-    self->modebuffer[3] = 0;
-    self->modebuffer[4] = 0;
+    Py_RETURN_NONE;
+}
 
-    INIT_OBJECT_COMMON
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(VectralMain_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(VectralMain_setProcMode);
+static PyObject *VectralMain_setFrameSize(VectralMain *self, PyObject *arg)
+{
+    int size;
+    if (spectral_int(arg, &size) < 0 || spectral_error(asig_vectral_set_frame_size(&self->dsp, size)) < 0)
+    {
+        return NULL;
+    }
 
-    static char *kwlist[] = {"input", "frameSize", "overlaps", "up", "down", "damp", NULL};
+    Py_RETURN_NONE;
+}
 
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "Oii|OOO", kwlist, &inputtmp, &self->frameSize, &self->overlaps, &uptmp, &downtmp, &damptmp)) {
+static PyObject *VectralMain_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+{
+    PyObject *input;
+    int size, overlaps;
+    PyObject *up = NULL;
+    PyObject *down = NULL;
+    PyObject *damp = NULL;
+    /* Public constructor keywords. */
+    static char *keywords[] = {"input", "frameSize", "overlaps", "up", "down", "damp", NULL};
+    if (!PyArg_ParseTupleAndKeywords(
+        args,
+        kwds,
+        "Oii|OOO",
+        keywords,
+        &input,
+        &size,
+        &overlaps,
+        &up,
+        &down,
+        &damp
+    ))
+    {
+        return NULL;
+    }
+
+    VectralMain *self = (VectralMain *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        return NULL;
+    }
+
+    INIT_OBJECT_COMMON_DSP
+    asig_server *server = &((Server *)self->server)->dsp;
+    int frames = asig_server_get_buffer_size(server);
+    const asig_stream **sources = NULL;
+    if (spectral_inputs(input, overlaps, frames, &self->input, &self->input_streams, &sources) < 0)
+    {
         Py_DECREF(self);
+
         return NULL;
     }
 
-    if (inputtmp)
+    asig_status status = asig_vectral_init(
+        &self->dsp,
+        asig_server_get_sample_rate(server),
+        frames,
+        sources,
+        size,
+        overlaps,
+        NULL
+    );
+    PyMem_Free(sources);
+    if (spectral_error(status) < 0)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setInput", inputtmp);
+        Py_DECREF(self);
+
+        return NULL;
     }
 
-    if (uptmp)
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(VectralMain_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    if (up)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setUp", uptmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setUp", up);
     }
 
-    if (downtmp)
+    if (down)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setDown", downtmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setDown", down);
     }
 
-    if (damptmp)
+    if (damp)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setDamp", damptmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setDamp", damp);
     }
 
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
 
-    self->hopsize = self->frameSize / self->overlaps;
-    self->frameBuffer = (MYFLT **)PyMem_RawRealloc(self->frameBuffer, self->overlaps * sizeof(MYFLT *));
-
-    for (i = 0; i < self->overlaps; i++)
-    {
-        self->frameBuffer[i] = (MYFLT *)PyMem_RawMalloc(self->frameSize * sizeof(MYFLT));
-
-        for (j = 0; j < self->frameSize; j++)
-        {
-            self->frameBuffer[i][j] = 0.0;
-        }
-    }
-
-    self->buffer_streams = (MYFLT *)PyMem_RawRealloc(self->buffer_streams, self->overlaps * self->bufsize * sizeof(MYFLT));
-
-    for (i = 0; i < (self->overlaps * self->bufsize); i++)
-    {
-        self->buffer_streams[i] = 0.0;
-    }
-
-    (*self->mode_func_ptr)(self);
-
     return (PyObject *)self;
 }
 
-static PyObject * VectralMain_getServer(VectralMain* self) { GET_SERVER };
-static PyObject * VectralMain_getStream(VectralMain* self) { GET_STREAM };
-
-static PyObject * VectralMain_play(VectralMain *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * VectralMain_stop(VectralMain *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject *
-VectralMain_setInput(VectralMain *self, PyObject *arg)
-{
-    if (! PyList_Check(arg))
-    {
-        PyErr_SetString(PyExc_TypeError, "The inputs attribute must be a list.");
-        Py_RETURN_NONE;
-    }
-
-    Py_DECREF(self->input);
-
-    self->inputSize = PyList_Size(arg);
-    self->input = arg;
-    Py_INCREF(self->input);
-
-    Py_RETURN_NONE;
-}
-
-static PyObject *
-VectralMain_setFrameSize(VectralMain *self, PyObject *arg)
-{
-    int i, j, tmp;
-
-    if (PyLong_Check(arg))
-    {
-        tmp = PyLong_AsLong(arg);
-
-        if (isPowerOfTwo(tmp))
-        {
-            self->frameSize = tmp;
-            self->hopsize = self->frameSize / self->overlaps;
-
-            self->frameBuffer = (MYFLT **)PyMem_RawRealloc(self->frameBuffer, self->overlaps * sizeof(MYFLT *));
-
-            for (i = 0; i < self->overlaps; i++)
-            {
-                PyMem_RawFree(self->frameBuffer[i]);
-                self->frameBuffer[i] = (MYFLT *)PyMem_RawMalloc(self->frameSize * sizeof(MYFLT));
-
-                for (j = 0; j < self->frameSize; j++)
-                {
-                    self->frameBuffer[i][j] = 0.0;
-                }
-            }
-
-            self->count = 0;
-        }
-    }
-    else
-        PySys_WriteStdout("frameSize must be a power of two!\n");
-
-    Py_RETURN_NONE;
-}
-
-static PyObject * VectralMain_setUp(VectralMain *self, PyObject *arg) { SET_PARAM(self->up, self->up_stream, 2); }
-static PyObject * VectralMain_setDown(VectralMain *self, PyObject *arg) { SET_PARAM(self->down, self->down_stream, 3); }
-static PyObject * VectralMain_setDamp(VectralMain *self, PyObject *arg) { SET_PARAM(self->damp, self->damp_stream, 4); }
-
-static PyMemberDef VectralMain_members[] =
-{
-    {"server", T_OBJECT_EX, offsetof(VectralMain, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(VectralMain, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(VectralMain, input), 0, "Phase input object."},
-    {NULL}  /* Sentinel */
+/* Native-backed properties and immutable binding identities for VectralMain. */
+static PyGetSetDef VectralMain_getset[] = {
+    {"input", (getter)VectralMain_get_input, (setter)VectralMain_set_input, NULL, NULL},
+    {"up", (getter)VectralMain_get_up, (setter)VectralMain_set_up, NULL, NULL},
+    {"down", (getter)VectralMain_get_down, (setter)VectralMain_set_down, NULL, NULL},
+    {"damp", (getter)VectralMain_get_damp, (setter)VectralMain_set_damp, NULL, NULL},
+    {NULL}
 };
 
-static PyMethodDef VectralMain_methods[] =
-{
-    {"getServer", (PyCFunction)VectralMain_getServer, METH_NOARGS, "Returns server object."},
-    {"_getStream", (PyCFunction)VectralMain_getStream, METH_NOARGS, "Returns stream object."},
-    {"play", (PyCFunction)VectralMain_play, METH_VARARGS | METH_KEYWORDS, "Starts computing without sending sound to soundcard."},
-    {"stop", (PyCFunction)VectralMain_stop, METH_VARARGS | METH_KEYWORDS, "Stops computing."},
-    {"setInput", (PyCFunction)VectralMain_setInput, METH_O, "Sets list of input streams."},
-    {"setFrameSize", (PyCFunction)VectralMain_setFrameSize, METH_O, "Sets frame size."},
-    {"setUp", (PyCFunction)VectralMain_setUp, METH_O, "Sets clipping upward factor."},
-    {"setDown", (PyCFunction)VectralMain_setDown, METH_O, "Sets clipping downward factor."},
-    {"setDamp", (PyCFunction)VectralMain_setDamp, METH_O, "Sets high frequencies damping factor."},
-    {NULL}  /* Sentinel */
+/* Read-only server and stream references for VectralMain. */
+static PyMemberDef VectralMain_members[] = {
+    {"server", T_OBJECT_EX, offsetof(VectralMain, server), READONLY, "Server."},
+    {"stream", T_OBJECT_EX, offsetof(VectralMain, stream), READONLY, "Stream."},
+    {NULL}
 };
 
+/* Public adapter methods for VectralMain. */
+static PyMethodDef VectralMain_methods[] = {
+    {"getServer", (PyCFunction)VectralMain_getServer, METH_NOARGS, "getServer."},
+    {"_getStream", (PyCFunction)VectralMain_getStream, METH_NOARGS, "_getStream."},
+    {"play", (PyCFunction)VectralMain_play, METH_VARARGS | METH_KEYWORDS, "play."},
+    {"stop", (PyCFunction)VectralMain_stop, METH_VARARGS | METH_KEYWORDS, "stop."},
+    {"setInput", (PyCFunction)VectralMain_setInput, METH_O, "setInput."},
+    {"setFrameSize", (PyCFunction)VectralMain_setFrameSize, METH_O, "setFrameSize."},
+    {"setUp", (PyCFunction)VectralMain_setUp, METH_O, "setUp."},
+    {"setDown", (PyCFunction)VectralMain_setDown, METH_O, "setDown."},
+    {"setDamp", (PyCFunction)VectralMain_setDamp, METH_O, "setDamp."},
+    {NULL}
+};
+
+/* Python heap type slots for VectralMain. */
 static PyType_Slot VectralMainType_slots[] = {
-    {Py_tp_dealloc, VectralMain_dealloc},
     {Py_tp_doc, "VectralMain objects. Smoothing between successive magnitude FFT frames."},
+    {Py_tp_dealloc, VectralMain_dealloc},
     {Py_tp_traverse, VectralMain_traverse},
     {Py_tp_clear, VectralMain_clear},
     {Py_tp_methods, VectralMain_methods},
     {Py_tp_members, VectralMain_members},
+    {Py_tp_getset, VectralMain_getset},
     {Py_tp_new, VectralMain_new},
     {0, NULL}
 };
 
-static PyType_Spec VectralMainType_spec =
-{
-    "_pyo.VectralMain_base",
-    sizeof(VectralMain),
-    0,
-    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
-    VectralMainType_slots
+/* Python heap type specification for VectralMain. */
+static PyType_Spec VectralMainType_spec = {
+    "_pyo.VectralMain_base", sizeof(VectralMain), 0,
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC, VectralMainType_slots
 };
 
-PyTypeObject *
-PyoCreateVectralMainType(PyObject *module)
+PyTypeObject *PyoCreateVectralMainType(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &VectralMainType_spec, NULL);
 }
 
-/************************************************************************************************/
-/* Vectral streamer object */
-/************************************************************************************************/
-typedef struct
+static PyObject *Vectral_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
 {
-    pyo_audio_HEAD
-    VectralMain *mainSplitter;
-    int modebuffer[2];
-    int chnl; // panning order
-} Vectral;
-
-static void Vectral_postprocessing_ii(Vectral *self) { POST_PROCESSING_II };
-static void Vectral_postprocessing_ai(Vectral *self) { POST_PROCESSING_AI };
-static void Vectral_postprocessing_ia(Vectral *self) { POST_PROCESSING_IA };
-static void Vectral_postprocessing_aa(Vectral *self) { POST_PROCESSING_AA };
-static void Vectral_postprocessing_ireva(Vectral *self) { POST_PROCESSING_IREVA };
-static void Vectral_postprocessing_areva(Vectral *self) { POST_PROCESSING_AREVA };
-static void Vectral_postprocessing_revai(Vectral *self) { POST_PROCESSING_REVAI };
-static void Vectral_postprocessing_revaa(Vectral *self) { POST_PROCESSING_REVAA };
-static void Vectral_postprocessing_revareva(Vectral *self) { POST_PROCESSING_REVAREVA };
-
-static void
-Vectral_setProcMode(Vectral *self)
-{
-    int muladdmode;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Vectral_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Vectral_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Vectral_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Vectral_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Vectral_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Vectral_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Vectral_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Vectral_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Vectral_postprocessing_revareva);
-            break;
-    }
+    return SpectralOutput_new_kind(type, args, kwds, 5);
 }
 
-static void
-Vectral_compute_next_data_frame(Vectral *self)
-{
-    int i;
-    MYFLT *tmp;
-    int offset = self->chnl * self->bufsize;
-    tmp = VectralMain_getSamplesBuffer((VectralMain *)self->mainSplitter);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        self->data[i] = tmp[i + offset];
-    }
-
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-Vectral_traverse(Vectral *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->mainSplitter);
-    return 0;
-}
-
-static int
-Vectral_clear(Vectral *self)
-{
-    pyo_CLEAR
-    Py_CLEAR(self->mainSplitter);
-    return 0;
-}
-
-static void
-Vectral_dealloc(Vectral* self)
-{
-    pyo_DEALLOC
-    Vectral_clear(self);
-    Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
-}
-
-static PyObject *
-Vectral_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
-{
-    int i;
-    PyObject *maintmp = NULL, *multmp = NULL, *addtmp = NULL;
-    Vectral *self;
-    self = (Vectral *)type->tp_alloc(type, 0);
-    if (self == NULL)
-        return NULL;
-
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
-
-    INIT_OBJECT_COMMON
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Vectral_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(Vectral_setProcMode);
-
-    static char *kwlist[] = {"mainSplitter", "chnl", "mul", "add", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "Oi|OO", kwlist, &maintmp, &self->chnl, &multmp, &addtmp)) {
-        Py_DECREF(self);
-        return NULL;
-    }
-
-    self->mainSplitter = (VectralMain *)maintmp;
-    Py_INCREF(self->mainSplitter);
-
-    if (multmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
-    }
-
-    if (addtmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
-    }
-
-    PYO_ADD_STREAM_OR_RETURN_NULL(self);
-
-    (*self->mode_func_ptr)(self);
-
-    return (PyObject *)self;
-}
-
-static PyObject * Vectral_getServer(Vectral* self) { GET_SERVER };
-static PyObject * Vectral_getStream(Vectral* self) { GET_STREAM };
-static PyObject * Vectral_setMul(Vectral *self, PyObject *arg) { SET_MUL };
-static PyObject * Vectral_setAdd(Vectral *self, PyObject *arg) { SET_ADD };
-static PyObject * Vectral_setSub(Vectral *self, PyObject *arg) { SET_SUB };
-static PyObject * Vectral_setDiv(Vectral *self, PyObject *arg) { SET_DIV };
-
-static PyObject * Vectral_play(Vectral *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * Vectral_out(Vectral *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * Vectral_stop(Vectral *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * Vectral_multiply(Vectral *self, PyObject *arg) { MULTIPLY };
-static PyObject * Vectral_inplace_multiply(Vectral *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * Vectral_add(Vectral *self, PyObject *arg) { ADD };
-static PyObject * Vectral_inplace_add(Vectral *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * Vectral_sub(Vectral *self, PyObject *arg) { SUB };
-static PyObject * Vectral_inplace_sub(Vectral *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * Vectral_div(Vectral *self, PyObject *arg) { DIV };
-static PyObject * Vectral_inplace_div(Vectral *self, PyObject *arg) { INPLACE_DIV };
-
-static PyMemberDef Vectral_members[] =
-{
-    {"server", T_OBJECT_EX, offsetof(Vectral, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(Vectral, stream), 0, "Stream object."},
-    {"mul", T_OBJECT_EX, offsetof(Vectral, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(Vectral, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
+/* Methods of the migrated Vectral audio output. */
+static PyMethodDef Vectral_methods[] = {
+    {"getServer", (PyCFunction)SpectralOutput_getServer, METH_NOARGS, "Return server."},
+    {"_getStream", (PyCFunction)SpectralOutput_getStream, METH_NOARGS, "Return audio stream."},
+    {"play", (PyCFunction)SpectralOutput_play, METH_VARARGS | METH_KEYWORDS, "Start selected output."},
+    {"stop", (PyCFunction)SpectralOutput_stop, METH_VARARGS | METH_KEYWORDS, "Stop selected output."},
+    {"setMul", (PyCFunction)SpectralOutput_setMul, METH_O, "Set arithmetic parameter."},
+    {"setAdd", (PyCFunction)SpectralOutput_setAdd, METH_O, "Set arithmetic parameter."},
+    {"setSub", (PyCFunction)SpectralOutput_setSub, METH_O, "Set arithmetic parameter."},
+    {"setDiv", (PyCFunction)SpectralOutput_setDiv, METH_O, "Set arithmetic parameter."},
+    {NULL}
 };
 
-static PyMethodDef Vectral_methods[] =
-{
-    {"getServer", (PyCFunction)Vectral_getServer, METH_NOARGS, "Returns server object."},
-    {"_getStream", (PyCFunction)Vectral_getStream, METH_NOARGS, "Returns stream object."},
-    {"play", (PyCFunction)Vectral_play, METH_VARARGS | METH_KEYWORDS, "Starts computing without sending sound to soundcard."},
-    {"out", (PyCFunction)Vectral_out, METH_VARARGS | METH_KEYWORDS, "Starts computing and sends sound to soundcard channel speficied by argument."},
-    {"stop", (PyCFunction)Vectral_stop, METH_VARARGS | METH_KEYWORDS, "Stops computing."},
-    {"setMul", (PyCFunction)Vectral_setMul, METH_O, "Sets Vectral mul factor."},
-    {"setAdd", (PyCFunction)Vectral_setAdd, METH_O, "Sets Vectral add factor."},
-    {"setSub", (PyCFunction)Vectral_setSub, METH_O, "Sets inverse add factor."},
-    {"setDiv", (PyCFunction)Vectral_setDiv, METH_O, "Sets inverse mul factor."},
-    {NULL}  /* Sentinel */
-};
-
+/* Heap type slots for Vectral. */
 static PyType_Slot VectralType_slots[] = {
-    {Py_tp_dealloc, Vectral_dealloc},
-    {Py_tp_doc, "Vectral objects. Reads one band from a VectralMain object."},
-    {Py_tp_traverse, Vectral_traverse},
-    {Py_tp_clear, Vectral_clear},
+    {Py_tp_dealloc, SpectralOutput_dealloc},
+    {Py_tp_traverse, SpectralOutput_traverse},
+    {Py_tp_clear, SpectralOutput_clear},
     {Py_tp_methods, Vectral_methods},
-    {Py_tp_members, Vectral_members},
-    {Py_nb_add, Vectral_add},
-    {Py_nb_subtract, Vectral_sub},
-    {Py_nb_multiply, Vectral_multiply},
-    {Py_nb_true_divide, Vectral_div},
-    {Py_nb_inplace_add, Vectral_inplace_add},
-    {Py_nb_inplace_subtract, Vectral_inplace_sub},
-    {Py_nb_inplace_multiply, Vectral_inplace_multiply},
-    {Py_nb_inplace_true_divide, Vectral_inplace_div},
+    {Py_tp_getset, SpectralOutput_getset},
+    {Py_tp_members, SpectralOutput_members},
     {Py_tp_new, Vectral_new},
+    {Py_nb_add, SpectralOutput_add},
+    {Py_nb_subtract, SpectralOutput_sub},
+    {Py_nb_multiply, SpectralOutput_multiply},
+    {Py_nb_true_divide, SpectralOutput_div},
+    {Py_nb_inplace_add, SpectralOutput_inplace_add},
+    {Py_nb_inplace_subtract, SpectralOutput_inplace_sub},
+    {Py_nb_inplace_multiply, SpectralOutput_inplace_multiply},
+    {Py_nb_inplace_true_divide, SpectralOutput_inplace_div},
     {0, NULL}
 };
 
-static PyType_Spec VectralType_spec =
-{
+/* Heap type specification for Vectral. */
+static PyType_Spec VectralType_spec = {
     "_pyo.Vectral_base",
-    sizeof(Vectral),
+    sizeof(SpectralOutput),
     0,
     Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
     VectralType_slots
 };
 
-PyTypeObject *
-PyoCreateVectralType(PyObject *module)
+PyTypeObject *PyoCreateVectralType(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &VectralType_spec, NULL);
 }
 
+/* Python ownership and concrete native state for IFFTMatrix. */
 typedef struct
 {
-    pyo_audio_HEAD
-    PyObject *input;
-    Stream *input_stream;
-    PyObject *bal;
-    Stream *bal_stream;
-    char *impulse_path;
-    int chnl;
-    int size;
-    int size2;
-    int hsize;
-    int incount;
-    int num_iter;
-    int current_iter;
-    int impulse_len;
-    MYFLT *inframe;
-    MYFLT *outframe;
-    MYFLT *last_half_frame;
-    MYFLT **twiddle;
-    MYFLT *input_buffer;
-    MYFLT *output_buffer;
-    MYFLT **impulse_real;
-    MYFLT **impulse_imag;
-    MYFLT **accum_real;
-    MYFLT **accum_imag;
-    MYFLT *real;
-    MYFLT *imag;
-    int modebuffer[3];
-} CvlVerb;
+    asig_audio_HEAD
+    AsigParameter index;
+    AsigParameter phase;
+    MatrixStream * matrix;
+    asig_ifft_matrix dsp;
+} IFFTMatrix;
 
-static void
-CvlVerb_alloc_memories(CvlVerb *self)
+static void IFFTMatrix_compute(IFFTMatrix *self)
 {
-    int i, n8;
-    self->hsize = self->size / 2;
-    self->size2 = self->size * 2;
-    n8 = self->size2 >> 3;
-    self->real = (MYFLT *)PyMem_RawRealloc(self->real, self->size * sizeof(MYFLT));
-    self->imag = (MYFLT *)PyMem_RawRealloc(self->imag, self->size * sizeof(MYFLT));
-    self->inframe = (MYFLT *)PyMem_RawRealloc(self->inframe, self->size2 * sizeof(MYFLT));
-    self->outframe = (MYFLT *)PyMem_RawRealloc(self->outframe, self->size2 * sizeof(MYFLT));
-    self->last_half_frame = (MYFLT *)PyMem_RawRealloc(self->last_half_frame, self->size * sizeof(MYFLT));
-    self->input_buffer = (MYFLT *)PyMem_RawRealloc(self->input_buffer, self->size * sizeof(MYFLT));
-    self->output_buffer = (MYFLT *)PyMem_RawRealloc(self->output_buffer, self->size2 * sizeof(MYFLT));
-
-    for (i = 0; i < self->size2; i++)
-        self->inframe[i] = self->outframe[i] = self->output_buffer[i] = 0.0;
-
-    for (i = 0; i < self->size; i++)
-        self->last_half_frame[i] = self->input_buffer[i] = 0.0;
-
-    self->twiddle = (MYFLT **)PyMem_RawRealloc(self->twiddle, 4 * sizeof(MYFLT *));
-
-    for (i = 0; i < 4; i++)
-        self->twiddle[i] = (MYFLT *)PyMem_RawMalloc(n8 * sizeof(MYFLT));
-
-    fft_compute_split_twiddle(self->twiddle, self->size2);
+    asig_ifft_matrix_process(&self->dsp);
 }
 
-static void
-CvlVerb_analyse_impulse(CvlVerb *self)
+static int IFFTMatrix_traverse(IFFTMatrix *self, visitproc visit, void *arg)
 {
-    SNDFILE *sf;
-    SF_INFO info;
-    int i, j, snd_size, snd_sr, snd_chnls, num_items, num;
-    MYFLT *tmp, *tmp2, *inframe, *outframe;
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
+    Py_VISIT(self->index.object);
+    Py_VISIT(self->index.stream);
+    Py_VISIT(self->phase.object);
+    Py_VISIT(self->phase.stream);
+    Py_VISIT(self->matrix);
 
-    info.format = 0;
-    sf = sf_open(self->impulse_path, SFM_READ, &info);
-
-    if (sf == NULL)
-    {
-        PySys_WriteStdout("CvlVerb failed to open the impulse file %s.\n", self->impulse_path);
-        return;
-    }
-
-    snd_size = info.frames;
-    snd_sr = info.samplerate;
-    snd_chnls = info.channels;
-    num_items = snd_size * snd_chnls;
-
-    if (snd_sr != self->sr)
-    {
-        PySys_WriteStdout("CvlVerb warning: Impulse sampling rate does't match the sampling rate of the server.\n");
-    }
-
-    self->num_iter = (int)MYCEIL((MYFLT)snd_size / self->size);
-    self->impulse_len = self->num_iter * self->size;
-
-    tmp = (MYFLT *)PyMem_RawMalloc(num_items * sizeof(MYFLT));
-    tmp2 = (MYFLT *)PyMem_RawMalloc(self->impulse_len * sizeof(MYFLT));
-
-    sf_seek(sf, 0, SEEK_SET);
-    num = SF_READ(sf, tmp, num_items);
-    sf_close(sf);
-
-    for (i = 0; i < snd_size; i++)
-    {
-        tmp2[i] = tmp[i * snd_chnls + self->chnl];
-    }
-
-    for (i = snd_size; i < self->impulse_len; i++)
-    {
-        tmp2[i] = 0.0;
-    }
-
-    self->impulse_real = (MYFLT **)PyMem_RawRealloc(self->impulse_real, self->num_iter * sizeof(MYFLT *));
-    self->impulse_imag = (MYFLT **)PyMem_RawRealloc(self->impulse_imag, self->num_iter * sizeof(MYFLT *));
-    self->accum_real = (MYFLT **)PyMem_RawRealloc(self->accum_real, self->num_iter * sizeof(MYFLT *));
-    self->accum_imag = (MYFLT **)PyMem_RawRealloc(self->accum_imag, self->num_iter * sizeof(MYFLT *));
-
-    for (i = 0; i < self->num_iter; i++)
-    {
-        self->impulse_real[i] = (MYFLT *)PyMem_RawMalloc(self->size * sizeof(MYFLT));
-        self->impulse_imag[i] = (MYFLT *)PyMem_RawMalloc(self->size * sizeof(MYFLT));
-        self->accum_real[i] = (MYFLT *)PyMem_RawMalloc(self->size * sizeof(MYFLT));
-        self->accum_imag[i] = (MYFLT *)PyMem_RawMalloc(self->size * sizeof(MYFLT));
-
-        for (j = 0; j < self->size; j++)
-        {
-            self->accum_real[i][j] = 0.0;
-            self->accum_imag[i][j] = 0.0;
-        }
-    }
-
-    inframe = (MYFLT *)PyMem_RawMalloc(self->size2 * sizeof(MYFLT));
-    outframe = (MYFLT *)PyMem_RawMalloc(self->size2 * sizeof(MYFLT));
-
-    for (j = 0; j < self->num_iter; j++)
-    {
-        num = j * self->size;
-
-        for (i = 0; i < self->size; i++)
-        {
-            inframe[i] = tmp2[num + i];
-        }
-
-        for (i = self->size; i < self->size2; i++)
-        {
-            inframe[i] = 0.0;
-        }
-
-        realfft_split(inframe, outframe, self->size2, self->twiddle);
-        self->impulse_real[j][0] = outframe[0];
-        self->impulse_imag[j][0] = 0.0;
-
-        for (i = 1; i < self->size; i++)
-        {
-            self->impulse_real[j][i] = outframe[i];
-            self->impulse_imag[j][i] = outframe[self->size2 - i];
-        }
-    }
-
-    PyMem_RawFree(tmp);
-    PyMem_RawFree(tmp2);
-    PyMem_RawFree(inframe);
-    PyMem_RawFree(outframe);
-}
-
-static void
-CvlVerb_process_i(CvlVerb *self)
-{
-    int i, j, k;
-    MYFLT gdry;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT bal = PyFloat_AS_DOUBLE(self->bal);
-
-    if (bal < 0)
-        bal = 0.0;
-    else if (bal > 1)
-        bal = 1.0;
-
-    gdry = 1.0 - bal;
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        self->input_buffer[self->incount] = in[i];
-        self->data[i] = (self->output_buffer[self->incount] * 100 * bal) + (in[i] * gdry);
-
-        self->incount++;
-
-        if (self->incount == self->size)
-        {
-            self->incount = 0;
-
-            k = self->current_iter - 1;
-
-            if (k < 0)
-                k += self->num_iter;
-
-            for (i = 0; i < self->size; i++)
-            {
-                self->accum_real[k][i] = self->accum_imag[k][i] = 0.0;
-                self->inframe[i] = self->last_half_frame[i];
-                self->inframe[i + self->size] = self->last_half_frame[i] = self->input_buffer[i];
-            }
-
-            realfft_split(self->inframe, self->outframe, self->size2, self->twiddle);
-            self->real[0] = self->outframe[0];
-            self->imag[0] = 0.0;
-
-            for (i = 1; i < self->size; i++)
-            {
-                self->real[i] = self->outframe[i];
-                self->imag[i] = self->outframe[self->size2 - i];
-            }
-
-            for (j = 0; j < self->num_iter; j++)
-            {
-                k = self->current_iter + j;
-
-                if (k >= self->num_iter)
-                    k -= self->num_iter;
-
-                for (i = 0; i < self->size; i++)
-                {
-                    self->accum_real[k][i] += self->real[i] * self->impulse_real[j][i] - self->imag[i] * self->impulse_imag[j][i];
-                    self->accum_imag[k][i] += self->real[i] * self->impulse_imag[j][i] + self->imag[i] * self->impulse_real[j][i];
-                }
-            }
-
-            self->inframe[0] = self->accum_real[self->current_iter][0];
-            self->inframe[self->size] = 0.0;
-
-            for (i = 1; i < self->size; i++)
-            {
-                self->inframe[i] = self->accum_real[self->current_iter][i];
-                self->inframe[self->size2 - i] = self->accum_imag[self->current_iter][i];
-            }
-
-            irealfft_split(self->inframe, self->outframe, self->size2, self->twiddle);
-
-            for (i = 0; i < self->size; i++)
-            {
-                self->output_buffer[i] = self->outframe[i + self->size];
-            }
-
-            self->current_iter++;
-
-            if (self->current_iter == self->num_iter)
-                self->current_iter = 0;
-        }
-    }
-}
-
-static void
-CvlVerb_process_a(CvlVerb *self)
-{
-    int i, j, k;
-    MYFLT gwet, gdry;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT *bal = Stream_getData((Stream *)self->bal_stream);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        gwet = bal[i];
-
-        if (gwet < 0)
-            gwet = 0.0;
-        else if (gwet > 1)
-            gwet = 1.0;
-
-        gdry = 1.0 - gwet;
-        self->input_buffer[self->incount] = in[i];
-        self->data[i] = (self->output_buffer[self->incount] * 100 * gwet) + in[i] * gdry;
-
-        self->incount++;
-
-        if (self->incount == self->size)
-        {
-            self->incount = 0;
-
-            k = self->current_iter - 1;
-
-            if (k < 0)
-                k += self->num_iter;
-
-            for (i = 0; i < self->size; i++)
-            {
-                self->accum_real[k][i] = self->accum_imag[k][i] = 0.0;
-                self->inframe[i] = self->last_half_frame[i];
-                self->inframe[i + self->size] = self->last_half_frame[i] = self->input_buffer[i];
-            }
-
-            realfft_split(self->inframe, self->outframe, self->size2, self->twiddle);
-            self->real[0] = self->outframe[0];
-            self->imag[0] = 0.0;
-
-            for (i = 1; i < self->size; i++)
-            {
-                self->real[i] = self->outframe[i];
-                self->imag[i] = self->outframe[self->size2 - i];
-            }
-
-            for (j = 0; j < self->num_iter; j++)
-            {
-                k = self->current_iter + j;
-
-                if (k >= self->num_iter)
-                    k -= self->num_iter;
-
-                for (i = 0; i < self->size; i++)
-                {
-                    self->accum_real[k][i] += self->real[i] * self->impulse_real[j][i] - self->imag[i] * self->impulse_imag[j][i];
-                    self->accum_imag[k][i] += self->real[i] * self->impulse_imag[j][i] + self->imag[i] * self->impulse_real[j][i];
-                }
-            }
-
-            self->inframe[0] = self->accum_real[self->current_iter][0];
-            self->inframe[self->size] = 0.0;
-
-            for (i = 1; i < self->size; i++)
-            {
-                self->inframe[i] = self->accum_real[self->current_iter][i];
-                self->inframe[self->size2 - i] = self->accum_imag[self->current_iter][i];
-            }
-
-            irealfft_split(self->inframe, self->outframe, self->size2, self->twiddle);
-
-            for (i = 0; i < self->size; i++)
-            {
-                self->output_buffer[i] = self->outframe[i + self->size];
-            }
-
-            self->current_iter++;
-
-            if (self->current_iter == self->num_iter)
-                self->current_iter = 0;
-        }
-    }
-}
-
-static void CvlVerb_postprocessing_ii(CvlVerb *self) { POST_PROCESSING_II };
-static void CvlVerb_postprocessing_ai(CvlVerb *self) { POST_PROCESSING_AI };
-static void CvlVerb_postprocessing_ia(CvlVerb *self) { POST_PROCESSING_IA };
-static void CvlVerb_postprocessing_aa(CvlVerb *self) { POST_PROCESSING_AA };
-static void CvlVerb_postprocessing_ireva(CvlVerb *self) { POST_PROCESSING_IREVA };
-static void CvlVerb_postprocessing_areva(CvlVerb *self) { POST_PROCESSING_AREVA };
-static void CvlVerb_postprocessing_revai(CvlVerb *self) { POST_PROCESSING_REVAI };
-static void CvlVerb_postprocessing_revaa(CvlVerb *self) { POST_PROCESSING_REVAA };
-static void CvlVerb_postprocessing_revareva(CvlVerb *self) { POST_PROCESSING_REVAREVA };
-
-static void
-CvlVerb_setProcMode(CvlVerb *self)
-{
-    int procmode, muladdmode;
-    procmode = self->modebuffer[2];
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
-
-    switch (procmode)
-    {
-        case 0:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(CvlVerb_process_i);
-            break;
-
-        case 1:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(CvlVerb_process_a);
-            break;
-    }
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(CvlVerb_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(CvlVerb_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(CvlVerb_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(CvlVerb_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(CvlVerb_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(CvlVerb_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(CvlVerb_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(CvlVerb_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(CvlVerb_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-CvlVerb_compute_next_data_frame(CvlVerb *self)
-{
-    (*self->proc_func_ptr)(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-CvlVerb_traverse(CvlVerb *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->input);
-    Py_VISIT(self->bal);
     return 0;
 }
 
-static int
-CvlVerb_clear(CvlVerb *self)
+static int IFFTMatrix_clear(IFFTMatrix *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->input);
-    Py_CLEAR(self->bal);
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_ifft_matrix_destroy(&self->dsp);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Asig_ClearParameter(&self->index);
+    Asig_ClearParameter(&self->phase);
+    Py_CLEAR(self->matrix);
+    Py_CLEAR(self->server);
+
     return 0;
 }
 
-static void
-CvlVerb_dealloc(CvlVerb* self)
+static void IFFTMatrix_dealloc(IFFTMatrix *self)
 {
-    int i;
-    pyo_DEALLOC
-    PyMem_RawFree(self->inframe);
-    PyMem_RawFree(self->outframe);
-    PyMem_RawFree(self->input_buffer);
-    PyMem_RawFree(self->output_buffer);
-    PyMem_RawFree(self->last_half_frame);
-
-    for (i = 0; i < 4; i++)
-    {
-        PyMem_RawFree(self->twiddle[i]);
-    }
-
-    PyMem_RawFree(self->twiddle);
-
-    for (i = 0; i < self->num_iter; i++)
-    {
-        PyMem_RawFree(self->impulse_real[i]);
-        PyMem_RawFree(self->impulse_imag[i]);
-        PyMem_RawFree(self->accum_real[i]);
-        PyMem_RawFree(self->accum_imag[i]);
-    }
-
-    PyMem_RawFree(self->impulse_real);
-    PyMem_RawFree(self->impulse_imag);
-    PyMem_RawFree(self->accum_real);
-    PyMem_RawFree(self->accum_imag);
-    PyMem_RawFree(self->real);
-    PyMem_RawFree(self->imag);
-    CvlVerb_clear(self);
+    pyo_GC_UNTRACK(self);
+    IFFTMatrix_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-CvlVerb_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject *IFFTMatrix_getServer(IFFTMatrix *self)
 {
-    int i, k;
-    Py_ssize_t psize;
-    PyObject *inputtmp, *input_streamtmp, *baltmp = NULL, *multmp = NULL, *addtmp = NULL;
-    CvlVerb *self;
-    self = (CvlVerb *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    GET_SERVER
+}
+
+static PyObject *IFFTMatrix_getStream(IFFTMatrix *self)
+{
+    GET_STREAM
+}
+
+static PyObject *IFFTMatrix_play(IFFTMatrix *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 0);
+}
+
+static PyObject *IFFTMatrix_stop(IFFTMatrix *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Stop(&self->dsp.base, args, kwds);
+}
+
+static PyObject *IFFTMatrix_setMul(IFFTMatrix *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *IFFTMatrix_setAdd(IFFTMatrix *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *IFFTMatrix_setDiv(IFFTMatrix *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *IFFTMatrix_setSub(IFFTMatrix *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *IFFTMatrix_multiply(IFFTMatrix *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject *IFFTMatrix_add(IFFTMatrix *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject *IFFTMatrix_sub(IFFTMatrix *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject *IFFTMatrix_div(IFFTMatrix *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject *IFFTMatrix_inplace_multiply(IFFTMatrix *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject *IFFTMatrix_inplace_add(IFFTMatrix *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject *IFFTMatrix_inplace_sub(IFFTMatrix *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject *IFFTMatrix_inplace_div(IFFTMatrix *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject *IFFTMatrix_get_mul(IFFTMatrix *self, void *closure)
+{
+    (void)closure;
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int IFFTMatrix_set_mul(IFFTMatrix *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = IFFTMatrix_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+    return 0;
+}
+
+static PyObject *IFFTMatrix_get_add(IFFTMatrix *self, void *closure)
+{
+    (void)closure;
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int IFFTMatrix_set_add(IFFTMatrix *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = IFFTMatrix_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+    return 0;
+}
+
+static PyObject *IFFTMatrix_out(IFFTMatrix *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 1);
+}
+
+static PyObject *IFFTMatrix_get_index(IFFTMatrix *self, void *closure)
+{
+    return Py_NewRef(self->index.object);
+}
+
+static int IFFTMatrix_set_index(IFFTMatrix *self, PyObject *value, void *closure)
+{
+    AsigParameter replacement = {0};
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete index.");
+
+        return -1;
+    }
+
+    if (spectral_input(&replacement, value, self->dsp.base.bufsize) < 0)
+    {
+        return -1;
+    }
+
+    if (spectral_error(asig_ifft_matrix_set_inputs(&self->dsp, self->matrix->core, replacement.stream->core, self->dsp.phase)) < 0)
+    {
+        Asig_ClearParameter(&replacement);
+
+        return -1;
+    }
+
+    Asig_ClearParameter(&self->index);
+    self->index = replacement;
+
+    return 0;
+}
+
+static PyObject *IFFTMatrix_setIndex(IFFTMatrix *self, PyObject *arg)
+{
+    if (IFFTMatrix_set_index(self, arg, NULL) < 0)
+    {
         return NULL;
+    }
 
-    self->bal = PyFloat_FromDouble(0.25);
-    self->size = 1024;
-    self->chnl = 0;
-    self->incount = 0;
-    self->current_iter = 0;
-    INIT_OBJECT_COMMON
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(CvlVerb_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(CvlVerb_setProcMode);
+    Py_RETURN_NONE;
+}
 
-    static char *kwlist[] = {"input", "impulse", "bal", "size", "chnl", "mul", "add", NULL};
+static PyObject *IFFTMatrix_get_phase(IFFTMatrix *self, void *closure)
+{
+    return Py_NewRef(self->phase.object);
+}
 
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "Os#|OiiOO", kwlist, &inputtmp, &self->impulse_path, &psize, &baltmp, &self->size, &self->chnl, &multmp, &addtmp)) {
+static int IFFTMatrix_set_phase(IFFTMatrix *self, PyObject *value, void *closure)
+{
+    AsigParameter replacement = {0};
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete phase.");
+
+        return -1;
+    }
+
+    if (spectral_input(&replacement, value, self->dsp.base.bufsize) < 0)
+    {
+        return -1;
+    }
+
+    if (spectral_error(asig_ifft_matrix_set_inputs(&self->dsp, self->matrix->core, self->dsp.index, replacement.stream->core)) < 0)
+    {
+        Asig_ClearParameter(&replacement);
+
+        return -1;
+    }
+
+    Asig_ClearParameter(&self->phase);
+    self->phase = replacement;
+
+    return 0;
+}
+
+static PyObject *IFFTMatrix_setPhase(IFFTMatrix *self, PyObject *arg)
+{
+    if (IFFTMatrix_set_phase(self, arg, NULL) < 0)
+    {
+        return NULL;
+    }
+
+    Py_RETURN_NONE;
+}
+
+static PyObject *IFFTMatrix_get_matrix(IFFTMatrix *self, void *closure)
+{
+    return Py_NewRef(self->matrix);
+}
+
+static int IFFTMatrix_set_matrix(IFFTMatrix *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete matrix.");
+
+        return -1;
+    }
+
+    MatrixStream *replacement = Asig_GetMatrix(value);
+    if (!replacement)
+    {
+        return -1;
+    }
+
+    if (spectral_error(asig_ifft_matrix_set_inputs(
+        &self->dsp,
+        replacement->core,
+        self->dsp.index,
+        self->dsp.phase
+    )) < 0)
+    {
+        Py_DECREF(replacement);
+
+        return -1;
+    }
+
+    Py_SETREF(self->matrix, replacement);
+
+    return 0;
+}
+
+static PyObject *IFFTMatrix_setSize(IFFTMatrix *self, PyObject *args, PyObject *kwds)
+{
+    int size, hopsize;
+    static char *keywords[] = {"size", "hopsize", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "ii", keywords, &size, &hopsize) ||
+        spectral_error(asig_ifft_matrix_set_size(&self->dsp, size, hopsize)) < 0)
+    {
+        return NULL;
+    }
+
+    Py_RETURN_NONE;
+}
+
+static PyObject *IFFTMatrix_setWinType(IFFTMatrix *self, PyObject *arg)
+{
+    long value = PyLong_AsLong(arg);
+    if (PyErr_Occurred())
+    {
+        return NULL;
+    }
+
+    if (value < INT_MIN || value > INT_MAX)
+    {
+        PyErr_SetString(PyExc_OverflowError, "Window selector exceeds C int range.");
+        return NULL;
+    }
+
+    asig_ifft_matrix_set_window(&self->dsp, (asig_window_type)value);
+
+    Py_RETURN_NONE;
+}
+
+static PyObject *IFFTMatrix_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+{
+    PyObject *matrix, *index, *phase, *mul = NULL, *add = NULL;
+    int size = 1024, hopsize = 0, wintype = 2;
+    /* Public matrix synthesis constructor keywords. */
+    static char *keywords[] = {"matrix", "index", "phase", "size", "hopsize", "wintype", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(
+        args,
+        kwds,
+        "OOO|iiiOO",
+        keywords,
+        &matrix,
+        &index,
+        &phase,
+        &size,
+        &hopsize,
+        &wintype,
+        &mul,
+        &add
+    ))
+    {
+        return NULL;
+    }
+
+    IFFTMatrix *self = (IFFTMatrix *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        return NULL;
+    }
+
+    INIT_OBJECT_COMMON_DSP
+    asig_server *server = &((Server *)self->server)->dsp;
+    int frames = asig_server_get_buffer_size(server);
+    self->matrix = Asig_GetMatrix(matrix);
+    if (!self->matrix || spectral_input(&self->index, index, frames) < 0 ||
+        spectral_input(&self->phase, phase, frames) < 0)
+    {
         Py_DECREF(self);
+
         return NULL;
     }
 
-    if (self->size < self->bufsize)
+    asig_status status = asig_ifft_matrix_init_from_server(
+        &self->dsp,
+        server,
+        self->matrix->core,
+        self->index.stream->core,
+        self->phase.stream->core,
+        size,
+        hopsize,
+        (asig_window_type)wintype,
+        NULL
+    );
+    if (spectral_error(status) < 0)
     {
-        PySys_WriteStdout("Warning: CvlVerb size less than buffer size!\nCvlVerb size set to buffersize: %d\n", self->bufsize);
-        self->size = self->bufsize;
+        Py_DECREF(self);
+
+        return NULL;
     }
 
-    k = 1;
-
-    while (k < self->size)
-        k <<= 1;
-
-    self->size = k;
-
-    INIT_INPUT_STREAM
-
-    if (baltmp)
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(IFFTMatrix_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    if (mul)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setBal", baltmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", mul);
     }
 
-    if (multmp)
+    if (add)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
-    }
-
-    if (addtmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", add);
     }
 
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
 
-    CvlVerb_alloc_memories(self);
-    CvlVerb_analyse_impulse(self);
+    return (PyObject *)self;
+}
 
-    (*self->mode_func_ptr)(self);
+/* Native-backed properties and immutable binding identities for IFFTMatrix. */
+static PyGetSetDef IFFTMatrix_getset[] = {
+    {"matrix", (getter)IFFTMatrix_get_matrix, (setter)IFFTMatrix_set_matrix, NULL, NULL},
+    {"index", (getter)IFFTMatrix_get_index, (setter)IFFTMatrix_set_index, NULL, NULL},
+    {"phase", (getter)IFFTMatrix_get_phase, (setter)IFFTMatrix_set_phase, NULL, NULL},
+    {"mul", (getter)IFFTMatrix_get_mul, (setter)IFFTMatrix_set_mul, NULL, NULL},
+    {"add", (getter)IFFTMatrix_get_add, (setter)IFFTMatrix_set_add, NULL, NULL},
+    {NULL}
+};
+
+/* Read-only server and stream references for IFFTMatrix. */
+static PyMemberDef IFFTMatrix_members[] = {
+    {"server", T_OBJECT_EX, offsetof(IFFTMatrix, server), READONLY, "Server."},
+    {"stream", T_OBJECT_EX, offsetof(IFFTMatrix, stream), READONLY, "Stream."},
+    {NULL}
+};
+
+/* Public adapter methods for IFFTMatrix. */
+static PyMethodDef IFFTMatrix_methods[] = {
+    {"getServer", (PyCFunction)IFFTMatrix_getServer, METH_NOARGS, "getServer."},
+    {"_getStream", (PyCFunction)IFFTMatrix_getStream, METH_NOARGS, "_getStream."},
+    {"play", (PyCFunction)IFFTMatrix_play, METH_VARARGS | METH_KEYWORDS, "play."},
+    {"stop", (PyCFunction)IFFTMatrix_stop, METH_VARARGS | METH_KEYWORDS, "stop."},
+    {"out", (PyCFunction)IFFTMatrix_out, METH_VARARGS | METH_KEYWORDS, "out."},
+    {"setMul", (PyCFunction)IFFTMatrix_setMul, METH_O, "setMul."},
+    {"setAdd", (PyCFunction)IFFTMatrix_setAdd, METH_O, "setAdd."},
+    {"setDiv", (PyCFunction)IFFTMatrix_setDiv, METH_O, "setDiv."},
+    {"setSub", (PyCFunction)IFFTMatrix_setSub, METH_O, "setSub."},
+    {"setIndex", (PyCFunction)IFFTMatrix_setIndex, METH_O, "setIndex."},
+    {"setPhase", (PyCFunction)IFFTMatrix_setPhase, METH_O, "setPhase."},
+    {"setSize", (PyCFunction)IFFTMatrix_setSize, METH_VARARGS | METH_KEYWORDS, "setSize."},
+    {"setWinType", (PyCFunction)IFFTMatrix_setWinType, METH_O, "setWinType."},
+    {NULL}
+};
+
+/* Python heap type slots for IFFTMatrix. */
+static PyType_Slot IFFTMatrixType_slots[] = {
+    {Py_tp_doc, "IFFTMatrix objects. Synthesize audio from a Matrix object."},
+    {Py_tp_dealloc, IFFTMatrix_dealloc},
+    {Py_tp_traverse, IFFTMatrix_traverse},
+    {Py_tp_clear, IFFTMatrix_clear},
+    {Py_tp_methods, IFFTMatrix_methods},
+    {Py_tp_members, IFFTMatrix_members},
+    {Py_tp_getset, IFFTMatrix_getset},
+    {Py_tp_new, IFFTMatrix_new},
+    {Py_nb_multiply, IFFTMatrix_multiply},
+    {Py_nb_add, IFFTMatrix_add},
+    {Py_nb_subtract, IFFTMatrix_sub},
+    {Py_nb_true_divide, IFFTMatrix_div},
+    {Py_nb_inplace_multiply, IFFTMatrix_inplace_multiply},
+    {Py_nb_inplace_add, IFFTMatrix_inplace_add},
+    {Py_nb_inplace_subtract, IFFTMatrix_inplace_sub},
+    {Py_nb_inplace_true_divide, IFFTMatrix_inplace_div},
+    {0, NULL}
+};
+
+/* Python heap type specification for IFFTMatrix. */
+static PyType_Spec IFFTMatrixType_spec = {
+    "_pyo.IFFTMatrix_base", sizeof(IFFTMatrix), 0,
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC, IFFTMatrixType_slots
+};
+
+PyTypeObject *PyoCreateIFFTMatrixType(PyObject *module)
+{
+    return (PyTypeObject *)PyType_FromModuleAndSpec(module, &IFFTMatrixType_spec, NULL);
+}
+
+/* Python ownership and concrete native state for CvlVerb. */
+typedef struct
+{
+    asig_audio_HEAD
+    AsigParameter input;
+    AsigParameter bal;
+    asig_cvl_verb dsp;
+} CvlVerb;
+
+static void CvlVerb_compute(CvlVerb *self)
+{
+    asig_cvl_verb_process(&self->dsp);
+}
+
+static int CvlVerb_traverse(CvlVerb *self, visitproc visit, void *arg)
+{
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
+    Py_VISIT(self->input.object);
+    Py_VISIT(self->input.stream);
+    Py_VISIT(self->bal.object);
+    Py_VISIT(self->bal.stream);
+
+    return 0;
+}
+
+static int CvlVerb_clear(CvlVerb *self)
+{
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_cvl_verb_destroy(&self->dsp);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Asig_ClearParameter(&self->input);
+    Asig_ClearParameter(&self->bal);
+    Py_CLEAR(self->server);
+
+    return 0;
+}
+
+static void CvlVerb_dealloc(CvlVerb *self)
+{
+    pyo_GC_UNTRACK(self);
+    CvlVerb_clear(self);
+    Py_CLEAR(self->stream);
+    Py_TYPE(self)->tp_free((PyObject *)self);
+}
+
+static PyObject *CvlVerb_getServer(CvlVerb *self)
+{
+    GET_SERVER
+}
+
+static PyObject *CvlVerb_getStream(CvlVerb *self)
+{
+    GET_STREAM
+}
+
+static PyObject *CvlVerb_play(CvlVerb *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 0);
+}
+
+static PyObject *CvlVerb_stop(CvlVerb *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Stop(&self->dsp.base, args, kwds);
+}
+
+static PyObject *CvlVerb_setMul(CvlVerb *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *CvlVerb_setAdd(CvlVerb *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *CvlVerb_setDiv(CvlVerb *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *CvlVerb_setSub(CvlVerb *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *CvlVerb_multiply(CvlVerb *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject *CvlVerb_add(CvlVerb *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject *CvlVerb_sub(CvlVerb *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject *CvlVerb_div(CvlVerb *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject *CvlVerb_inplace_multiply(CvlVerb *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject *CvlVerb_inplace_add(CvlVerb *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject *CvlVerb_inplace_sub(CvlVerb *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject *CvlVerb_inplace_div(CvlVerb *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject *CvlVerb_get_mul(CvlVerb *self, void *closure)
+{
+    (void)closure;
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int CvlVerb_set_mul(CvlVerb *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = CvlVerb_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+    return 0;
+}
+
+static PyObject *CvlVerb_get_add(CvlVerb *self, void *closure)
+{
+    (void)closure;
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int CvlVerb_set_add(CvlVerb *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = CvlVerb_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+    return 0;
+}
+
+static void CvlVerb_apply_bal(void *object, double value, const asig_stream *source)
+{
+    spectral_error(asig_cvl_verb_set_bal(object, value, source));
+}
+
+static PyObject *CvlVerb_setBal(CvlVerb *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->bal, CvlVerb_apply_bal, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *CvlVerb_get_bal(CvlVerb *self, void *closure)
+{
+    return Asig_GetParameter(&self->bal, self->dsp.bal);
+}
+
+static int CvlVerb_set_bal(CvlVerb *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete bal.");
+
+        return -1;
+    }
+
+    PyObject *result = CvlVerb_setBal(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *CvlVerb_get_input(CvlVerb *self, void *closure)
+{
+    return Py_NewRef(self->input.object);
+}
+
+static int CvlVerb_set_input(CvlVerb *self, PyObject *value, void *closure)
+{
+    AsigParameter replacement = {0};
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete input.");
+
+        return -1;
+    }
+
+    if (spectral_input(&replacement, value, self->dsp.base.bufsize) < 0)
+    {
+        return -1;
+    }
+
+    if (spectral_error(asig_cvl_verb_set_input(&self->dsp, replacement.stream->core)) < 0)
+    {
+        Asig_ClearParameter(&replacement);
+
+        return -1;
+    }
+
+    Asig_ClearParameter(&self->input);
+    self->input = replacement;
+
+    return 0;
+}
+
+static PyObject *CvlVerb_setInput(CvlVerb *self, PyObject *arg)
+{
+    if (CvlVerb_set_input(self, arg, NULL) < 0)
+    {
+        return NULL;
+    }
+
+    Py_RETURN_NONE;
+}
+
+static PyObject *CvlVerb_out(CvlVerb *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 1);
+}
+
+static PyObject *CvlVerb_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+{
+    PyObject *input, *bal = NULL, *mul = NULL, *add = NULL;
+    const char *path;
+    Py_ssize_t path_length;
+    int size = 1024, channel = 0;
+    /* Public convolution constructor keywords. */
+    static char *keywords[] = {"input", "impulse", "bal", "size", "chnl", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(
+        args,
+        kwds,
+        "Os#|OiiOO",
+        keywords,
+        &input,
+        &path,
+        &path_length,
+        &bal,
+        &size,
+        &channel,
+        &mul,
+        &add
+    ))
+    {
+        return NULL;
+    }
+
+    CvlVerb *self = (CvlVerb *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        return NULL;
+    }
+
+    INIT_OBJECT_COMMON_DSP
+    asig_server *server = &((Server *)self->server)->dsp;
+    int frames = asig_server_get_buffer_size(server);
+    if (spectral_input(&self->input, input, frames) < 0)
+    {
+        Py_DECREF(self);
+
+        return NULL;
+    }
+
+    if (size < frames)
+    {
+        size = frames;
+    }
+
+    int rounded = 2;
+    while (rounded < size && rounded <= INT_MAX / 4)
+    {
+        rounded *= 2;
+    }
+
+    if (rounded < size || !asig_fft_size_is_valid(rounded * 2))
+    {
+        PyErr_SetString(PyExc_ValueError, "Invalid convolution partition size.");
+        Py_DECREF(self);
+
+        return NULL;
+    }
+
+    asig_soundfile_info info = {0};
+    asig_soundfile file = {0};
+    asig_status file_status = asig_soundfile_open(&file, path, ASIG_SOUNDFILE_READ, &info, NULL);
+    if (file_status != ASIG_OK)
+    {
+        PyErr_Format(PyExc_OSError, "Cannot open impulse file: %s", path);
+        Py_DECREF(self);
+
+        return NULL;
+    }
+
+    if (info.frames <= 0 || info.frames > INT_MAX - rounded || info.channels <= 0 ||
+        channel < 0 || channel >= info.channels ||
+        (uint64_t)info.frames > SIZE_MAX / sizeof(MYFLT) / (unsigned)info.channels)
+    {
+        asig_soundfile_close(&file);
+        PyErr_SetString(PyExc_ValueError, "Invalid impulse dimensions or channel.");
+        Py_DECREF(self);
+
+        return NULL;
+    }
+
+    size_t count = (size_t)info.frames * info.channels;
+    MYFLT *interleaved = PyMem_Malloc(count * sizeof(MYFLT));
+    MYFLT *impulse = PyMem_Malloc((size_t)info.frames * sizeof(MYFLT));
+    if (!interleaved || !impulse)
+    {
+        asig_soundfile_close(&file);
+        PyMem_Free(interleaved);
+        PyMem_Free(impulse);
+        PyErr_NoMemory();
+        Py_DECREF(self);
+
+        return NULL;
+    }
+
+    size_t read = 0;
+#ifdef USE_DOUBLE
+    file_status = asig_soundfile_read_double(&file, interleaved, (size_t)info.frames, &read);
+#else
+    file_status = asig_soundfile_read_float(&file, interleaved, (size_t)info.frames, &read);
+#endif // USE_DOUBLE
+    asig_status close_status = asig_soundfile_close(&file);
+    if (file_status != ASIG_OK || read != (size_t)info.frames || close_status != ASIG_OK)
+    {
+        PyMem_Free(interleaved);
+        PyMem_Free(impulse);
+        PyErr_SetString(PyExc_OSError, "Incomplete impulse file.");
+        Py_DECREF(self);
+
+        return NULL;
+    }
+
+    for (size_t i = 0; i < (size_t)info.frames; i++)
+    {
+        impulse[i] = interleaved[i * info.channels + channel];
+    }
+
+    PyMem_Free(interleaved);
+    if (info.sample_rate != asig_server_get_sample_rate(server))
+    {
+        PySys_WriteStdout("CvlVerb warning: Impulse sampling rate does't match the sampling rate of the server.\n");
+    }
+
+    asig_status status = asig_cvl_verb_init(
+        &self->dsp,
+        asig_server_get_sample_rate(server),
+        frames,
+        self->input.stream->core,
+        impulse,
+        (size_t)info.frames,
+        rounded,
+        NULL
+    );
+    PyMem_Free(impulse);
+    if (spectral_error(status) < 0)
+    {
+        Py_DECREF(self);
+
+        return NULL;
+    }
+
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(CvlVerb_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    if (bal)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setBal", bal);
+    }
+
+    if (mul)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", mul);
+    }
+
+    if (add)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", add);
+    }
+
+    PYO_ADD_STREAM_OR_RETURN_NULL(self);
 
     return (PyObject *)self;
 }
 
-static PyObject * CvlVerb_setBal(CvlVerb *self, PyObject *arg) { SET_PARAM(self->bal, self->bal_stream, 2); }
-
-static PyObject * CvlVerb_getServer(CvlVerb* self) { GET_SERVER };
-static PyObject * CvlVerb_getStream(CvlVerb* self) { GET_STREAM };
-static PyObject * CvlVerb_setMul(CvlVerb *self, PyObject *arg) { SET_MUL };
-static PyObject * CvlVerb_setAdd(CvlVerb *self, PyObject *arg) { SET_ADD };
-static PyObject * CvlVerb_setSub(CvlVerb *self, PyObject *arg) { SET_SUB };
-static PyObject * CvlVerb_setDiv(CvlVerb *self, PyObject *arg) { SET_DIV };
-
-static PyObject * CvlVerb_play(CvlVerb *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * CvlVerb_out(CvlVerb *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * CvlVerb_stop(CvlVerb *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * CvlVerb_multiply(CvlVerb *self, PyObject *arg) { MULTIPLY };
-static PyObject * CvlVerb_inplace_multiply(CvlVerb *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * CvlVerb_add(CvlVerb *self, PyObject *arg) { ADD };
-static PyObject * CvlVerb_inplace_add(CvlVerb *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * CvlVerb_sub(CvlVerb *self, PyObject *arg) { SUB };
-static PyObject * CvlVerb_inplace_sub(CvlVerb *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * CvlVerb_div(CvlVerb *self, PyObject *arg) { DIV };
-static PyObject * CvlVerb_inplace_div(CvlVerb *self, PyObject *arg) { INPLACE_DIV };
-
-
-static PyMemberDef CvlVerb_members[] =
-{
-    {"server", T_OBJECT_EX, offsetof(CvlVerb, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(CvlVerb, stream), 0, "Stream object."},
-    {"mul", T_OBJECT_EX, offsetof(CvlVerb, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(CvlVerb, add), 0, "Add factor."},
-    {"input", T_OBJECT_EX, offsetof(CvlVerb, input), 0, "Input sound object."},
-    {"bal", T_OBJECT_EX, offsetof(CvlVerb, bal), 0, "Wet/dry balance."},
-    {NULL}  /* Sentinel */
+/* Native-backed properties and immutable binding identities for CvlVerb. */
+static PyGetSetDef CvlVerb_getset[] = {
+    {"input", (getter)CvlVerb_get_input, (setter)CvlVerb_set_input, NULL, NULL},
+    {"bal", (getter)CvlVerb_get_bal, (setter)CvlVerb_set_bal, NULL, NULL},
+    {"mul", (getter)CvlVerb_get_mul, (setter)CvlVerb_set_mul, NULL, NULL},
+    {"add", (getter)CvlVerb_get_add, (setter)CvlVerb_set_add, NULL, NULL},
+    {NULL}
 };
 
-static PyMethodDef CvlVerb_methods[] =
-{
-    {"getServer", (PyCFunction)CvlVerb_getServer, METH_NOARGS, "Returns server object."},
-    {"_getStream", (PyCFunction)CvlVerb_getStream, METH_NOARGS, "Returns stream object."},
-    {"out", (PyCFunction)CvlVerb_out, METH_VARARGS | METH_KEYWORDS, "Starts computing and sends sound to soundcard channel speficied by argument."},
-    {"play", (PyCFunction)CvlVerb_play, METH_VARARGS | METH_KEYWORDS, "Starts computing without sending sound to soundcard."},
-    {"stop", (PyCFunction)CvlVerb_stop, METH_VARARGS | METH_KEYWORDS, "Stops computing."},
-    {"setBal", (PyCFunction)CvlVerb_setBal, METH_O, "Sets wet/dry balance."},
-    {"setMul", (PyCFunction)CvlVerb_setMul, METH_O, "Sets CvlVerb mul factor."},
-    {"setAdd", (PyCFunction)CvlVerb_setAdd, METH_O, "Sets CvlVerb add factor."},
-    {"setSub", (PyCFunction)CvlVerb_setSub, METH_O, "Sets CvlVerb add factor."},
-    {"setDiv", (PyCFunction)CvlVerb_setDiv, METH_O, "Sets CvlVerb mul factor."},
-    {NULL}  /* Sentinel */
+/* Read-only server and stream references for CvlVerb. */
+static PyMemberDef CvlVerb_members[] = {
+    {"server", T_OBJECT_EX, offsetof(CvlVerb, server), READONLY, "Server."},
+    {"stream", T_OBJECT_EX, offsetof(CvlVerb, stream), READONLY, "Stream."},
+    {NULL}
 };
 
+/* Public adapter methods for CvlVerb. */
+static PyMethodDef CvlVerb_methods[] = {
+    {"getServer", (PyCFunction)CvlVerb_getServer, METH_NOARGS, "getServer."},
+    {"_getStream", (PyCFunction)CvlVerb_getStream, METH_NOARGS, "_getStream."},
+    {"play", (PyCFunction)CvlVerb_play, METH_VARARGS | METH_KEYWORDS, "play."},
+    {"stop", (PyCFunction)CvlVerb_stop, METH_VARARGS | METH_KEYWORDS, "stop."},
+    {"out", (PyCFunction)CvlVerb_out, METH_VARARGS | METH_KEYWORDS, "out."},
+    {"setMul", (PyCFunction)CvlVerb_setMul, METH_O, "setMul."},
+    {"setAdd", (PyCFunction)CvlVerb_setAdd, METH_O, "setAdd."},
+    {"setDiv", (PyCFunction)CvlVerb_setDiv, METH_O, "setDiv."},
+    {"setSub", (PyCFunction)CvlVerb_setSub, METH_O, "setSub."},
+    {"setInput", (PyCFunction)CvlVerb_setInput, METH_O, "setInput."},
+    {"setBal", (PyCFunction)CvlVerb_setBal, METH_O, "setBal."},
+    {NULL}
+};
+
+/* Python heap type slots for CvlVerb. */
 static PyType_Slot CvlVerbType_slots[] = {
-    {Py_tp_dealloc, CvlVerb_dealloc},
     {Py_tp_doc, "CvlVerb objects. FFT transform."},
+    {Py_tp_dealloc, CvlVerb_dealloc},
     {Py_tp_traverse, CvlVerb_traverse},
     {Py_tp_clear, CvlVerb_clear},
     {Py_tp_methods, CvlVerb_methods},
     {Py_tp_members, CvlVerb_members},
+    {Py_tp_getset, CvlVerb_getset},
+    {Py_tp_new, CvlVerb_new},
+    {Py_nb_multiply, CvlVerb_multiply},
     {Py_nb_add, CvlVerb_add},
     {Py_nb_subtract, CvlVerb_sub},
-    {Py_nb_multiply, CvlVerb_multiply},
     {Py_nb_true_divide, CvlVerb_div},
+    {Py_nb_inplace_multiply, CvlVerb_inplace_multiply},
     {Py_nb_inplace_add, CvlVerb_inplace_add},
     {Py_nb_inplace_subtract, CvlVerb_inplace_sub},
-    {Py_nb_inplace_multiply, CvlVerb_inplace_multiply},
     {Py_nb_inplace_true_divide, CvlVerb_inplace_div},
-    {Py_tp_new, CvlVerb_new},
     {0, NULL}
 };
 
-static PyType_Spec CvlVerbType_spec =
-{
-    "_pyo.CvlVerb_base",
-    sizeof(CvlVerb),
-    0,
-    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
-    CvlVerbType_slots
+/* Python heap type specification for CvlVerb. */
+static PyType_Spec CvlVerbType_spec = {
+    "_pyo.CvlVerb_base", sizeof(CvlVerb), 0,
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC, CvlVerbType_slots
 };
 
-PyTypeObject *
-PyoCreateCvlVerbType(PyObject *module)
+PyTypeObject *PyoCreateCvlVerbType(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &CvlVerbType_spec, NULL);
 }
 
+/* Python ownership and concrete native state for Spectrum. */
 typedef struct
 {
-    pyo_audio_HEAD
-    PyObject *input;
-    Stream *input_stream;
-    int size;
-    int hsize;
-    int wintype;
-    int incount;
+    asig_audio_HEAD
+    AsigParameter input;
     int freqone;
     int freqtwo;
     int width;
     int height;
-    int fscaling; /* frequency scaling : 0 = lin, 1 = log */
-    int mscaling; /* magnitude scaling : 0 = lin, 1 = log */
+    int fscaling;
+    int mscaling;
     MYFLT gain;
-    MYFLT oneOverSr;
-    MYFLT freqPerBin;
-    MYFLT *input_buffer;
-    MYFLT *inframe;
-    MYFLT *outframe;
-    MYFLT *magnitude;
-    MYFLT *last_magnitude;
-    MYFLT *tmpmag;
-    MYFLT *window;
-    MYFLT **twiddle;
-    int allocated;
+    asig_spectrum dsp;
 } Spectrum;
 
-static void
-Spectrum_realloc_memories(Spectrum *self)
+static void Spectrum_compute(Spectrum *self)
 {
-    int i, n8;
-    self->hsize = self->size / 2;
-    n8 = self->size >> 3;
-    self->input_buffer = (MYFLT *)PyMem_RawRealloc(self->input_buffer, self->size * sizeof(MYFLT));
-    self->inframe = (MYFLT *)PyMem_RawRealloc(self->inframe, self->size * sizeof(MYFLT));
-    self->outframe = (MYFLT *)PyMem_RawRealloc(self->outframe, self->size * sizeof(MYFLT));
+    asig_spectrum_process(&self->dsp);
+}
 
-    for (i = 0; i < self->size; i++)
-        self->input_buffer[i] = self->inframe[i] = self->outframe[i] = 0.0;
+static int Spectrum_traverse(Spectrum *self, visitproc visit, void *arg)
+{
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
+    Py_VISIT(self->input.object);
+    Py_VISIT(self->input.stream);
 
-    self->magnitude = (MYFLT *)PyMem_RawRealloc(self->magnitude, self->hsize * sizeof(MYFLT));
-    self->last_magnitude = (MYFLT *)PyMem_RawRealloc(self->last_magnitude, self->hsize * sizeof(MYFLT));
-    self->tmpmag = (MYFLT *)PyMem_RawRealloc(self->tmpmag, (self->hsize + 6) * sizeof(MYFLT));
+    return 0;
+}
 
-    for (i = 0; i < self->hsize; i++)
-        self->magnitude[i] = self->last_magnitude[i] = self->tmpmag[i + 3] = 0.0;
-
-    self->twiddle = (MYFLT **)PyMem_RawRealloc(self->twiddle, 4 * sizeof(MYFLT *));
-
-    for (i = 0; i < 4; i++)
+static int Spectrum_clear(Spectrum *self)
+{
+    if (self->server && self->stream)
     {
-        if (self->allocated)
-        {
-            PyMem_RawFree(self->twiddle[i]);
-        }
-        self->twiddle[i] = (MYFLT *)PyMem_RawMalloc(n8 * sizeof(MYFLT));
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
     }
 
-    fft_compute_split_twiddle(self->twiddle, self->size);
-    self->window = (MYFLT *)PyMem_RawRealloc(self->window, self->size * sizeof(MYFLT));
-    gen_window(self->window, self->size, self->wintype);
-    self->incount = self->hsize;
-    self->freqPerBin = self->sr / self->size;
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
 
-    self->allocated = 1;
+    asig_spectrum_destroy(&self->dsp);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Asig_ClearParameter(&self->input);
+    Py_CLEAR(self->server);
+
+    return 0;
 }
 
-static MYFLT
-Spectrum_getMagnitude(Spectrum *self, MYFLT pos)
+static void Spectrum_dealloc(Spectrum *self)
 {
-    int index;
-    MYFLT frac;
-
-    if (pos <= 0.0)
-        return self->magnitude[0];
-    else if (pos >= self->hsize - 1)
-        return self->magnitude[self->hsize - 1];
-
-    index = (int)pos;
-    frac = pos - index;
-    return self->magnitude[index] + (self->magnitude[index + 1] - self->magnitude[index]) * frac;
+    pyo_GC_UNTRACK(self);
+    Spectrum_clear(self);
+    Py_CLEAR(self->stream);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-Spectrum_display(Spectrum *self)
+static PyObject *Spectrum_getServer(Spectrum *self)
 {
+    GET_SERVER
+}
+
+static PyObject *Spectrum_getStream(Spectrum *self)
+{
+    GET_STREAM
+}
+
+static PyObject *Spectrum_play(Spectrum *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 0);
+}
+
+static PyObject *Spectrum_stop(Spectrum *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Stop(&self->dsp.base, args, kwds);
+}
+
+static PyObject *Spectrum_get_input(Spectrum *self, void *closure)
+{
+    return Py_NewRef(self->input.object);
+}
+
+static int Spectrum_set_input(Spectrum *self, PyObject *value, void *closure)
+{
+    AsigParameter replacement = {0};
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete input.");
+
+        return -1;
+    }
+
+    if (spectral_input(&replacement, value, self->dsp.base.bufsize) < 0)
+    {
+        return -1;
+    }
+
+    if (spectral_error(asig_spectrum_set_input(&self->dsp, replacement.stream->core)) < 0)
+    {
+        Asig_ClearParameter(&replacement);
+
+        return -1;
+    }
+
+    Asig_ClearParameter(&self->input);
+    self->input = replacement;
+
+    return 0;
+}
+
+static PyObject *Spectrum_setInput(Spectrum *self, PyObject *arg)
+{
+    if (Spectrum_set_input(self, arg, NULL) < 0)
+    {
+        return NULL;
+    }
+
+    Py_RETURN_NONE;
+}
+
+/* Build one checked presentation tuple without exposing partially allocated objects. */
+static int spectrum_point(PyObject *points, int index, int x, int y)
+{
+    PyObject *point = Py_BuildValue("(ii)", x, y);
+    if (!point)
+    {
+        return -1;
+    }
+
+    PyList_SET_ITEM(points, index, point);
+
+    return 0;
+}
+
+/* Keep nonfinite or overflowing display coordinates outside integer conversions. */
+static int spectrum_pixel(int height, MYFLT magnitude)
+{
+    if (!isfinite(magnitude))
+    {
+        return height;
+    }
+
+    double pixel = height - trunc((double)magnitude);
+    if (pixel < INT_MIN)
+    {
+        return INT_MIN;
+    }
+
+    if (pixel > INT_MAX)
+    {
+        return INT_MAX;
+    }
+
+    return (int)pixel;
+}
+
+static PyObject *Spectrum_display(Spectrum *self)
+{
+    MYFLT frequency_per_bin = self->dsp.base.sr / self->dsp.size;
     int i, b1, b2, bins;
     MYFLT pos, step, iw, mag, h4;
     MYFLT logmin, logrange;
-    PyObject *points, *tuple;
+    PyObject *points;
 
-    b1 = (int)(self->freqone / self->freqPerBin);
-    b2 = (int)(self->freqtwo / self->freqPerBin);
+    b1 = (int)(self->freqone / frequency_per_bin);
+    b2 = (int)(self->freqtwo / frequency_per_bin);
     bins = b2 - b1;
     step = bins / (MYFLT)(self->width);
     iw = 1.0 / (MYFLT)(self->width);
     h4 = self->height * 0.75;
 
     points = PyList_New(self->width + 2);
+    if (!points)
+    {
+        return NULL;
+    }
 
-    tuple = PyTuple_New(2);
-    PyTuple_SET_ITEM(tuple, 0, PyLong_FromLong(0));
-    PyTuple_SET_ITEM(tuple, 1, PyLong_FromLong(self->height));
-    PyList_SET_ITEM(points, 0, tuple);
-    tuple = PyTuple_New(2);
-    PyTuple_SET_ITEM(tuple, 0, PyLong_FromLong(self->width));
-    PyTuple_SET_ITEM(tuple, 1, PyLong_FromLong(self->height));
-    PyList_SET_ITEM(points, self->width + 1, tuple);
+    if (spectrum_point(points, 0, 0, self->height) < 0 ||
+        spectrum_point(points, self->width + 1, self->width, self->height) < 0)
+    {
+        Py_DECREF(points);
+
+        return NULL;
+    }
 
     if (!self->fscaling && !self->mscaling)
     {
         for (i = 0; i < self->width; i++)
         {
             pos = i * step + b1;
-            tuple = PyTuple_New(2);
-            mag = (Spectrum_getMagnitude(self, pos) * self->gain * 4 * h4);
-            PyTuple_SET_ITEM(tuple, 0, PyLong_FromLong(i));
-            PyTuple_SET_ITEM(tuple, 1, PyLong_FromLong(self->height - (int)mag));
-            PyList_SET_ITEM(points, i + 1, tuple);
+            mag = (asig_spectrum_get_magnitude(&self->dsp, pos) * self->gain * 4 * h4);
+            if (spectrum_point(points, i + 1, i, spectrum_pixel(self->height, mag)) < 0)
+            {
+                Py_DECREF(points);
+
+                return NULL;
+            }
         }
     }
     else if (!self->fscaling && self->mscaling)
@@ -3811,252 +4036,70 @@ Spectrum_display(Spectrum *self)
         for (i = 0; i < self->width; i++)
         {
             pos = i * step + b1;
-            tuple = PyTuple_New(2);
-            mag = (Spectrum_getMagnitude(self, pos) * 0.7 * self->gain);
+            mag = (asig_spectrum_get_magnitude(&self->dsp, pos) * 0.7 * self->gain);
             mag = mag > 0.001 ? mag : 0.001;
             mag = (60.0 + (20.0 * MYLOG10(mag))) * 0.01666 * h4;
-            PyTuple_SET_ITEM(tuple, 0, PyLong_FromLong(i));
-            PyTuple_SET_ITEM(tuple, 1, PyLong_FromLong(self->height - (int)mag));
-            PyList_SET_ITEM(points, i + 1, tuple);
+            if (spectrum_point(points, i + 1, i, spectrum_pixel(self->height, mag)) < 0)
+            {
+                Py_DECREF(points);
+
+                return NULL;
+            }
         }
     }
     else if (self->fscaling && !self->mscaling)
     {
         if (self->freqone <= 20.0)
+        {
             self->freqone = 20.0;
+        }
 
         logmin = MYLOG10(self->freqone);
         logrange = MYLOG10(self->freqtwo) - logmin;
 
         for (i = 0; i < self->width; i++)
         {
-            pos = MYPOW(10.0, i * iw * logrange + logmin) / self->freqPerBin;
-            tuple = PyTuple_New(2);
-            mag = (Spectrum_getMagnitude(self, pos) * self->gain * 4 * h4);
-            PyTuple_SET_ITEM(tuple, 0, PyLong_FromLong(i));
-            PyTuple_SET_ITEM(tuple, 1, PyLong_FromLong(self->height - (int)mag));
-            PyList_SET_ITEM(points, i + 1, tuple);
+            pos = MYPOW(10.0, i * iw * logrange + logmin) / frequency_per_bin;
+            mag = (asig_spectrum_get_magnitude(&self->dsp, pos) * self->gain * 4 * h4);
+            if (spectrum_point(points, i + 1, i, spectrum_pixel(self->height, mag)) < 0)
+            {
+                Py_DECREF(points);
+
+                return NULL;
+            }
         }
     }
     else
     {
         if (self->freqone <= 20.0)
+        {
             self->freqone = 20.0;
+        }
 
         logmin = MYLOG10(self->freqone);
         logrange = MYLOG10(self->freqtwo) - logmin;
 
         for (i = 0; i < self->width; i++)
         {
-            pos = MYPOW(10.0, i * iw * logrange + logmin) / self->freqPerBin;
-            tuple = PyTuple_New(2);
-            mag = (Spectrum_getMagnitude(self, pos) * 0.7 * self->gain);
+            pos = MYPOW(10.0, i * iw * logrange + logmin) / frequency_per_bin;
+            mag = (asig_spectrum_get_magnitude(&self->dsp, pos) * 0.7 * self->gain);
             mag = mag > 0.001 ? mag : 0.001;
             mag = (60.0 + (20.0 * MYLOG10(mag))) * 0.01666 * self->height;
-            PyTuple_SET_ITEM(tuple, 0, PyLong_FromLong(i));
-            PyTuple_SET_ITEM(tuple, 1, PyLong_FromLong(self->height - (int)mag));
-            PyList_SET_ITEM(points, i + 1, tuple);
+            if (spectrum_point(points, i + 1, i, spectrum_pixel(self->height, mag)) < 0)
+            {
+                Py_DECREF(points);
+
+                return NULL;
+            }
         }
     }
 
     return points;
 }
 
-static void
-Spectrum_filters(Spectrum *self)
+static PyObject *Spectrum_setLowbound(Spectrum *self, PyObject *arg)
 {
-    int i, j = 0, impos = 0;
-    MYFLT tmp = 0.0;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        self->input_buffer[self->incount] = in[i];
-        self->incount++;
-
-        if (self->incount == self->size)
-        {
-            for (j = 0; j < self->size; j++)
-            {
-                self->inframe[j] = self->input_buffer[j] * self->window[j];
-            }
-
-            self->incount = self->hsize;
-            realfft_split(self->inframe, self->outframe, self->size, self->twiddle);
-            self->tmpmag[0] = self->tmpmag[1] = self->tmpmag[2] = 0.0;
-            self->tmpmag[self->hsize] = self->tmpmag[self->hsize + 1] = self->tmpmag[self->hsize + 2] = 0.0;
-            self->tmpmag[3] = MYSQRT(self->outframe[0] * self->outframe[0]);
-
-            for (j = 1; j < self->hsize; j++)
-            {
-                impos = self->size - j;
-                tmp = MYSQRT(self->outframe[j] * self->outframe[j] + self->outframe[impos] * self->outframe[impos]) * 2;
-                self->tmpmag[j + 3] = self->last_magnitude[j] = tmp + self->last_magnitude[j] * 0.5;
-            }
-
-            for (j = 0; j < self->hsize; j++)
-            {
-                tmp =   (self->tmpmag[j] + self->tmpmag[j + 6]) * 0.05 +
-                        (self->tmpmag[j + 1] + self->tmpmag[j + 5]) * 0.15 +
-                        (self->tmpmag[j + 2] + self->tmpmag[j + 4]) * 0.3 +
-                        self->tmpmag[j + 3] * 0.5;
-                self->magnitude[j] = tmp;
-                self->input_buffer[j] = self->input_buffer[j + self->hsize];
-            }
-        }
-    }
-}
-
-static void
-Spectrum_setProcMode(Spectrum *self)
-{
-    self->proc_func_ptr = PYO_AUDIO_CALLBACK(Spectrum_filters);
-}
-
-static void
-Spectrum_compute_next_data_frame(Spectrum *self)
-{
-    (*self->proc_func_ptr)(self);
-}
-
-static int
-Spectrum_traverse(Spectrum *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->input);
-    return 0;
-}
-
-static int
-Spectrum_clear(Spectrum *self)
-{
-    pyo_CLEAR
-    Py_CLEAR(self->input);
-    return 0;
-}
-
-static void
-Spectrum_dealloc(Spectrum* self)
-{
-    int i;
-    pyo_DEALLOC
-    PyMem_RawFree(self->input_buffer);
-    PyMem_RawFree(self->inframe);
-    PyMem_RawFree(self->outframe);
-    PyMem_RawFree(self->window);
-    PyMem_RawFree(self->magnitude);
-    PyMem_RawFree(self->last_magnitude);
-    PyMem_RawFree(self->tmpmag);
-
-    for (i = 0; i < 4; i++)
-    {
-        PyMem_RawFree(self->twiddle[i]);
-    }
-
-    PyMem_RawFree(self->twiddle);
-    Spectrum_clear(self);
-    Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
-}
-
-static PyObject *
-Spectrum_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
-{
-    int i, k;
-    PyObject *inputtmp, *input_streamtmp;
-    Spectrum *self;
-    self = (Spectrum *)type->tp_alloc(type, 0);
-    if (self == NULL)
-        return NULL;
-
-    self->size = 1024;
-    self->wintype = 2;
-
-    INIT_OBJECT_COMMON
-
-    self->gain = 1.0;
-    self->oneOverSr = 1.0 / self->sr;
-    self->freqone = 0.0;
-    self->freqtwo = self->sr * 0.5;
-    self->width = 500;
-    self->height = 400;
-    self->fscaling = 0;
-    self->mscaling = 1;
-    self->allocated = 0;
-
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Spectrum_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(Spectrum_setProcMode);
-
-    static char *kwlist[] = {"input", "size", "wintype", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "O|ii", kwlist, &inputtmp, &self->size, &self->wintype)) {
-        Py_DECREF(self);
-        return NULL;
-    }
-
-    INIT_INPUT_STREAM
-
-    PYO_ADD_STREAM_OR_RETURN_NULL(self);
-
-    if (!isPowerOfTwo(self->size))
-    {
-        k = 1;
-
-        while (k < self->size)
-            k *= 2;
-
-        self->size = k;
-        PySys_WriteStdout("Spectrum: size argument must be a power-of-2, using the next power-of-2 greater than size : %d\n", self->size);
-    }
-
-    Spectrum_realloc_memories(self);
-
-    (*self->mode_func_ptr)(self);
-
-    return (PyObject *)self;
-}
-
-static PyObject * Spectrum_getServer(Spectrum* self) { GET_SERVER };
-static PyObject * Spectrum_getStream(Spectrum* self) { GET_STREAM };
-static PyObject * Spectrum_play(Spectrum *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * Spectrum_stop(Spectrum *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject *
-Spectrum_setSize(Spectrum *self, PyObject *arg)
-{
-    int tmp;
-
-    if (PyLong_Check(arg))
-    {
-        tmp = PyLong_AsLong(arg);
-
-        if (isPowerOfTwo(tmp))
-        {
-            self->size = tmp;
-            Spectrum_realloc_memories(self);
-        }
-        else
-            PySys_WriteStdout("FFT size must be a power of two!\n");
-    }
-
-    Py_RETURN_NONE;
-}
-
-static PyObject *
-Spectrum_setWinType(Spectrum *self, PyObject *arg)
-{
-    if (PyLong_Check(arg))
-    {
-        self->wintype = PyLong_AsLong(arg);
-        gen_window(self->window, self->size, self->wintype);
-    }
-
-    Py_RETURN_NONE;
-}
-
-static PyObject *
-Spectrum_setLowbound(Spectrum *self, PyObject *arg)
-{
+    MYFLT frequency_per_bin = self->dsp.base.sr / self->dsp.size;
     MYFLT tmp;
 
     if (PyNumber_Check(arg))
@@ -4064,25 +4107,31 @@ Spectrum_setLowbound(Spectrum *self, PyObject *arg)
         tmp = PyFloat_AsDouble(arg);
 
         if (tmp >= 0.0 && tmp <= 0.5)
-            self->freqone = tmp * self->sr;
+        {
+            self->freqone = tmp * self->dsp.base.sr;
+        }
         else
+        {
             self->freqone = 0.0;
+        }
+
     }
     else
+    {
         self->freqone = 0.0;
+    }
 
-    return PyFloat_FromDouble(MYFLOOR(self->freqone / self->freqPerBin) * self->freqPerBin);
+    return PyFloat_FromDouble(MYFLOOR(self->freqone / frequency_per_bin) * frequency_per_bin);
 }
 
-static PyObject *
-Spectrum_getLowfreq(Spectrum *self)
+static PyObject *Spectrum_getLowfreq(Spectrum *self)
 {
     return PyFloat_FromDouble(self->freqone);
 }
 
-static PyObject *
-Spectrum_setHighbound(Spectrum *self, PyObject *arg)
+static PyObject *Spectrum_setHighbound(Spectrum *self, PyObject *arg)
 {
+    MYFLT frequency_per_bin = self->dsp.base.sr / self->dsp.size;
     MYFLT tmp;
 
     if (PyNumber_Check(arg))
@@ -4090,542 +4139,249 @@ Spectrum_setHighbound(Spectrum *self, PyObject *arg)
         tmp = PyFloat_AsDouble(arg);
 
         if (tmp >= 0.0 && tmp <= 0.5)
-            self->freqtwo = tmp * self->sr;
+        {
+            self->freqtwo = tmp * self->dsp.base.sr;
+        }
         else
-            self->freqtwo = self->sr * 0.5;
+        {
+            self->freqtwo = self->dsp.base.sr * 0.5;
+        }
+
     }
     else
-        self->freqtwo = self->sr * 0.5;
+    {
+        self->freqtwo = self->dsp.base.sr * 0.5;
+    }
 
-    return PyFloat_FromDouble(MYFLOOR(self->freqtwo / self->freqPerBin) * self->freqPerBin);
+    return PyFloat_FromDouble(MYFLOOR(self->freqtwo / frequency_per_bin) * frequency_per_bin);
 }
 
-static PyObject *
-Spectrum_getHighfreq(Spectrum *self)
+static PyObject *Spectrum_getHighfreq(Spectrum *self)
 {
     return PyFloat_FromDouble(self->freqtwo);
 }
 
-static PyObject *
-Spectrum_setWidth(Spectrum *self, PyObject *arg)
+static PyObject *Spectrum_setFscaling(Spectrum *self, PyObject *arg)
 {
     if (PyLong_Check(arg))
-        self->width = PyLong_AsLong(arg);
-
-    Py_RETURN_NONE;
-}
-
-static PyObject *
-Spectrum_setHeight(Spectrum *self, PyObject *arg)
-{
-    if (PyLong_Check(arg))
-        self->height = PyLong_AsLong(arg);
-
-    Py_RETURN_NONE;
-}
-
-static PyObject *
-Spectrum_setFscaling(Spectrum *self, PyObject *arg)
-{
-    if (PyLong_Check(arg))
+    {
         self->fscaling = PyLong_AsLong(arg);
+    }
 
     Py_RETURN_NONE;
 }
 
-static PyObject *
-Spectrum_setMscaling(Spectrum *self, PyObject *arg)
+static PyObject *Spectrum_setMscaling(Spectrum *self, PyObject *arg)
 {
     if (PyLong_Check(arg))
+    {
         self->mscaling = PyLong_AsLong(arg);
+    }
 
     Py_RETURN_NONE;
 }
 
-static PyObject *
-Spectrum_setGain(Spectrum *self, PyObject *arg)
+static PyObject *Spectrum_setGain(Spectrum *self, PyObject *arg)
 {
     if (PyNumber_Check(arg))
+    {
         self->gain = PyFloat_AsDouble(arg);
+    }
 
     Py_RETURN_NONE;
 }
 
-static PyMemberDef Spectrum_members[] =
+static PyObject *Spectrum_setWidth(Spectrum *self, PyObject *arg)
 {
-    {"server", T_OBJECT_EX, offsetof(Spectrum, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(Spectrum, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(Spectrum, input), 0, "FFT sound object."},
-    {NULL}  /* Sentinel */
-};
+    int value;
+    if (spectral_int(arg, &value) < 0)
+    {
+        return NULL;
+    }
 
-static PyMethodDef Spectrum_methods[] =
-{
-    {"getServer", (PyCFunction)Spectrum_getServer, METH_NOARGS, "Returns server object."},
-    {"_getStream", (PyCFunction)Spectrum_getStream, METH_NOARGS, "Returns stream object."},
-    {"play", (PyCFunction)Spectrum_play, METH_VARARGS | METH_KEYWORDS, "Starts computing without sending sound to soundcard."},
-    {"stop", (PyCFunction)Spectrum_stop, METH_VARARGS | METH_KEYWORDS, "Stops computing."},
-    {"setSize", (PyCFunction)Spectrum_setSize, METH_O, "Sets a new FFT size."},
-    {"setWinType", (PyCFunction)Spectrum_setWinType, METH_O, "Sets a new window."},
-    {"setLowbound", (PyCFunction)Spectrum_setLowbound, METH_O, "Sets the first frequency to display."},
-    {"setHighbound", (PyCFunction)Spectrum_setHighbound, METH_O, "Sets the last frequency to display."},
-    {"setWidth", (PyCFunction)Spectrum_setWidth, METH_O, "Sets the width of the display."},
-    {"setHeight", (PyCFunction)Spectrum_setHeight, METH_O, "Sets the height of the display."},
-    {"setFscaling", (PyCFunction)Spectrum_setFscaling, METH_O, "Sets the frequency scaling of the display."},
-    {"setMscaling", (PyCFunction)Spectrum_setMscaling, METH_O, "Sets the magnitude scaling of the display."},
-    {"setGain", (PyCFunction)Spectrum_setGain, METH_O, "Sets the magnitude gain of the display."},
-    {"display", (PyCFunction)Spectrum_display, METH_NOARGS, "Gets points to display."},
-    {"getLowfreq", (PyCFunction)Spectrum_getLowfreq, METH_NOARGS, "Returns the lowest frequency to display."},
-    {"getHighfreq", (PyCFunction)Spectrum_getHighfreq, METH_NOARGS, "Returns the highest frequency to display."},
-    {NULL}  /* Sentinel */
-};
+    if (value <= 0 || value > INT_MAX - 2)
+    {
+        PyErr_SetString(PyExc_ValueError, "Display dimensions must be positive and representable.");
 
-static PyType_Slot SpectrumType_slots[] = {
-    {Py_tp_dealloc, Spectrum_dealloc},
-    {Py_tp_doc, "Spectrum objects. FFT spectrum analyser."},
-    {Py_tp_traverse, Spectrum_traverse},
-    {Py_tp_clear, Spectrum_clear},
-    {Py_tp_methods, Spectrum_methods},
-    {Py_tp_members, Spectrum_members},
-    {Py_tp_new, Spectrum_new},
-    {0, NULL}
-};
+        return NULL;
+    }
 
-static PyType_Spec SpectrumType_spec =
-{
-    "_pyo.Spectrum_base",
-    sizeof(Spectrum),
-    0,
-    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
-    SpectrumType_slots
-};
-
-PyTypeObject *
-PyoCreateSpectrumType(PyObject *module)
-{
-    return (PyTypeObject *)PyType_FromModuleAndSpec(module, &SpectrumType_spec, NULL);
+    self->width = value;
+    Py_RETURN_NONE;
 }
 
-typedef struct
+static PyObject *Spectrum_setHeight(Spectrum *self, PyObject *arg)
 {
-    pyo_audio_HEAD
-    PyObject *matrix;
-    PyObject *index;
-    Stream *index_stream;
-    PyObject *phase;
-    Stream *phase_stream;
+    int value;
+    if (spectral_int(arg, &value) < 0)
+    {
+        return NULL;
+    }
+
+    if (value <= 0 || value > INT_MAX - 2)
+    {
+        PyErr_SetString(PyExc_ValueError, "Display dimensions must be positive and representable.");
+
+        return NULL;
+    }
+
+    self->height = value;
+    Py_RETURN_NONE;
+}
+
+static PyObject *Spectrum_setSize(Spectrum *self, PyObject *arg)
+{
     int size;
-    int hsize;
-    int hopsize;
-    int wintype;
-    int incount;
-    MYFLT *inframe;
-    MYFLT *outframe;
-    MYFLT *window;
-    MYFLT **twiddle;
-    int modebuffer[2];
-} IFFTMatrix;
-
-static void
-IFFTMatrix_realloc_memories(IFFTMatrix *self)
-{
-    int i, n8;
-    self->hsize = self->size / 2;
-    n8 = self->size >> 3;
-    self->inframe = (MYFLT *)PyMem_RawRealloc(self->inframe, self->size * sizeof(MYFLT));
-    self->outframe = (MYFLT *)PyMem_RawRealloc(self->outframe, self->size * sizeof(MYFLT));
-
-    for (i = 0; i < self->size; i++)
-        self->inframe[i] = self->outframe[i] = 0.0;
-
-    self->twiddle = (MYFLT **)PyMem_RawRealloc(self->twiddle, 4 * sizeof(MYFLT *));
-
-    for (i = 0; i < 4; i++)
-        self->twiddle[i] = (MYFLT *)PyMem_RawMalloc(n8 * sizeof(MYFLT));
-
-    fft_compute_split_twiddle(self->twiddle, self->size);
-    self->window = (MYFLT *)PyMem_RawRealloc(self->window, self->size * sizeof(MYFLT));
-    gen_window(self->window, self->size, self->wintype);
-    self->incount = -self->hopsize;
-}
-
-static void
-IFFTMatrix_filters(IFFTMatrix *self)
-{
-    int i;
-    MYFLT data, amp, phase, real, imag, pos;
-
-    MYFLT *ind = Stream_getData((Stream *)self->index_stream);
-    MYFLT *ph = Stream_getData((Stream *)self->phase_stream);
-
-    int yWidth = MatrixStream_getHeight((MatrixStream *)self->matrix);
-    MYFLT yScaling = (MYFLT)yWidth / self->hsize;
-
-    for (i = 0; i < self->bufsize; i++)
+    if (spectral_int(arg, &size) < 0 || spectral_error(asig_spectrum_set_size(&self->dsp, size)) < 0)
     {
-        if (self->incount >= 0)
-        {
-            if (self->incount < self->hsize)
-            {
-                pos = 1.0 - MYSQRT((MYFLT)self->incount * yScaling / yWidth);
-                amp = MatrixStream_getInterpPointFromPos((MatrixStream *)self->matrix, ind[i], pos) * 0.5 + 0.5;
-                phase = ph[i] * PI;
-                real = amp * MYCOS(phase);
-                imag = amp * MYSIN(phase);
-                self->inframe[self->incount] = real;
-
-                if (self->incount)
-                    self->inframe[self->size - self->incount] = imag;
-            }
-            else if (self->incount == self->hsize)
-            {
-                self->inframe[self->incount] = self->inframe[0];
-            }
-
-            data = self->outframe[self->incount] * self->window[self->incount] / self->hsize;
-            self->data[i] = data;
-        }
-
-        self->incount++;
-
-        if (self->incount >= self->size)
-        {
-            self->incount -= self->size;
-            irealfft_split(self->inframe, self->outframe, self->size, self->twiddle);
-        }
-    }
-}
-
-static void IFFTMatrix_postprocessing_ii(IFFTMatrix *self) { POST_PROCESSING_II };
-static void IFFTMatrix_postprocessing_ai(IFFTMatrix *self) { POST_PROCESSING_AI };
-static void IFFTMatrix_postprocessing_ia(IFFTMatrix *self) { POST_PROCESSING_IA };
-static void IFFTMatrix_postprocessing_aa(IFFTMatrix *self) { POST_PROCESSING_AA };
-static void IFFTMatrix_postprocessing_ireva(IFFTMatrix *self) { POST_PROCESSING_IREVA };
-static void IFFTMatrix_postprocessing_areva(IFFTMatrix *self) { POST_PROCESSING_AREVA };
-static void IFFTMatrix_postprocessing_revai(IFFTMatrix *self) { POST_PROCESSING_REVAI };
-static void IFFTMatrix_postprocessing_revaa(IFFTMatrix *self) { POST_PROCESSING_REVAA };
-static void IFFTMatrix_postprocessing_revareva(IFFTMatrix *self) { POST_PROCESSING_REVAREVA };
-
-static void
-IFFTMatrix_setProcMode(IFFTMatrix *self)
-{
-    int muladdmode;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
-
-    self->proc_func_ptr = PYO_AUDIO_CALLBACK(IFFTMatrix_filters);
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(IFFTMatrix_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(IFFTMatrix_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(IFFTMatrix_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(IFFTMatrix_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(IFFTMatrix_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(IFFTMatrix_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(IFFTMatrix_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(IFFTMatrix_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(IFFTMatrix_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-IFFTMatrix_compute_next_data_frame(IFFTMatrix *self)
-{
-    (*self->proc_func_ptr)(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-IFFTMatrix_traverse(IFFTMatrix *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->matrix);
-    Py_VISIT(self->index);
-    Py_VISIT(self->phase);
-    return 0;
-}
-
-static int
-IFFTMatrix_clear(IFFTMatrix *self)
-{
-    pyo_CLEAR
-    Py_CLEAR(self->matrix);
-    Py_CLEAR(self->index);
-    Py_CLEAR(self->phase);
-    return 0;
-}
-
-static void
-IFFTMatrix_dealloc(IFFTMatrix* self)
-{
-    int i;
-    pyo_DEALLOC
-    PyMem_RawFree(self->inframe);
-    PyMem_RawFree(self->outframe);
-    PyMem_RawFree(self->window);
-
-    for (i = 0; i < 4; i++)
-    {
-        PyMem_RawFree(self->twiddle[i]);
-    }
-
-    PyMem_RawFree(self->twiddle);
-    IFFTMatrix_clear(self);
-    Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
-}
-
-static PyObject *
-IFFTMatrix_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
-{
-    int i;
-    PyObject *matrixtmp, *indextmp, *phasetmp, *multmp = NULL, *addtmp = NULL;
-    IFFTMatrix *self;
-    self = (IFFTMatrix *)type->tp_alloc(type, 0);
-    if (self == NULL)
         return NULL;
+    }
 
-    self->index = PyFloat_FromDouble(0.0);
-    self->phase = PyFloat_FromDouble(0.0);
+    Py_RETURN_NONE;
+}
 
-    self->size = 1024;
-    self->wintype = 2;
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
+static PyObject *Spectrum_setWinType(Spectrum *self, PyObject *arg)
+{
+    int window;
+    if (spectral_int(arg, &window) < 0 ||
+        spectral_error(asig_spectrum_set_window(&self->dsp, (asig_window_type)window)) < 0)
+    {
+        return NULL;
+    }
 
-    INIT_OBJECT_COMMON
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(IFFTMatrix_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(IFFTMatrix_setProcMode);
+    Py_RETURN_NONE;
+}
 
-    static char *kwlist[] = {"matrix", "index", "phase", "size", "hopsize", "wintype", "mul", "add", NULL};
+static PyObject *Spectrum_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+{
+    PyObject *input;
+    int size = 1024, wintype = 2;
+    /* Public spectrum constructor keywords. */
+    static char *keywords[] = {"input", "size", "wintype", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "O|ii", keywords, &input, &size, &wintype))
+    {
+        return NULL;
+    }
 
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "OOO|iiiOO", kwlist, &matrixtmp, &indextmp, &phasetmp, &self->size, &self->hopsize, &self->wintype, &multmp, &addtmp)) {
+    if (size < 2)
+    {
+        PyErr_SetString(PyExc_ValueError, "Spectrum size must be at least two.");
+
+        return NULL;
+    }
+
+    int rounded = 2;
+    while (rounded < size && rounded <= INT_MAX / 2)
+    {
+        rounded *= 2;
+    }
+
+    if (rounded < size || !asig_fft_size_is_valid(rounded))
+    {
+        PyErr_SetString(PyExc_ValueError, "Invalid spectrum size.");
+
+        return NULL;
+    }
+
+    Spectrum *self = (Spectrum *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        return NULL;
+    }
+
+    INIT_OBJECT_COMMON_DSP
+    asig_server *server = &((Server *)self->server)->dsp;
+    int frames = asig_server_get_buffer_size(server);
+    if (spectral_input(&self->input, input, frames) < 0)
+    {
         Py_DECREF(self);
+
         return NULL;
     }
 
-    if ( PyObject_HasAttrString((PyObject *)matrixtmp, "getMatrixStream") == 0 )
+    asig_status status = asig_spectrum_init(
+        &self->dsp,
+        asig_server_get_sample_rate(server),
+        frames,
+        self->input.stream->core,
+        rounded,
+        (asig_window_type)wintype,
+        NULL
+    );
+    if (spectral_error(status) < 0)
     {
-        PyErr_SetString(PyExc_TypeError, "\"matrix\" argument of IFFTMatrix must be a PyoMatrixObject.\n");
-        Py_RETURN_NONE;
+        Py_DECREF(self);
+
+        return NULL;
     }
 
-    self->matrix = PYO_CALL_METHOD_RET((PyObject *)matrixtmp, "getMatrixStream", "");
-
-    if (indextmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setIndex", indextmp);
-    }
-
-    if (phasetmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setPhase", phasetmp);
-    }
-
-    if (multmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
-    }
-
-    if (addtmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
-    }
-
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Spectrum_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    self->gain = 1.0;
+    self->freqtwo = self->dsp.base.sr * 0.5;
+    self->width = 500;
+    self->height = 400;
+    self->mscaling = 1;
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
-
-    IFFTMatrix_realloc_memories(self);
-
-    (*self->mode_func_ptr)(self);
 
     return (PyObject *)self;
 }
 
-static PyObject * IFFTMatrix_getServer(IFFTMatrix* self) { GET_SERVER };
-static PyObject * IFFTMatrix_getStream(IFFTMatrix* self) { GET_STREAM };
-static PyObject * IFFTMatrix_setMul(IFFTMatrix *self, PyObject *arg) { SET_MUL };
-static PyObject * IFFTMatrix_setAdd(IFFTMatrix *self, PyObject *arg) { SET_ADD };
-static PyObject * IFFTMatrix_setSub(IFFTMatrix *self, PyObject *arg) { SET_SUB };
-static PyObject * IFFTMatrix_setDiv(IFFTMatrix *self, PyObject *arg) { SET_DIV };
-
-static PyObject * IFFTMatrix_play(IFFTMatrix *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * IFFTMatrix_out(IFFTMatrix *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * IFFTMatrix_stop(IFFTMatrix *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * IFFTMatrix_multiply(IFFTMatrix *self, PyObject *arg) { MULTIPLY };
-static PyObject * IFFTMatrix_inplace_multiply(IFFTMatrix *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * IFFTMatrix_add(IFFTMatrix *self, PyObject *arg) { ADD };
-static PyObject * IFFTMatrix_inplace_add(IFFTMatrix *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * IFFTMatrix_sub(IFFTMatrix *self, PyObject *arg) { SUB };
-static PyObject * IFFTMatrix_inplace_sub(IFFTMatrix *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * IFFTMatrix_div(IFFTMatrix *self, PyObject *arg) { DIV };
-static PyObject * IFFTMatrix_inplace_div(IFFTMatrix *self, PyObject *arg) { INPLACE_DIV };
-
-static PyObject * IFFTMatrix_setIndex(IFFTMatrix *self, PyObject *arg)
-{
-    ASSERT_ARG_NOT_NULL
-
-    if (PyObject_HasAttrString((PyObject *)arg, "server") == 0)
-    {
-        PyErr_SetString(PyExc_TypeError, "\"index\" attribute of IFFTMatrix must be a PyoObject.\n");
-        Py_RETURN_NONE;
-    }
-
-    Py_DECREF(self->index);
-
-    self->index = arg;
-    Py_INCREF(self->index);
-    PyObject *streamtmp = PYO_CALL_METHOD_RET((PyObject *)self->index, "_getStream", NULL);
-    self->index_stream = (Stream *)streamtmp;
-    Py_INCREF(self->index_stream);
-
-    Py_RETURN_NONE;
-}
-
-static PyObject *
-IFFTMatrix_setPhase(IFFTMatrix *self, PyObject *arg)
-{
-    ASSERT_ARG_NOT_NULL
-
-    if (PyObject_HasAttrString((PyObject *)arg, "server") == 0)
-    {
-        PyErr_SetString(PyExc_TypeError, "\"phase\" attribute of IFFTMatrix must be a PyoObject.\n");
-        Py_RETURN_NONE;
-    }
-
-    Py_DECREF(self->phase);
-
-    self->phase = arg;
-    Py_INCREF(self->phase);
-    PyObject *streamtmp = PYO_CALL_METHOD_RET((PyObject *)self->phase, "_getStream", NULL);
-    self->phase_stream = (Stream *)streamtmp;
-    Py_INCREF(self->phase_stream);
-
-    Py_RETURN_NONE;
-}
-
-static PyObject *
-IFFTMatrix_setSize(IFFTMatrix *self, PyObject *args, PyObject *kwds)
-{
-    int size, hopsize;
-
-    static char *kwlist[] = {"size", "hopsize", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "ii", kwlist, &size, &hopsize))
-    {
-        Py_RETURN_NONE;
-    }
-
-    if (isPowerOfTwo(size))
-    {
-        self->size = size;
-        self->hopsize = hopsize;
-        IFFTMatrix_realloc_memories(self);
-    }
-    else
-        PySys_WriteStdout("IFFTMatrix size must be a power of two!\n");
-
-    Py_RETURN_NONE;
-}
-
-static PyObject *
-IFFTMatrix_setWinType(IFFTMatrix *self, PyObject *arg)
-{
-    if (PyLong_Check(arg))
-    {
-        self->wintype = PyLong_AsLong(arg);
-        gen_window(self->window, self->size, self->wintype);
-    }
-
-    Py_RETURN_NONE;
-}
-
-static PyMemberDef IFFTMatrix_members[] =
-{
-    {"server", T_OBJECT_EX, offsetof(IFFTMatrix, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(IFFTMatrix, stream), 0, "Stream object."},
-    {"matrix", T_OBJECT_EX, offsetof(IFFTMatrix, matrix), 0, "Matrix to read."},
-    {"index", T_OBJECT_EX, offsetof(IFFTMatrix, index), 0, "Reading position."},
-    {"phase", T_OBJECT_EX, offsetof(IFFTMatrix, phase), 0, "Instantaneous phase value."},
-    {"mul", T_OBJECT_EX, offsetof(IFFTMatrix, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(IFFTMatrix, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
+/* Native-backed properties and immutable binding identities for Spectrum. */
+static PyGetSetDef Spectrum_getset[] = {
+    {"input", (getter)Spectrum_get_input, (setter)Spectrum_set_input, NULL, NULL},
+    {NULL}
 };
 
-static PyMethodDef IFFTMatrix_methods[] =
-{
-    {"getServer", (PyCFunction)IFFTMatrix_getServer, METH_NOARGS, "Returns server object."},
-    {"_getStream", (PyCFunction)IFFTMatrix_getStream, METH_NOARGS, "Returns stream object."},
-    {"play", (PyCFunction)IFFTMatrix_play, METH_VARARGS | METH_KEYWORDS, "Starts computing without sending sound to soundcard."},
-    {"out", (PyCFunction)IFFTMatrix_out, METH_VARARGS | METH_KEYWORDS, "Starts computing and sends sound to soundcard channel speficied by argument."},
-    {"stop", (PyCFunction)IFFTMatrix_stop, METH_VARARGS | METH_KEYWORDS, "Stops computing."},
-    {"setSize", (PyCFunction)IFFTMatrix_setSize, METH_VARARGS | METH_KEYWORDS, "Sets a new IFFTMatrix size."},
-    {"setWinType", (PyCFunction)IFFTMatrix_setWinType, METH_O, "Sets a new window."},
-    {"setIndex", (PyCFunction)IFFTMatrix_setIndex, METH_O, "Sets reading position."},
-    {"setPhase", (PyCFunction)IFFTMatrix_setPhase, METH_O, "Sets instantaneous phase."},
-    {"setMul", (PyCFunction)IFFTMatrix_setMul, METH_O, "Sets oscillator mul factor."},
-    {"setAdd", (PyCFunction)IFFTMatrix_setAdd, METH_O, "Sets oscillator add factor."},
-    {"setSub", (PyCFunction)IFFTMatrix_setSub, METH_O, "Sets inverse add factor."},
-    {"setDiv", (PyCFunction)IFFTMatrix_setDiv, METH_O, "Sets inverse mul factor."},
-    {NULL}  /* Sentinel */
+/* Read-only server and stream references for Spectrum. */
+static PyMemberDef Spectrum_members[] = {
+    {"server", T_OBJECT_EX, offsetof(Spectrum, server), READONLY, "Server."},
+    {"stream", T_OBJECT_EX, offsetof(Spectrum, stream), READONLY, "Stream."},
+    {NULL}
 };
 
-static PyType_Slot IFFTMatrixType_slots[] = {
-    {Py_tp_dealloc, IFFTMatrix_dealloc},
-    {Py_tp_doc, "IFFTMatrix objects. Synthesize audio from a Matrix object."},
-    {Py_tp_traverse, IFFTMatrix_traverse},
-    {Py_tp_clear, IFFTMatrix_clear},
-    {Py_tp_methods, IFFTMatrix_methods},
-    {Py_tp_members, IFFTMatrix_members},
-    {Py_nb_add, IFFTMatrix_add},
-    {Py_nb_subtract, IFFTMatrix_sub},
-    {Py_nb_multiply, IFFTMatrix_multiply},
-    {Py_nb_true_divide, IFFTMatrix_div},
-    {Py_nb_inplace_add, IFFTMatrix_inplace_add},
-    {Py_nb_inplace_subtract, IFFTMatrix_inplace_sub},
-    {Py_nb_inplace_multiply, IFFTMatrix_inplace_multiply},
-    {Py_nb_inplace_true_divide, IFFTMatrix_inplace_div},
-    {Py_tp_new, IFFTMatrix_new},
+/* Public adapter methods for Spectrum. */
+static PyMethodDef Spectrum_methods[] = {
+    {"getServer", (PyCFunction)Spectrum_getServer, METH_NOARGS, "getServer."},
+    {"_getStream", (PyCFunction)Spectrum_getStream, METH_NOARGS, "_getStream."},
+    {"play", (PyCFunction)Spectrum_play, METH_VARARGS | METH_KEYWORDS, "play."},
+    {"stop", (PyCFunction)Spectrum_stop, METH_VARARGS | METH_KEYWORDS, "stop."},
+    {"display", (PyCFunction)Spectrum_display, METH_NOARGS, "display."},
+    {"setSize", (PyCFunction)Spectrum_setSize, METH_O, "setSize."},
+    {"setWinType", (PyCFunction)Spectrum_setWinType, METH_O, "setWinType."},
+    {"setInput", (PyCFunction)Spectrum_setInput, METH_O, "setInput."},
+    {"setLowbound", (PyCFunction)Spectrum_setLowbound, METH_O, "setLowbound."},
+    {"getLowfreq", (PyCFunction)Spectrum_getLowfreq, METH_NOARGS, "getLowfreq."},
+    {"setHighbound", (PyCFunction)Spectrum_setHighbound, METH_O, "setHighbound."},
+    {"getHighfreq", (PyCFunction)Spectrum_getHighfreq, METH_NOARGS, "getHighfreq."},
+    {"setWidth", (PyCFunction)Spectrum_setWidth, METH_O, "setWidth."},
+    {"setHeight", (PyCFunction)Spectrum_setHeight, METH_O, "setHeight."},
+    {"setFscaling", (PyCFunction)Spectrum_setFscaling, METH_O, "setFscaling."},
+    {"setMscaling", (PyCFunction)Spectrum_setMscaling, METH_O, "setMscaling."},
+    {"setGain", (PyCFunction)Spectrum_setGain, METH_O, "setGain."},
+    {NULL}
+};
+
+/* Python heap type slots for Spectrum. */
+static PyType_Slot SpectrumType_slots[] = {
+    {Py_tp_doc, "Spectrum objects. FFT spectrum analyser."},
+    {Py_tp_dealloc, Spectrum_dealloc},
+    {Py_tp_traverse, Spectrum_traverse},
+    {Py_tp_clear, Spectrum_clear},
+    {Py_tp_methods, Spectrum_methods},
+    {Py_tp_members, Spectrum_members},
+    {Py_tp_getset, Spectrum_getset},
+    {Py_tp_new, Spectrum_new},
     {0, NULL}
 };
 
-static PyType_Spec IFFTMatrixType_spec =
-{
-    "_pyo.IFFTMatrix_base",
-    sizeof(IFFTMatrix),
-    0,
-    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
-    IFFTMatrixType_slots
+/* Python heap type specification for Spectrum. */
+static PyType_Spec SpectrumType_spec = {
+    "_pyo.Spectrum_base", sizeof(Spectrum), 0,
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC, SpectrumType_slots
 };
 
-PyTypeObject *
-PyoCreateIFFTMatrixType(PyObject *module)
+PyTypeObject *PyoCreateSpectrumType(PyObject *module)
 {
-    return (PyTypeObject *)PyType_FromModuleAndSpec(module, &IFFTMatrixType_spec, NULL);
+    return (PyTypeObject *)PyType_FromModuleAndSpec(module, &SpectrumType_spec, NULL);
 }

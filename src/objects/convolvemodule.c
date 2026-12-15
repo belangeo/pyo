@@ -19,6 +19,8 @@
  *************************************************************************/
 
 #include <Python.h>
+
+#include <limits.h>
 #include "structmember.h"
 #include "pyomodule.h"
 #include "streammodule.h"
@@ -26,253 +28,390 @@
 #include "dummymodule.h"
 #include "tablemodule.h"
 
-static const MYFLT BLACKMAN2[257] = {0.0, 0.00001355457612407795, 0.00005422714831165853, 0.00012204424012042525, 0.00021705003118953348, 0.00033930631782219667, 0.0004888924578373699, 0.00066590529972627988, 0.00087045909615995898, 0.0011026854019042381, 0.0013627329562085205, 0.0016507675497451635, 0.001966971876186191, 0.0023115453685137038, 0.0026847040201710415, 0.0030866801911709624, 0.0035177223992877149, 0.0039780950964686118, 0.004468078430611172, 0.0049879679928611226, 0.0055380745505964057, 0.0061187237662708727, 0.0067302559023018349, 0.0073730255121936678, 0.0080474011180991928, 0.0087537648750297542, 0.0094925122219332442, 0.010264051519867853, 0.011068803677508544, 0.011907201764231275, 0.012779690611027246, 0.013686726399509554, 0.014628776239280425, 0.015606317733936455, 0.016619838535996113, 0.017669835891040944, 0.018756816171369962, 0.019881294399473233, 0.021043793761637002, 0.022244845112000651, 0.023484986467390646, 0.024764762493264474, 0.026084723981101995, 0.027445427317589366, 0.028847433945943753, 0.030291309819735913, 0.031777624849569003, 0.033306952342980187, 0.034879868437934558, 0.036496951530286398, 0.038158781695585731, 0.039865940105613923, 0.041619008440034494, 0.043418568293550078, 0.045265200578957936, 0.047159484926502321, 0.04910199907992175, 0.051093318289594611, 0.053134014703186641, 0.055224656754207603, 0.05736580854888524, 0.059558029251766974, 0.061801872470459936, 0.064097885639923663, 0.066446609406726198, 0.068848577013680551, 0.071304313685273069, 0.073814336014300028, 0.076379151350125907, 0.078999257188976796, 0.081675140566682625, 0.08440727745428013, 0.08719613215688693, 0.090042156716257177, 0.092945790317425406, 0.095907458699845349, 0.09892757357342627, 0.10200653203986923, 0.10514471601969966, 0.10834249168539431, 0.11160020890099166, 0.11491820066857752, 0.11829678258202875, 0.12173625228839696, 0.12523688895730928, 0.12879895275875847, 0.13242268434965018, 0.1361083043694708, 0.13985601294543293, 0.14366598920745235, 0.14753839081330203, 0.15147335348428598, 0.15547099055176727, 0.15953139251487919, 0.16365462660974361, 0.16784073639051059, 0.17208974132253127, 0.17640163638796383, 0.18077639170410914, 0.18521395215476394, 0.18971423703487098, 0.19427713970874003, 0.19890252728210264, 0.2035902402882592, 0.20834009238856521, 0.21315187008749686, 0.218025332462529, 0.22296021090904578, 0.22795620890049961, 0.23301300176402318, 0.2381302364716896, 0.24330753144760825, 0.24854447639103289, 0.25384063211565033, 0.25919553040520765, 0.26460867388562637, 0.27007953591374234, 0.27560756048280166, 0.28119216214482828, 0.28683272594997611, 0.29252860740296116, 0.29827913243666476, 0.30408359740298374, 0.30994126908099884, 0.31585138470251517, 0.3218131519950253, 0.32782574924213004, 0.33388832536144369, 0.33999999999999991, 0.34615986364716356, 0.35236697776504228, 0.35862037493638421, 0.36491905902993321, 0.37126200538320747, 0.37764816100265119, 0.38407644478110459, 0.39054574773252188, 0.39705493324385926, 0.40360283734404451, 0.41018826898992783, 0.41681001036910403, 0.42346681721948765, 0.43015741916550887, 0.43688052007079137, 0.44363479840716119, 0.45041890763982673, 0.45723147662855934, 0.46407111004469437, 0.47093638880376354, 0.47782587051356035, 0.4847380899374274, 0.49167155947254987, 0.49862476964302743, 0.50559618960748731, 0.51258426768099419, 0.51958743187100298, 0.526604090427091, 0.53363263240419834, 0.54067142823909731, 0.5477188303398014, 0.55477317368762102, 0.5618327764515586, 0.56889594061473336, 0.57596095261251634, 0.58302608398204925, 0.59008959202281352, 0.5971497204679086, 0.60420470016569239, 0.61125274977143074, 0.61829207644859363, 0.62532087657943414, 0.63233733648447599, 0.63933963315053088, 0.64632593496686574, 0.65329440246912585, 0.66024318909062385, 0.66717044192059383, 0.67407430246900757, 0.68095290743754511, 0.68780438949630818, 0.69462687806585954, 0.70141850010417084, 0.70817738089805216, 0.71490164485864349, 0.72158941632053231, 0.7282388203440715, 0.73484798352045921, 0.74141503477914861, 0.74793810619714429, 0.75441533380975301, 0.76084485842234006, 0.76722482642265344, 0.77355339059327366, 0.77982871092374229, 0.78604895542192688, 0.7922123009241796, 0.79831693390384428, 0.80436105127766677, 0.81034286120967125, 0.81626058391205358, 0.82211245244265874, 0.82789671349859684, 0.83361162820556423, 0.83925547290243352, 0.84482653992067935, 0.85032313835820861, 0.85574359484716933, 0.86108625431531149, 0.86634948074047979, 0.87153165789781828, 0.87663119009927604, 0.88164650292500113, 0.88657604394621592, 0.89141828343917606, 0.89617171508981341, 0.90083485668867092, 0.90540625081574555, 0.90988446551485458, 0.91426809495715211, 0.9185557600934271, 0.92274610929481327, 0.92683781898156326, 0.93082959423952683, 0.93472016942399416, 0.93850830875056723, 0.94219280687272511, 0.94577248944576608, 0.94924621367680617, 0.9526128688605292, 0.95587137690038915, 0.95902069281497004, 0.96205980522922363, 0.96498773685030803, 0.96780354492775944, 0.97050632169774165, 0.97309519481112294, 0.97556932774514038, 0.97792792019842123, 0.9801702084691396, 0.98229546581609617, 0.98430300280251803, 0.98619216762238726, 0.98796234640911229, 0.98961296352637218, 0.99114348184096723, 0.99255340297752515, 0.99384226755491845, 0.99500965540426034, 0.99605518576835683, 0.99697851748250432, 0.99777934913652766, 0.99845741921797138, 0.99901250623636195, 0.99944442882846996, 0.99975304584451585, 0.99993825641526857, 1.0};
+#include "asigmodule.h"
 
-/************/
-/* Convolve */
-/************/
+/* Convert native preparation and connection status into a binding exception. */
+static int convolve_status(asig_status status)
+{
+    if (status == ASIG_OK)
+    {
+        return 0;
+    }
+
+    if (status == ASIG_OUT_OF_MEMORY)
+    {
+        PyErr_NoMemory();
+    }
+    else
+    {
+        PyErr_SetString(PyExc_ValueError, "Invalid convolution configuration or connection.");
+    }
+
+    return -1;
+}
+
+/* Python source references and owned native convolve processor. */
 typedef struct
 {
-    pyo_audio_HEAD
-    PyObject *table;
+    asig_audio_HEAD
     PyObject *input;
     Stream *input_stream;
-    int modebuffer[2]; // need at least 2 slots for mul & add
-    MYFLT *input_tmp;
-    int size;
-    int count;
+    TableStream *table;
+    asig_convolve dsp;
 } Convolve;
 
-static void
-Convolve_filters(Convolve *self)
+static void Convolve_compute_next_data_frame(Convolve *self)
 {
-    int i, j, tmp_count;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    MYFLT *impulse = TableStream_getData((TableStream *)self->table);
-    T_SIZE_T impulse_size = TableStream_getSize((TableStream *)self->table);
-    T_SIZE_T convolution_size = impulse_size < self->size ? impulse_size : self->size;
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        self->data[i] = 0.0;
-        tmp_count = self->count;
-
-        for (j = 0; j < convolution_size; j++)
-        {
-            if (tmp_count < 0)
-                tmp_count += self->size;
-
-            self->data[i] += self->input_tmp[tmp_count--] * impulse[j];
-        }
-
-        self->count++;
-
-        if (self->count == self->size)
-            self->count = 0;
-
-        self->input_tmp[self->count] = in[i];
-    }
+    asig_convolve_process(&self->dsp);
 }
 
-static void Convolve_postprocessing_ii(Convolve *self) { POST_PROCESSING_II };
-static void Convolve_postprocessing_ai(Convolve *self) { POST_PROCESSING_AI };
-static void Convolve_postprocessing_ia(Convolve *self) { POST_PROCESSING_IA };
-static void Convolve_postprocessing_aa(Convolve *self) { POST_PROCESSING_AA };
-static void Convolve_postprocessing_ireva(Convolve *self) { POST_PROCESSING_IREVA };
-static void Convolve_postprocessing_areva(Convolve *self) { POST_PROCESSING_AREVA };
-static void Convolve_postprocessing_revai(Convolve *self) { POST_PROCESSING_REVAI };
-static void Convolve_postprocessing_revaa(Convolve *self) { POST_PROCESSING_REVAA };
-static void Convolve_postprocessing_revareva(Convolve *self) { POST_PROCESSING_REVAREVA };
-
-static void
-Convolve_setProcMode(Convolve *self)
+static int Convolve_traverse(Convolve *self, visitproc visit, void *arg)
 {
-    int muladdmode;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
-
-    self->proc_func_ptr = PYO_AUDIO_CALLBACK(Convolve_filters);
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Convolve_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Convolve_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Convolve_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Convolve_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Convolve_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Convolve_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Convolve_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Convolve_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Convolve_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-Convolve_compute_next_data_frame(Convolve *self)
-{
-    (*self->proc_func_ptr)(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-Convolve_traverse(Convolve *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
     Py_VISIT(self->input);
+    Py_VISIT(self->input_stream);
+
+    Py_VISIT(self->table);
+
     return 0;
 }
 
-static int
-Convolve_clear(Convolve *self)
+static int Convolve_clear(Convolve *self)
 {
-    pyo_CLEAR
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_convolve_destroy(&self->dsp);
+    Py_CLEAR(self->server);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Py_CLEAR(self->input_stream);
     Py_CLEAR(self->input);
+
+    Py_CLEAR(self->table);
+
     return 0;
 }
 
-static void
-Convolve_dealloc(Convolve* self)
+static void Convolve_dealloc(Convolve *self)
 {
-    pyo_DEALLOC
-    PyMem_RawFree(self->input_tmp);
+    pyo_GC_UNTRACK(self);
     Convolve_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-Convolve_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject *Convolve_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
 {
-    int i;
-    PyObject *inputtmp, *input_streamtmp, *tabletmp, *multmp = NULL, *addtmp = NULL;
-    Convolve *self;
-    self = (Convolve *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    PyObject *input;
+    PyObject *table;
+    int size = 0;
+    PyObject *mul = NULL;
+    PyObject *add = NULL;
+
+    /* Public constructor keyword order. */
+    static char *keywords[] = {"input", "table", "size", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(
+        args,
+        kwds,
+        "OOi|OO",
+        keywords,
+        &input,
+        &table,
+        &size,
+        &mul,
+        &add
+    ))
+    {
         return NULL;
+    }
 
-    self->count = 0;
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
+    Convolve *self = (Convolve *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        return NULL;
+    }
 
-    INIT_OBJECT_COMMON
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Convolve_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(Convolve_setProcMode);
-
-    static char *kwlist[] = {"input", "table", "size", "mul", "add", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "OOi|OO", kwlist, &inputtmp, &tabletmp, &self->size, &multmp, &addtmp)) {
+    INIT_OBJECT_COMMON_DSP
+    int frames = asig_server_get_buffer_size(&((Server *)self->server)->dsp);
+    self->input_stream = Asig_GetStream(input, frames);
+    if (!self->input_stream)
+    {
         Py_DECREF(self);
+
         return NULL;
     }
 
-    INIT_INPUT_STREAM
-
-    if ( PyObject_HasAttrString((PyObject *)tabletmp, "getTableStream") == 0 )
+    self->input = Py_NewRef(input);
+    self->table = Asig_GetTable(table);
+    if (!self->table)
     {
-        PyErr_SetString(PyExc_TypeError, "\"table\" argument of Convolve must be a PyoTableObject.\n");
-        Py_RETURN_NONE;
+        Py_DECREF(self);
+
+        return NULL;
     }
 
-    self->table = PYO_CALL_METHOD_RET((PyObject *)tabletmp, "getTableStream", "");
-
-    if (multmp)
+    asig_status status = asig_convolve_init_from_server(
+        &self->dsp,
+        &((Server *)self->server)->dsp,
+        self->input_stream->core,
+        self->table->core,
+        size,
+        NULL
+    );
+    if (convolve_status(status) < 0)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
+        Py_DECREF(self);
+
+        return NULL;
     }
 
-    if (addtmp)
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Convolve_compute_next_data_frame));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    if (mul)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", mul);
+    }
+
+    if (add)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", add);
     }
 
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
 
-    (*self->mode_func_ptr)(self);
-
-    self->input_tmp = (MYFLT *)PyMem_RawRealloc(self->input_tmp, self->size * sizeof(MYFLT));
-
-    for (i = 0; i < self->size; i++)
-    {
-        self->input_tmp[i] = 0.0;
-    }
-
     return (PyObject *)self;
 }
 
-static PyObject * Convolve_getServer(Convolve* self) { GET_SERVER };
-static PyObject * Convolve_getStream(Convolve* self) { GET_STREAM };
-static PyObject * Convolve_setMul(Convolve *self, PyObject *arg) { SET_MUL };
-static PyObject * Convolve_setAdd(Convolve *self, PyObject *arg) { SET_ADD };
-static PyObject * Convolve_setSub(Convolve *self, PyObject *arg) { SET_SUB };
-static PyObject * Convolve_setDiv(Convolve *self, PyObject *arg) { SET_DIV };
-
-static PyObject * Convolve_play(Convolve *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * Convolve_out(Convolve *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * Convolve_stop(Convolve *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * Convolve_multiply(Convolve *self, PyObject *arg) { MULTIPLY };
-static PyObject * Convolve_inplace_multiply(Convolve *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * Convolve_add(Convolve *self, PyObject *arg) { ADD };
-static PyObject * Convolve_inplace_add(Convolve *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * Convolve_sub(Convolve *self, PyObject *arg) { SUB };
-static PyObject * Convolve_inplace_sub(Convolve *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * Convolve_div(Convolve *self, PyObject *arg) { DIV };
-static PyObject * Convolve_inplace_div(Convolve *self, PyObject *arg) { INPLACE_DIV };
-
-static PyObject *
-Convolve_getTable(Convolve* self)
+static PyObject *Convolve_getServer(Convolve *self)
 {
-    Py_INCREF(self->table);
-    return self->table;
-};
+    GET_SERVER
+}
 
-static PyObject *
-Convolve_setTable(Convolve *self, PyObject *arg)
+static PyObject *Convolve_getStream(Convolve *self)
 {
-    ASSERT_ARG_NOT_NULL
+    GET_STREAM
+}
 
-    Py_DECREF(self->table);
-    self->table = PYO_CALL_METHOD_RET((PyObject *)arg, "getTableStream", "");
+static PyObject *Convolve_setMul(Convolve *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *Convolve_setAdd(Convolve *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *Convolve_setSub(Convolve *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *Convolve_setDiv(Convolve *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *Convolve_play(Convolve *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 0);
+}
+
+static PyObject *Convolve_out(Convolve *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 1);
+}
+
+static PyObject *Convolve_stop(Convolve *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Stop(&self->dsp.base, args, kwds);
+}
+
+static PyObject *Convolve_multiply(Convolve *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject *Convolve_inplace_multiply(Convolve *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject *Convolve_add(Convolve *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject *Convolve_inplace_add(Convolve *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject *Convolve_sub(Convolve *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject *Convolve_inplace_sub(Convolve *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject *Convolve_div(Convolve *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject *Convolve_inplace_div(Convolve *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject *Convolve_getMulAttribute(Convolve *self, void *closure)
+{
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int Convolve_setMulAttribute(Convolve *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete mul.");
+
+        return -1;
+    }
+
+    PyObject *result = Convolve_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *Convolve_getAddAttribute(Convolve *self, void *closure)
+{
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int Convolve_setAddAttribute(Convolve *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete add.");
+
+        return -1;
+    }
+
+    PyObject *result = Convolve_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *Convolve_getInputAttribute(Convolve *self, void *closure)
+{
+    return Py_NewRef(self->input);
+}
+
+static int Convolve_setInputAttribute(Convolve *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete input.");
+
+        return -1;
+    }
+
+    Stream *stream = Asig_GetStream(value, self->dsp.base.bufsize);
+    if (!stream)
+    {
+        return -1;
+    }
+
+    if (asig_convolve_set_input(&self->dsp, stream->core) != ASIG_OK)
+    {
+        Py_DECREF(stream);
+        PyErr_SetString(PyExc_ValueError, "Invalid math input connection.");
+
+        return -1;
+    }
+
+    PyObject *previous_input = self->input;
+    Stream *previous_stream = self->input_stream;
+    self->input = Py_NewRef(value);
+    self->input_stream = stream;
+    Py_XDECREF(previous_stream);
+    Py_XDECREF(previous_input);
+
+    return 0;
+}
+
+static PyObject *Convolve_getTable(Convolve *self)
+{
+    return Py_NewRef(self->table);
+}
+
+static PyObject *Convolve_setTable(Convolve *self, PyObject *arg)
+{
+    TableStream *next = Asig_GetTable(arg);
+    if (!next)
+    {
+        return NULL;
+    }
+
+    if (convolve_status(asig_convolve_set_table(&self->dsp, next->core)) < 0)
+    {
+        Py_DECREF(next);
+
+        return NULL;
+    }
+
+    Py_XSETREF(self->table, next);
 
     Py_RETURN_NONE;
 }
 
+/* Native-backed input/control and arithmetic properties. */
+static PyGetSetDef Convolve_getset[] =
+{
+
+    {"input", (getter)Convolve_getInputAttribute, (setter)Convolve_setInputAttribute, NULL, NULL},
+    {"mul", (getter)Convolve_getMulAttribute, (setter)Convolve_setMulAttribute, NULL, NULL},
+    {"add", (getter)Convolve_getAddAttribute, (setter)Convolve_setAddAttribute, NULL, NULL},
+    {NULL}
+};
+
+/* FIR PyMemberDef declarations. */
 static PyMemberDef Convolve_members[] =
 {
     {"server", T_OBJECT_EX, offsetof(Convolve, server), 0, "Pyo server."},
     {"stream", T_OBJECT_EX, offsetof(Convolve, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(Convolve, input), 0, "Input sound object."},
-    {"mul", T_OBJECT_EX, offsetof(Convolve, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(Convolve, add), 0, "Add factor."},
     {NULL}  /* Sentinel */
 };
 
+/* FIR PyMethodDef declarations. */
 static PyMethodDef Convolve_methods[] =
 {
     {"getTable", (PyCFunction)Convolve_getTable, METH_NOARGS, "Returns impulse response table object."},
@@ -289,6 +428,7 @@ static PyMethodDef Convolve_methods[] =
     {NULL}  /* Sentinel */
 };
 
+/* FIR PyType_Slot declarations. */
 static PyType_Slot ConvolveType_slots[] =
 {
     {Py_tp_dealloc, Convolve_dealloc},
@@ -297,6 +437,7 @@ static PyType_Slot ConvolveType_slots[] =
     {Py_tp_clear, Convolve_clear},
     {Py_tp_methods, Convolve_methods},
     {Py_tp_members, Convolve_members},
+    {Py_tp_getset, Convolve_getset},
     {Py_nb_add, Convolve_add},
     {Py_nb_subtract, Convolve_sub},
     {Py_nb_multiply, Convolve_multiply},
@@ -309,6 +450,7 @@ static PyType_Slot ConvolveType_slots[] =
     {0, NULL}
 };
 
+/* FIR PyType_Spec declarations. */
 static PyType_Spec ConvolveType_spec =
 {
     "_pyo.Convolve_base",
@@ -318,443 +460,477 @@ static PyType_Spec ConvolveType_spec =
     ConvolveType_slots
 };
 
-PyTypeObject *
-PyoCreateConvolveType(PyObject *module)
+PyTypeObject *PyoCreateConvolveType(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &ConvolveType_spec, NULL);
 }
 
-/************/
-/* IRWinSinc */
-/************/
+/* Python source references and owned native ir_win_sinc processor. */
 typedef struct
 {
-    pyo_audio_HEAD
+    asig_audio_HEAD
     PyObject *input;
     Stream *input_stream;
-    PyObject *freq;
-    Stream *freq_stream;
-    PyObject *bandwidth;
-    Stream *bandwidth_stream;
-    int modebuffer[4]; // need at least 2 slots for mul & add
-    MYFLT *impulse;
-    MYFLT *impulse_tmp;
-    MYFLT *input_tmp;
-    int count;
-    int filtertype;
-    int order;
-    int size;
-    int changed;
-    MYFLT last_freq;
-    MYFLT last_bandwidth;
+    AsigParameter freq;
+    AsigParameter bandwidth;
+    asig_ir_win_sinc dsp;
 } IRWinSinc;
 
-static void
-IRWinSinc_alloc_memory(IRWinSinc *self)
+static void IRWinSinc_compute_next_data_frame(IRWinSinc *self)
 {
-    int i;
-
-    if ((self->order % 2) != 0)
-        self->order += 1;
-
-    self->size = self->order + 1;
-
-    self->input_tmp = (MYFLT *)PyMem_RawRealloc(self->input_tmp, self->size * sizeof(MYFLT));
-    self->impulse = (MYFLT *)PyMem_RawRealloc(self->impulse, self->size * sizeof(MYFLT));
-    self->impulse_tmp = (MYFLT *)PyMem_RawRealloc(self->impulse_tmp, self->size * sizeof(MYFLT));
-
-    for (i = 0; i < self->size; i++)
-    {
-        self->input_tmp[i] = self->impulse[i] = self->impulse_tmp[i] = 0.0;
-    }
+    asig_ir_win_sinc_process(&self->dsp);
 }
 
-static void
-IRWinSinc_create_impulse(IRWinSinc *self, MYFLT freq, MYFLT bandwidth)
+static int IRWinSinc_traverse(IRWinSinc *self, visitproc visit, void *arg)
 {
-    int i, half, ipart;
-    MYFLT val, fpart, sum, invSum, env, envPointer, envPointerScaling, sincScaling, w;
-
-    half = self->order / 2;
-    sum = 0.0;
-    envPointerScaling = 1.0 / self->size * 512.0;
-    sincScaling = self->order / 2.0;
-
-    if (freq < 1)
-        freq = 1.0;
-    else if (freq > (self->sr * 0.5))
-        freq = self->sr * 0.5;
-
-    if (bandwidth < 1)
-        bandwidth = 1.0;
-    else if (bandwidth > (self->sr * 0.5))
-        bandwidth = self->sr * 0.5;
-
-    if (self->filtertype <= 1)
-        w = TWOPI * freq / self->sr;
-    else
-        w = TWOPI * (freq - bandwidth / 2.0) / self->sr;
-
-    /* LOWPASS */
-    for (i = 0; i < half; i++)
-    {
-        envPointer = i * envPointerScaling;
-        ipart = (int)envPointer;
-        fpart = envPointer - ipart;
-        env = BLACKMAN2[ipart] * (1.0 - fpart) + BLACKMAN2[ipart + 1] * fpart;
-        val = MYSIN(w * (i - sincScaling)) / (i - sincScaling) * env;
-        sum += val;
-        self->impulse[i] = val;
-    }
-
-    sum *= 2.0;
-    sum += w;
-    invSum = 1.0 / sum;
-    self->impulse[half] = w * invSum;
-
-    for (i = 0; i < half; i++)
-    {
-        self->impulse[i] *= invSum;
-    }
-
-    for (i = half + 1; i < self->size; i++)
-    {
-        self->impulse[i] = self->impulse[self->order - i];
-    }
-
-    /* HIGHPASS */
-    if (self->filtertype == 1)
-    {
-        for (i = 0; i < self->size; i++)
-        {
-            self->impulse[i] = -self->impulse[i];
-        }
-
-        self->impulse[half] = self->impulse[half] + 1.0;
-    }
-
-    /* BANDREJECT */
-    if (self->filtertype >= 2)
-    {
-        sum = 0.0;
-        w = TWOPI * (freq + bandwidth / 2.0) / self->sr;
-
-        for (i = 0; i < half; i++)
-        {
-            envPointer = i * envPointerScaling;
-            ipart = (int)envPointer;
-            fpart = envPointer - ipart;
-            env = BLACKMAN2[ipart] * (1.0 - fpart) + BLACKMAN2[ipart + 1] * fpart;
-            val = MYSIN(w * (i - sincScaling)) / (i - sincScaling) * env;
-            sum += val;
-            self->impulse_tmp[i] = val;
-        }
-
-        sum *= 2.0;
-        sum += w;
-        invSum = 1.0 / sum;
-        self->impulse_tmp[half] = w * invSum;
-
-        for (i = 0; i < half; i++)
-        {
-            self->impulse_tmp[i] *= invSum;
-        }
-
-        for (i = half + 1; i < self->size; i++)
-        {
-            self->impulse_tmp[i] = self->impulse_tmp[self->order - i];
-        }
-
-        for (i = 0; i < self->size; i++)
-        {
-            self->impulse_tmp[i] = -self->impulse_tmp[i];
-        }
-
-        self->impulse_tmp[half] = self->impulse_tmp[half] + 1.0;
-
-        for (i = 0; i < self->size; i++)
-        {
-            self->impulse[i] = self->impulse[i] + self->impulse_tmp[i];
-        }
-
-        /* BANDPASS */
-        if (self->filtertype == 3)
-        {
-            for (i = 0; i < self->size; i++)
-            {
-                self->impulse[i] = -self->impulse[i];
-            }
-
-            self->impulse[half] = self->impulse[half] + 1.0;
-        }
-    }
-}
-
-static void
-IRWinSinc_filters(IRWinSinc *self)
-{
-    int i, j, tmp_count;
-    MYFLT freq, bw;
-
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    if (self->modebuffer[2] == 0)
-        freq = PyFloat_AS_DOUBLE(self->freq);
-    else
-    {
-        MYFLT *fr = Stream_getData((Stream *)self->freq_stream);
-        freq = fr[0];
-    }
-
-    if (self->modebuffer[3] == 0)
-        bw = PyFloat_AS_DOUBLE(self->bandwidth);
-    else
-    {
-        MYFLT *band = Stream_getData((Stream *)self->bandwidth_stream);
-        bw = band[0];
-    }
-
-    if (freq != self->last_freq || bw != self->last_bandwidth || self->changed == 1)
-    {
-        IRWinSinc_create_impulse(self, freq, bw);
-        self->last_freq = freq;
-        self->last_bandwidth = bw;
-        self->changed = 0;
-    }
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        self->data[i] = 0.0;
-        tmp_count = self->count;
-
-        for (j = 0; j < self->size; j++)
-        {
-            if (tmp_count < 0)
-                tmp_count += self->size;
-
-            self->data[i] += self->input_tmp[tmp_count--] * self->impulse[j];
-        }
-
-        self->count++;
-
-        if (self->count == self->size)
-            self->count = 0;
-
-        self->input_tmp[self->count] = in[i];
-    }
-}
-
-static void IRWinSinc_postprocessing_ii(IRWinSinc *self) { POST_PROCESSING_II };
-static void IRWinSinc_postprocessing_ai(IRWinSinc *self) { POST_PROCESSING_AI };
-static void IRWinSinc_postprocessing_ia(IRWinSinc *self) { POST_PROCESSING_IA };
-static void IRWinSinc_postprocessing_aa(IRWinSinc *self) { POST_PROCESSING_AA };
-static void IRWinSinc_postprocessing_ireva(IRWinSinc *self) { POST_PROCESSING_IREVA };
-static void IRWinSinc_postprocessing_areva(IRWinSinc *self) { POST_PROCESSING_AREVA };
-static void IRWinSinc_postprocessing_revai(IRWinSinc *self) { POST_PROCESSING_REVAI };
-static void IRWinSinc_postprocessing_revaa(IRWinSinc *self) { POST_PROCESSING_REVAA };
-static void IRWinSinc_postprocessing_revareva(IRWinSinc *self) { POST_PROCESSING_REVAREVA };
-
-static void
-IRWinSinc_setProcMode(IRWinSinc *self)
-{
-    int muladdmode;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
-
-    self->proc_func_ptr = PYO_AUDIO_CALLBACK(IRWinSinc_filters);
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(IRWinSinc_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(IRWinSinc_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(IRWinSinc_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(IRWinSinc_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(IRWinSinc_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(IRWinSinc_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(IRWinSinc_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(IRWinSinc_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(IRWinSinc_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-IRWinSinc_compute_next_data_frame(IRWinSinc *self)
-{
-    (*self->proc_func_ptr)(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-IRWinSinc_traverse(IRWinSinc *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
     Py_VISIT(self->input);
-    Py_VISIT(self->freq);
-    Py_VISIT(self->bandwidth);
+    Py_VISIT(self->input_stream);
+    Py_VISIT(self->freq.object);
+    Py_VISIT(self->freq.stream);
+    Py_VISIT(self->bandwidth.object);
+    Py_VISIT(self->bandwidth.stream);
+
     return 0;
 }
 
-static int
-IRWinSinc_clear(IRWinSinc *self)
+static int IRWinSinc_clear(IRWinSinc *self)
 {
-    pyo_CLEAR
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_ir_win_sinc_destroy(&self->dsp);
+    Py_CLEAR(self->server);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Py_CLEAR(self->input_stream);
     Py_CLEAR(self->input);
-    Py_CLEAR(self->freq);
-    Py_CLEAR(self->bandwidth);
+    Asig_ClearParameter(&self->freq);
+    Asig_ClearParameter(&self->bandwidth);
+
     return 0;
 }
 
-static void
-IRWinSinc_dealloc(IRWinSinc* self)
+static void IRWinSinc_dealloc(IRWinSinc *self)
 {
-    pyo_DEALLOC
-    PyMem_RawFree(self->input_tmp);
-    PyMem_RawFree(self->impulse);
-    PyMem_RawFree(self->impulse_tmp);
+    pyo_GC_UNTRACK(self);
     IRWinSinc_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-IRWinSinc_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject *IRWinSinc_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
 {
-    int i;
-    PyObject *inputtmp, *input_streamtmp, *freqtmp = NULL, *bandwidthtmp = NULL, *multmp = NULL, *addtmp = NULL;
-    IRWinSinc *self;
-    self = (IRWinSinc *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    PyObject *input;
+    PyObject *freq = NULL;
+    PyObject *bandwidth = NULL;
+    int filter_type = 0;
+    int order = 256;
+    PyObject *mul = NULL;
+    PyObject *add = NULL;
+
+    /* Public constructor keyword order. */
+    static char *keywords[] = {"input", "freq", "bw", "type", "order", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(
+        args,
+        kwds,
+        "O|OOiiOO",
+        keywords,
+        &input,
+        &freq,
+        &bandwidth,
+        &filter_type,
+        &order,
+        &mul,
+        &add
+    ))
+    {
         return NULL;
+    }
 
-    self->last_freq = -1.0;
-    self->last_bandwidth = -1.0;
-    self->freq = PyFloat_FromDouble(1000.0);
-    self->bandwidth = PyFloat_FromDouble(500.0);
-    self->filtertype = 0;
-    self->order = 256;
-    self->count = 0;
-    self->changed = 0;
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
-    self->modebuffer[2] = 0;
-    self->modebuffer[3] = 0;
+    IRWinSinc *self = (IRWinSinc *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        return NULL;
+    }
 
-    INIT_OBJECT_COMMON
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(IRWinSinc_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(IRWinSinc_setProcMode);
-
-    static char *kwlist[] = {"input", "freq", "bw", "type", "order", "mul", "add", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "O|OOiiOO", kwlist, &inputtmp, &freqtmp, &bandwidthtmp, &self->filtertype, &self->order, &multmp, &addtmp)) {
+    INIT_OBJECT_COMMON_DSP
+    int frames = asig_server_get_buffer_size(&((Server *)self->server)->dsp);
+    self->input_stream = Asig_GetStream(input, frames);
+    if (!self->input_stream)
+    {
         Py_DECREF(self);
+
         return NULL;
     }
 
-    INIT_INPUT_STREAM
-
-    if (freqtmp)
+    self->input = Py_NewRef(input);
+    asig_status status = asig_ir_win_sinc_init_from_server(
+        &self->dsp,
+        &((Server *)self->server)->dsp,
+        self->input_stream->core,
+        order,
+        filter_type,
+        NULL
+    );
+    if (convolve_status(status) < 0)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFreq", freqtmp);
+        Py_DECREF(self);
+
+        return NULL;
     }
 
-    if (bandwidthtmp)
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(IRWinSinc_compute_next_data_frame));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    if (freq)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setBandwidth", bandwidthtmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFreq", freq);
     }
 
-    if (multmp)
+    if (bandwidth)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setBandwidth", bandwidth);
     }
 
-    if (addtmp)
+    if (mul)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", mul);
+    }
+
+    if (add)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", add);
     }
 
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
 
-    IRWinSinc_alloc_memory(self);
-
-    (*self->mode_func_ptr)(self);
-
     return (PyObject *)self;
 }
 
-static PyObject * IRWinSinc_getServer(IRWinSinc* self) { GET_SERVER };
-static PyObject * IRWinSinc_getStream(IRWinSinc* self) { GET_STREAM };
-static PyObject * IRWinSinc_setMul(IRWinSinc *self, PyObject *arg) { SET_MUL };
-static PyObject * IRWinSinc_setAdd(IRWinSinc *self, PyObject *arg) { SET_ADD };
-static PyObject * IRWinSinc_setSub(IRWinSinc *self, PyObject *arg) { SET_SUB };
-static PyObject * IRWinSinc_setDiv(IRWinSinc *self, PyObject *arg) { SET_DIV };
-
-static PyObject * IRWinSinc_play(IRWinSinc *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * IRWinSinc_out(IRWinSinc *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * IRWinSinc_stop(IRWinSinc *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * IRWinSinc_multiply(IRWinSinc *self, PyObject *arg) { MULTIPLY };
-static PyObject * IRWinSinc_inplace_multiply(IRWinSinc *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * IRWinSinc_add(IRWinSinc *self, PyObject *arg) { ADD };
-static PyObject * IRWinSinc_inplace_add(IRWinSinc *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * IRWinSinc_sub(IRWinSinc *self, PyObject *arg) { SUB };
-static PyObject * IRWinSinc_inplace_sub(IRWinSinc *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * IRWinSinc_div(IRWinSinc *self, PyObject *arg) { DIV };
-static PyObject * IRWinSinc_inplace_div(IRWinSinc *self, PyObject *arg) { INPLACE_DIV };
-
-static PyObject * IRWinSinc_setFreq(IRWinSinc *self, PyObject *arg) { SET_PARAM(self->freq, self->freq_stream, 2); }
-static PyObject * IRWinSinc_setBandwidth(IRWinSinc *self, PyObject *arg) { SET_PARAM(self->bandwidth, self->bandwidth_stream, 3); }
-
-static PyObject *
-IRWinSinc_setType(IRWinSinc *self, PyObject *arg)
+static PyObject *IRWinSinc_getServer(IRWinSinc *self)
 {
-    ASSERT_ARG_NOT_NULL
+    GET_SERVER
+}
 
+static PyObject *IRWinSinc_getStream(IRWinSinc *self)
+{
+    GET_STREAM
+}
+
+static PyObject *IRWinSinc_setMul(IRWinSinc *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *IRWinSinc_setAdd(IRWinSinc *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *IRWinSinc_setSub(IRWinSinc *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *IRWinSinc_setDiv(IRWinSinc *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *IRWinSinc_play(IRWinSinc *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 0);
+}
+
+static PyObject *IRWinSinc_out(IRWinSinc *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 1);
+}
+
+static PyObject *IRWinSinc_stop(IRWinSinc *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Stop(&self->dsp.base, args, kwds);
+}
+
+static PyObject *IRWinSinc_multiply(IRWinSinc *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject *IRWinSinc_inplace_multiply(IRWinSinc *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject *IRWinSinc_add(IRWinSinc *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject *IRWinSinc_inplace_add(IRWinSinc *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject *IRWinSinc_sub(IRWinSinc *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject *IRWinSinc_inplace_sub(IRWinSinc *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject *IRWinSinc_div(IRWinSinc *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject *IRWinSinc_inplace_div(IRWinSinc *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject *IRWinSinc_getMulAttribute(IRWinSinc *self, void *closure)
+{
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int IRWinSinc_setMulAttribute(IRWinSinc *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete mul.");
+
+        return -1;
+    }
+
+    PyObject *result = IRWinSinc_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *IRWinSinc_getAddAttribute(IRWinSinc *self, void *closure)
+{
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int IRWinSinc_setAddAttribute(IRWinSinc *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete add.");
+
+        return -1;
+    }
+
+    PyObject *result = IRWinSinc_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *IRWinSinc_getInputAttribute(IRWinSinc *self, void *closure)
+{
+    return Py_NewRef(self->input);
+}
+
+static int IRWinSinc_setInputAttribute(IRWinSinc *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete input.");
+
+        return -1;
+    }
+
+    Stream *stream = Asig_GetStream(value, self->dsp.base.bufsize);
+    if (!stream)
+    {
+        return -1;
+    }
+
+    if (asig_ir_win_sinc_set_input(&self->dsp, stream->core) != ASIG_OK)
+    {
+        Py_DECREF(stream);
+        PyErr_SetString(PyExc_ValueError, "Invalid math input connection.");
+
+        return -1;
+    }
+
+    PyObject *previous_input = self->input;
+    Stream *previous_stream = self->input_stream;
+    self->input = Py_NewRef(value);
+    self->input_stream = stream;
+    Py_XDECREF(previous_stream);
+    Py_XDECREF(previous_input);
+
+    return 0;
+}
+
+static void IRWinSinc_applyFreq(void *context, double value, const asig_stream *source)
+{
+    asig_ir_win_sinc *self = context;
+    asig_status status;
+    if (source)
+    {
+        status = asig_ir_win_sinc_set_freq_stream(self, source);
+    }
+    else
+    {
+        status = asig_ir_win_sinc_set_freq(self, value);
+    }
+
+    convolve_status(status);
+}
+
+static PyObject *IRWinSinc_setFreq(IRWinSinc *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->freq, IRWinSinc_applyFreq, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *IRWinSinc_getFreqAttribute(IRWinSinc *self, void *closure)
+{
+    return Asig_GetParameter(&self->freq, self->dsp.freq);
+}
+
+static int IRWinSinc_setFreqAttribute(IRWinSinc *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete freq.");
+
+        return -1;
+    }
+
+    PyObject *result = IRWinSinc_setFreq(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void IRWinSinc_applyBandwidth(void *context, double value, const asig_stream *source)
+{
+    asig_ir_win_sinc *self = context;
+    asig_status status;
+    if (source)
+    {
+        status = asig_ir_win_sinc_set_bandwidth_stream(self, source);
+    }
+    else
+    {
+        status = asig_ir_win_sinc_set_bandwidth(self, value);
+    }
+
+    convolve_status(status);
+}
+
+static PyObject *IRWinSinc_setBandwidth(IRWinSinc *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->bandwidth, IRWinSinc_applyBandwidth, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *IRWinSinc_getBandwidthAttribute(IRWinSinc *self, void *closure)
+{
+    return Asig_GetParameter(&self->bandwidth, self->dsp.bandwidth);
+}
+
+static int IRWinSinc_setBandwidthAttribute(IRWinSinc *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete bandwidth.");
+
+        return -1;
+    }
+
+    PyObject *result = IRWinSinc_setBandwidth(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *IRWinSinc_setType(IRWinSinc *self, PyObject *arg)
+{
     if (PyLong_Check(arg))
     {
-        self->filtertype = PyLong_AsLong(arg);
-        self->changed = 1;
+        long value = PyLong_AsLong(arg);
+        if (PyErr_Occurred())
+        {
+            return NULL;
+        }
+
+        if (value < INT_MIN || value > INT_MAX)
+        {
+            PyErr_SetString(PyExc_OverflowError, "Filter type does not fit a C integer.");
+
+            return NULL;
+        }
+
+        if (convolve_status(asig_ir_win_sinc_set_type(&self->dsp, (int)value)) < 0)
+        {
+            return NULL;
+        }
     }
 
     Py_RETURN_NONE;
 }
 
+/* Native-backed input/control and arithmetic properties. */
+static PyGetSetDef IRWinSinc_getset[] =
+{
+    {"freq", (getter)IRWinSinc_getFreqAttribute, (setter)IRWinSinc_setFreqAttribute, NULL, NULL},
+    {"bandwidth", (getter)IRWinSinc_getBandwidthAttribute, (setter)IRWinSinc_setBandwidthAttribute, NULL, NULL},
+
+    {"input", (getter)IRWinSinc_getInputAttribute, (setter)IRWinSinc_setInputAttribute, NULL, NULL},
+    {"mul", (getter)IRWinSinc_getMulAttribute, (setter)IRWinSinc_setMulAttribute, NULL, NULL},
+    {"add", (getter)IRWinSinc_getAddAttribute, (setter)IRWinSinc_setAddAttribute, NULL, NULL},
+    {NULL}
+};
+
+/* FIR PyMemberDef declarations. */
 static PyMemberDef IRWinSinc_members[] =
 {
     {"server", T_OBJECT_EX, offsetof(IRWinSinc, server), 0, "Pyo server."},
     {"stream", T_OBJECT_EX, offsetof(IRWinSinc, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(IRWinSinc, input), 0, "Input sound object."},
-    {"freq", T_OBJECT_EX, offsetof(IRWinSinc, freq), 0, "Cutoff or center frequency."},
-    {"bandwidth", T_OBJECT_EX, offsetof(IRWinSinc, bandwidth), 0, "Bandwidth, in Hz, for bandreject and bandpass filters."},
-    {"mul", T_OBJECT_EX, offsetof(IRWinSinc, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(IRWinSinc, add), 0, "Add factor."},
     {NULL}  /* Sentinel */
 };
 
+/* FIR PyMethodDef declarations. */
 static PyMethodDef IRWinSinc_methods[] =
 {
     {"getServer", (PyCFunction)IRWinSinc_getServer, METH_NOARGS, "Returns server object."},
@@ -772,6 +948,7 @@ static PyMethodDef IRWinSinc_methods[] =
     {NULL}  /* Sentinel */
 };
 
+/* FIR PyType_Slot declarations. */
 static PyType_Slot IRWinSincType_slots[] =
 {
     {Py_tp_dealloc, IRWinSinc_dealloc},
@@ -780,6 +957,7 @@ static PyType_Slot IRWinSincType_slots[] =
     {Py_tp_clear, IRWinSinc_clear},
     {Py_tp_methods, IRWinSinc_methods},
     {Py_tp_members, IRWinSinc_members},
+    {Py_tp_getset, IRWinSinc_getset},
     {Py_nb_add, IRWinSinc_add},
     {Py_nb_subtract, IRWinSinc_sub},
     {Py_nb_multiply, IRWinSinc_multiply},
@@ -792,6 +970,7 @@ static PyType_Slot IRWinSincType_slots[] =
     {0, NULL}
 };
 
+/* FIR PyType_Spec declarations. */
 static PyType_Spec IRWinSincType_spec =
 {
     "_pyo.IRWinSinc_base",
@@ -801,256 +980,334 @@ static PyType_Spec IRWinSincType_spec =
     IRWinSincType_slots
 };
 
-PyTypeObject *
-PyoCreateIRWinSincType(PyObject *module)
+PyTypeObject *PyoCreateIRWinSincType(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &IRWinSincType_spec, NULL);
 }
 
-/************/
-/* IRAverage */
-/************/
+/* Python source references and owned native ir_average processor. */
 typedef struct
 {
-    pyo_audio_HEAD
+    asig_audio_HEAD
     PyObject *input;
     Stream *input_stream;
-    int modebuffer[2]; // need at least 2 slots for mul & add
-    MYFLT *impulse;
-    MYFLT *input_tmp;
-    int count;
-    int order;
-    int size;
+    asig_ir_average dsp;
 } IRAverage;
 
-static void
-IRAverage_alloc_memory(IRAverage *self)
+static void IRAverage_compute_next_data_frame(IRAverage *self)
 {
-    int i;
-    MYFLT val, sum;
-
-    if ((self->order % 2) != 0)
-        self->order += 1;
-
-    self->size = self->order + 1;
-
-    self->input_tmp = (MYFLT *)PyMem_RawRealloc(self->input_tmp, self->size * sizeof(MYFLT));
-    self->impulse = (MYFLT *)PyMem_RawRealloc(self->impulse, self->size * sizeof(MYFLT));
-
-    sum = 0.0;
-
-    for (i = 0; i < self->size; i++)
-    {
-        self->input_tmp[i] = 0.0;
-        val = 0.42 - 0.5 * MYCOS(TWOPI * i / self->order) + 0.08 * MYCOS(2.0 * TWOPI * i / self->order);
-        self->impulse[i] = val;
-        sum += val;
-    }
-
-    for (i = 0; i < self->size; i++)
-    {
-        self->impulse[i] /= sum;
-    }
+    asig_ir_average_process(&self->dsp);
 }
 
-static void
-IRAverage_filters(IRAverage *self)
+static int IRAverage_traverse(IRAverage *self, visitproc visit, void *arg)
 {
-    int i, j, tmp_count;
-
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        self->data[i] = 0.0;
-        tmp_count = self->count;
-
-        for (j = 0; j < self->size; j++)
-        {
-            if (tmp_count < 0)
-                tmp_count += self->size;
-
-            self->data[i] += self->input_tmp[tmp_count--] * self->impulse[j];
-        }
-
-        self->count++;
-
-        if (self->count == self->size)
-            self->count = 0;
-
-        self->input_tmp[self->count] = in[i];
-    }
-}
-
-static void IRAverage_postprocessing_ii(IRAverage *self) { POST_PROCESSING_II };
-static void IRAverage_postprocessing_ai(IRAverage *self) { POST_PROCESSING_AI };
-static void IRAverage_postprocessing_ia(IRAverage *self) { POST_PROCESSING_IA };
-static void IRAverage_postprocessing_aa(IRAverage *self) { POST_PROCESSING_AA };
-static void IRAverage_postprocessing_ireva(IRAverage *self) { POST_PROCESSING_IREVA };
-static void IRAverage_postprocessing_areva(IRAverage *self) { POST_PROCESSING_AREVA };
-static void IRAverage_postprocessing_revai(IRAverage *self) { POST_PROCESSING_REVAI };
-static void IRAverage_postprocessing_revaa(IRAverage *self) { POST_PROCESSING_REVAA };
-static void IRAverage_postprocessing_revareva(IRAverage *self) { POST_PROCESSING_REVAREVA };
-
-static void
-IRAverage_setProcMode(IRAverage *self)
-{
-    int muladdmode;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
-
-    self->proc_func_ptr = PYO_AUDIO_CALLBACK(IRAverage_filters);
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(IRAverage_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(IRAverage_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(IRAverage_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(IRAverage_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(IRAverage_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(IRAverage_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(IRAverage_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(IRAverage_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(IRAverage_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-IRAverage_compute_next_data_frame(IRAverage *self)
-{
-    (*self->proc_func_ptr)(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-IRAverage_traverse(IRAverage *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
     Py_VISIT(self->input);
+    Py_VISIT(self->input_stream);
+
+
     return 0;
 }
 
-static int
-IRAverage_clear(IRAverage *self)
+static int IRAverage_clear(IRAverage *self)
 {
-    pyo_CLEAR
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_ir_average_destroy(&self->dsp);
+    Py_CLEAR(self->server);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Py_CLEAR(self->input_stream);
     Py_CLEAR(self->input);
+
+
     return 0;
 }
 
-static void
-IRAverage_dealloc(IRAverage* self)
+static void IRAverage_dealloc(IRAverage *self)
 {
-    pyo_DEALLOC
-    PyMem_RawFree(self->input_tmp);
-    PyMem_RawFree(self->impulse);
+    pyo_GC_UNTRACK(self);
     IRAverage_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-IRAverage_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject *IRAverage_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
 {
-    int i;
-    PyObject *inputtmp, *input_streamtmp, *multmp = NULL, *addtmp = NULL;
-    IRAverage *self;
-    self = (IRAverage *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    PyObject *input;
+    int order = 32;
+    PyObject *mul = NULL;
+    PyObject *add = NULL;
+
+    /* Public constructor keyword order. */
+    static char *keywords[] = {"input", "order", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(
+        args,
+        kwds,
+        "O|iOO",
+        keywords,
+        &input,
+        &order,
+        &mul,
+        &add
+    ))
+    {
         return NULL;
+    }
 
-    self->order = 32;
-    self->count = 0;
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
+    IRAverage *self = (IRAverage *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        return NULL;
+    }
 
-    INIT_OBJECT_COMMON
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(IRAverage_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(IRAverage_setProcMode);
-
-    static char *kwlist[] = {"input", "order", "mul", "add", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "O|iOO", kwlist, &inputtmp, &self->order, &multmp, &addtmp)) {
+    INIT_OBJECT_COMMON_DSP
+    int frames = asig_server_get_buffer_size(&((Server *)self->server)->dsp);
+    self->input_stream = Asig_GetStream(input, frames);
+    if (!self->input_stream)
+    {
         Py_DECREF(self);
+
         return NULL;
     }
 
-    INIT_INPUT_STREAM
-
-    if (multmp)
+    self->input = Py_NewRef(input);
+    asig_status status = asig_ir_average_init_from_server(
+        &self->dsp,
+        &((Server *)self->server)->dsp,
+        self->input_stream->core,
+        order,
+        NULL
+    );
+    if (convolve_status(status) < 0)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
+        Py_DECREF(self);
+
+        return NULL;
     }
 
-    if (addtmp)
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(IRAverage_compute_next_data_frame));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    if (mul)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", mul);
+    }
+
+    if (add)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", add);
     }
 
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
 
-    IRAverage_alloc_memory(self);
-
-    (*self->mode_func_ptr)(self);
-
     return (PyObject *)self;
 }
 
-static PyObject * IRAverage_getServer(IRAverage* self) { GET_SERVER };
-static PyObject * IRAverage_getStream(IRAverage* self) { GET_STREAM };
-static PyObject * IRAverage_setMul(IRAverage *self, PyObject *arg) { SET_MUL };
-static PyObject * IRAverage_setAdd(IRAverage *self, PyObject *arg) { SET_ADD };
-static PyObject * IRAverage_setSub(IRAverage *self, PyObject *arg) { SET_SUB };
-static PyObject * IRAverage_setDiv(IRAverage *self, PyObject *arg) { SET_DIV };
+static PyObject *IRAverage_getServer(IRAverage *self)
+{
+    GET_SERVER
+}
 
-static PyObject * IRAverage_play(IRAverage *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * IRAverage_out(IRAverage *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * IRAverage_stop(IRAverage *self, PyObject *args, PyObject *kwds) { STOP };
+static PyObject *IRAverage_getStream(IRAverage *self)
+{
+    GET_STREAM
+}
 
-static PyObject * IRAverage_multiply(IRAverage *self, PyObject *arg) { MULTIPLY };
-static PyObject * IRAverage_inplace_multiply(IRAverage *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * IRAverage_add(IRAverage *self, PyObject *arg) { ADD };
-static PyObject * IRAverage_inplace_add(IRAverage *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * IRAverage_sub(IRAverage *self, PyObject *arg) { SUB };
-static PyObject * IRAverage_inplace_sub(IRAverage *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * IRAverage_div(IRAverage *self, PyObject *arg) { DIV };
-static PyObject * IRAverage_inplace_div(IRAverage *self, PyObject *arg) { INPLACE_DIV };
+static PyObject *IRAverage_setMul(IRAverage *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
 
+static PyObject *IRAverage_setAdd(IRAverage *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *IRAverage_setSub(IRAverage *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *IRAverage_setDiv(IRAverage *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *IRAverage_play(IRAverage *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 0);
+}
+
+static PyObject *IRAverage_out(IRAverage *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 1);
+}
+
+static PyObject *IRAverage_stop(IRAverage *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Stop(&self->dsp.base, args, kwds);
+}
+
+static PyObject *IRAverage_multiply(IRAverage *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject *IRAverage_inplace_multiply(IRAverage *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject *IRAverage_add(IRAverage *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject *IRAverage_inplace_add(IRAverage *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject *IRAverage_sub(IRAverage *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject *IRAverage_inplace_sub(IRAverage *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject *IRAverage_div(IRAverage *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject *IRAverage_inplace_div(IRAverage *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject *IRAverage_getMulAttribute(IRAverage *self, void *closure)
+{
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int IRAverage_setMulAttribute(IRAverage *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete mul.");
+
+        return -1;
+    }
+
+    PyObject *result = IRAverage_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *IRAverage_getAddAttribute(IRAverage *self, void *closure)
+{
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int IRAverage_setAddAttribute(IRAverage *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete add.");
+
+        return -1;
+    }
+
+    PyObject *result = IRAverage_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *IRAverage_getInputAttribute(IRAverage *self, void *closure)
+{
+    return Py_NewRef(self->input);
+}
+
+static int IRAverage_setInputAttribute(IRAverage *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete input.");
+
+        return -1;
+    }
+
+    Stream *stream = Asig_GetStream(value, self->dsp.base.bufsize);
+    if (!stream)
+    {
+        return -1;
+    }
+
+    if (asig_ir_average_set_input(&self->dsp, stream->core) != ASIG_OK)
+    {
+        Py_DECREF(stream);
+        PyErr_SetString(PyExc_ValueError, "Invalid math input connection.");
+
+        return -1;
+    }
+
+    PyObject *previous_input = self->input;
+    Stream *previous_stream = self->input_stream;
+    self->input = Py_NewRef(value);
+    self->input_stream = stream;
+    Py_XDECREF(previous_stream);
+    Py_XDECREF(previous_input);
+
+    return 0;
+}
+
+/* Native-backed input/control and arithmetic properties. */
+static PyGetSetDef IRAverage_getset[] =
+{
+
+    {"input", (getter)IRAverage_getInputAttribute, (setter)IRAverage_setInputAttribute, NULL, NULL},
+    {"mul", (getter)IRAverage_getMulAttribute, (setter)IRAverage_setMulAttribute, NULL, NULL},
+    {"add", (getter)IRAverage_getAddAttribute, (setter)IRAverage_setAddAttribute, NULL, NULL},
+    {NULL}
+};
+
+/* FIR PyMemberDef declarations. */
 static PyMemberDef IRAverage_members[] =
 {
     {"server", T_OBJECT_EX, offsetof(IRAverage, server), 0, "Pyo server."},
     {"stream", T_OBJECT_EX, offsetof(IRAverage, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(IRAverage, input), 0, "Input sound object."},
-    {"mul", T_OBJECT_EX, offsetof(IRAverage, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(IRAverage, add), 0, "Add factor."},
     {NULL}  /* Sentinel */
 };
 
+/* FIR PyMethodDef declarations. */
 static PyMethodDef IRAverage_methods[] =
 {
     {"getServer", (PyCFunction)IRAverage_getServer, METH_NOARGS, "Returns server object."},
@@ -1065,6 +1322,7 @@ static PyMethodDef IRAverage_methods[] =
     {NULL}  /* Sentinel */
 };
 
+/* FIR PyType_Slot declarations. */
 static PyType_Slot IRAverageType_slots[] =
 {
     {Py_tp_dealloc, IRAverage_dealloc},
@@ -1073,6 +1331,7 @@ static PyType_Slot IRAverageType_slots[] =
     {Py_tp_clear, IRAverage_clear},
     {Py_tp_methods, IRAverage_methods},
     {Py_tp_members, IRAverage_members},
+    {Py_tp_getset, IRAverage_getset},
     {Py_nb_add, IRAverage_add},
     {Py_nb_subtract, IRAverage_sub},
     {Py_nb_multiply, IRAverage_multiply},
@@ -1085,6 +1344,7 @@ static PyType_Slot IRAverageType_slots[] =
     {0, NULL}
 };
 
+/* FIR PyType_Spec declarations. */
 static PyType_Spec IRAverageType_spec =
 {
     "_pyo.IRAverage_base",
@@ -1094,476 +1354,477 @@ static PyType_Spec IRAverageType_spec =
     IRAverageType_slots
 };
 
-PyTypeObject *
-PyoCreateIRAverageType(PyObject *module)
+PyTypeObject *PyoCreateIRAverageType(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &IRAverageType_spec, NULL);
 }
 
-/************/
-/* IRPulse */
-/************/
+/* Python source references and owned native ir_pulse processor. */
 typedef struct
 {
-    pyo_audio_HEAD
+    asig_audio_HEAD
     PyObject *input;
     Stream *input_stream;
-    PyObject *freq;
-    Stream *freq_stream;
-    PyObject *bandwidth;
-    Stream *bandwidth_stream;
-    int modebuffer[4]; // need at least 2 slots for mul & add
-    MYFLT *impulse;
-    MYFLT *input_tmp;
-    int count;
-    int filtertype;
-    int order;
-    int size;
-    int changed;
-    MYFLT last_freq;
-    MYFLT last_bandwidth;
+    AsigParameter freq;
+    AsigParameter bandwidth;
+    asig_ir_pulse dsp;
 } IRPulse;
 
-static void
-IRPulse_alloc_memory(IRPulse *self)
+static void IRPulse_compute_next_data_frame(IRPulse *self)
 {
-    int i;
-
-    if ((self->order % 2) != 0)
-        self->order += 1;
-
-    self->size = self->order + 1;
-
-    self->input_tmp = (MYFLT *)PyMem_RawRealloc(self->input_tmp, self->size * sizeof(MYFLT));
-    self->impulse = (MYFLT *)PyMem_RawRealloc(self->impulse, self->size * sizeof(MYFLT));
-
-    for (i = 0; i < self->size; i++)
-    {
-        self->input_tmp[i] = self->impulse[i] = 0.0;
-    }
+    asig_ir_pulse_process(&self->dsp);
 }
 
-static void
-IRPulse_create_impulse(IRPulse *self, MYFLT freq, MYFLT bandwidth)
+static int IRPulse_traverse(IRPulse *self, visitproc visit, void *arg)
 {
-    int i, n, w, bw, dir, gate;
-    MYFLT val, sum;
-
-    sum = 0.0;
-
-    if (freq < 1)
-        freq = 1.0;
-    else if (freq > (self->sr * 0.5))
-        freq = self->sr * 0.5;
-
-    if (bandwidth < 1)
-        bandwidth = 1.0;
-    else if (bandwidth > (self->sr * 0.5))
-        bandwidth = self->sr * 0.5;
-
-    switch (self->filtertype)
-    {
-        case 0:
-            /* PULSE */
-            w = (int)(self->sr / freq);
-            bw = (int)(self->sr / bandwidth);
-
-            for (i = 0; i < self->size; i++)
-            {
-                if ((i % w) <= bw)
-                {
-                    val = 1.0;
-                    self->impulse[i] = val;
-                    sum += val;
-                }
-                else
-                {
-                    self->impulse[i] = 0.0;
-                }
-
-            }
-
-            for (i = 0; i < self->size; i++)
-            {
-                self->impulse[i] /= sum;
-            }
-
-            break;
-
-        case 1:
-            /* PULSELP */
-            w = (int)(self->sr / freq);
-            bw = (int)(self->sr / bandwidth);
-
-            for (i = 0; i < self->size; i++)
-            {
-                if ((i % w) <= bw)
-                {
-                    n = i % w;
-                    val = 0.5 * (1.0 - MYCOS(TWOPI * n / (bw - 1)));
-                    self->impulse[i] = val;
-                    sum += val;
-                }
-                else
-                {
-                    self->impulse[i] = 0.0;
-                }
-
-            }
-
-            for (i = 0; i < self->size; i++)
-            {
-                self->impulse[i] /= sum;
-            }
-
-            break;
-
-        case 2:
-            /* PULSEODD */
-            w = (int)(self->sr / (freq * 2));
-            bw = (int)(self->sr / bandwidth);
-            dir = 0;
-            gate = 0;
-
-            for (i = 0; i < self->size; i++)
-            {
-                if ((i % w) <= bw)
-                {
-                    if (gate == 1)
-                    {
-                        dir++;
-                        gate = 0;
-                    }
-
-                    if ((dir % 2) == 0)
-                        val = 1.0;
-                    else
-                        val = -1.0;
-
-                    self->impulse[i] = val;
-                    sum += MYFABS(val);
-                }
-                else
-                {
-                    gate = 1;
-                    self->impulse[i] = 0.0;
-                }
-            }
-
-            for (i = 0; i < self->size; i++)
-            {
-                self->impulse[i] /= sum;
-            }
-
-            break;
-
-        case 3:
-            /* PULSEODDLP */
-            w = (int)(self->sr / (freq * 2));
-            bw = (int)(self->sr / bandwidth);
-            dir = 0;
-            gate = 0;
-
-            for (i = 0; i < self->size; i++)
-            {
-                if ((i % w) <= bw)
-                {
-                    n = i % w;
-                    val = 0.5 * (1.0 - MYCOS(TWOPI * n / (bw - 1)));
-
-                    if (gate == 1)
-                    {
-                        dir++;
-                        gate = 0;
-                    }
-
-                    if ((dir % 2) == 1)
-                        val = -val;
-
-                    self->impulse[i] = val;
-                    sum += MYFABS(val);
-                }
-                else
-                {
-                    gate = 1;
-                    self->impulse[i] = 0.0;
-                }
-            }
-
-            for (i = 0; i < self->size; i++)
-            {
-                self->impulse[i] /= sum;
-            }
-
-            break;
-    }
-}
-
-static void
-IRPulse_filters(IRPulse *self)
-{
-    int i, j, tmp_count;
-    MYFLT freq, bw;
-
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    if (self->modebuffer[2] == 0)
-        freq = PyFloat_AS_DOUBLE(self->freq);
-    else
-    {
-        MYFLT *fr = Stream_getData((Stream *)self->freq_stream);
-        freq = fr[0];
-    }
-
-    if (self->modebuffer[3] == 0)
-        bw = PyFloat_AS_DOUBLE(self->bandwidth);
-    else
-    {
-        MYFLT *band = Stream_getData((Stream *)self->bandwidth_stream);
-        bw = band[0];
-    }
-
-    if (freq != self->last_freq || bw != self->last_bandwidth || self->changed == 1)
-    {
-        IRPulse_create_impulse(self, freq, bw);
-        self->last_freq = freq;
-        self->last_bandwidth = bw;
-        self->changed = 0;
-    }
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        self->data[i] = 0.0;
-        tmp_count = self->count;
-
-        for (j = 0; j < self->size; j++)
-        {
-            if (tmp_count < 0)
-                tmp_count += self->size;
-
-            self->data[i] += self->input_tmp[tmp_count--] * self->impulse[j];
-        }
-
-        self->count++;
-
-        if (self->count == self->size)
-            self->count = 0;
-
-        self->input_tmp[self->count] = in[i];
-    }
-}
-
-static void IRPulse_postprocessing_ii(IRPulse *self) { POST_PROCESSING_II };
-static void IRPulse_postprocessing_ai(IRPulse *self) { POST_PROCESSING_AI };
-static void IRPulse_postprocessing_ia(IRPulse *self) { POST_PROCESSING_IA };
-static void IRPulse_postprocessing_aa(IRPulse *self) { POST_PROCESSING_AA };
-static void IRPulse_postprocessing_ireva(IRPulse *self) { POST_PROCESSING_IREVA };
-static void IRPulse_postprocessing_areva(IRPulse *self) { POST_PROCESSING_AREVA };
-static void IRPulse_postprocessing_revai(IRPulse *self) { POST_PROCESSING_REVAI };
-static void IRPulse_postprocessing_revaa(IRPulse *self) { POST_PROCESSING_REVAA };
-static void IRPulse_postprocessing_revareva(IRPulse *self) { POST_PROCESSING_REVAREVA };
-
-static void
-IRPulse_setProcMode(IRPulse *self)
-{
-    int muladdmode;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
-
-    self->proc_func_ptr = PYO_AUDIO_CALLBACK(IRPulse_filters);
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(IRPulse_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(IRPulse_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(IRPulse_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(IRPulse_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(IRPulse_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(IRPulse_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(IRPulse_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(IRPulse_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(IRPulse_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-IRPulse_compute_next_data_frame(IRPulse *self)
-{
-    (*self->proc_func_ptr)(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-IRPulse_traverse(IRPulse *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
     Py_VISIT(self->input);
-    Py_VISIT(self->freq);
-    Py_VISIT(self->bandwidth);
+    Py_VISIT(self->input_stream);
+    Py_VISIT(self->freq.object);
+    Py_VISIT(self->freq.stream);
+    Py_VISIT(self->bandwidth.object);
+    Py_VISIT(self->bandwidth.stream);
+
     return 0;
 }
 
-static int
-IRPulse_clear(IRPulse *self)
+static int IRPulse_clear(IRPulse *self)
 {
-    pyo_CLEAR
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_ir_pulse_destroy(&self->dsp);
+    Py_CLEAR(self->server);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Py_CLEAR(self->input_stream);
     Py_CLEAR(self->input);
-    Py_CLEAR(self->freq);
-    Py_CLEAR(self->bandwidth);
+    Asig_ClearParameter(&self->freq);
+    Asig_ClearParameter(&self->bandwidth);
+
     return 0;
 }
 
-static void
-IRPulse_dealloc(IRPulse* self)
+static void IRPulse_dealloc(IRPulse *self)
 {
-    pyo_DEALLOC
-    PyMem_RawFree(self->input_tmp);
-    PyMem_RawFree(self->impulse);
+    pyo_GC_UNTRACK(self);
     IRPulse_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-IRPulse_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject *IRPulse_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
 {
-    int i;
-    PyObject *inputtmp, *input_streamtmp, *freqtmp = NULL, *bandwidthtmp = NULL, *multmp = NULL, *addtmp = NULL;
-    IRPulse *self;
-    self = (IRPulse *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    PyObject *input;
+    PyObject *freq = NULL;
+    PyObject *bandwidth = NULL;
+    int filter_type = 0;
+    int order = 256;
+    PyObject *mul = NULL;
+    PyObject *add = NULL;
+
+    /* Public constructor keyword order. */
+    static char *keywords[] = {"input", "freq", "bw", "type", "order", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(
+        args,
+        kwds,
+        "O|OOiiOO",
+        keywords,
+        &input,
+        &freq,
+        &bandwidth,
+        &filter_type,
+        &order,
+        &mul,
+        &add
+    ))
+    {
         return NULL;
+    }
 
-    self->last_freq = -1.0;
-    self->last_bandwidth = -1.0;
-    self->freq = PyFloat_FromDouble(500.0);
-    self->bandwidth = PyFloat_FromDouble(2500.0);
-    self->filtertype = 0;
-    self->order = 256;
-    self->count = 0;
-    self->changed = 0;
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
-    self->modebuffer[2] = 0;
-    self->modebuffer[3] = 0;
+    IRPulse *self = (IRPulse *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        return NULL;
+    }
 
-    INIT_OBJECT_COMMON
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(IRPulse_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(IRPulse_setProcMode);
-
-    static char *kwlist[] = {"input", "freq", "bw", "type", "order", "mul", "add", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "O|OOiiOO", kwlist, &inputtmp, &freqtmp, &bandwidthtmp, &self->filtertype, &self->order, &multmp, &addtmp)) {
+    INIT_OBJECT_COMMON_DSP
+    int frames = asig_server_get_buffer_size(&((Server *)self->server)->dsp);
+    self->input_stream = Asig_GetStream(input, frames);
+    if (!self->input_stream)
+    {
         Py_DECREF(self);
+
         return NULL;
     }
 
-    INIT_INPUT_STREAM
-
-    if (freqtmp)
+    self->input = Py_NewRef(input);
+    asig_status status = asig_ir_pulse_init_from_server(
+        &self->dsp,
+        &((Server *)self->server)->dsp,
+        self->input_stream->core,
+        order,
+        filter_type,
+        NULL
+    );
+    if (convolve_status(status) < 0)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFreq", freqtmp);
+        Py_DECREF(self);
+
+        return NULL;
     }
 
-    if (bandwidthtmp)
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(IRPulse_compute_next_data_frame));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    if (freq)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setBandwidth", bandwidthtmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFreq", freq);
     }
 
-    if (multmp)
+    if (bandwidth)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setBandwidth", bandwidth);
     }
 
-    if (addtmp)
+    if (mul)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", mul);
+    }
+
+    if (add)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", add);
     }
 
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
 
-    IRPulse_alloc_memory(self);
-
-    (*self->mode_func_ptr)(self);
-
     return (PyObject *)self;
 }
 
-static PyObject * IRPulse_getServer(IRPulse* self) { GET_SERVER };
-static PyObject * IRPulse_getStream(IRPulse* self) { GET_STREAM };
-static PyObject * IRPulse_setMul(IRPulse *self, PyObject *arg) { SET_MUL };
-static PyObject * IRPulse_setAdd(IRPulse *self, PyObject *arg) { SET_ADD };
-static PyObject * IRPulse_setSub(IRPulse *self, PyObject *arg) { SET_SUB };
-static PyObject * IRPulse_setDiv(IRPulse *self, PyObject *arg) { SET_DIV };
-
-static PyObject * IRPulse_play(IRPulse *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * IRPulse_out(IRPulse *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * IRPulse_stop(IRPulse *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * IRPulse_multiply(IRPulse *self, PyObject *arg) { MULTIPLY };
-static PyObject * IRPulse_inplace_multiply(IRPulse *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * IRPulse_add(IRPulse *self, PyObject *arg) { ADD };
-static PyObject * IRPulse_inplace_add(IRPulse *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * IRPulse_sub(IRPulse *self, PyObject *arg) { SUB };
-static PyObject * IRPulse_inplace_sub(IRPulse *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * IRPulse_div(IRPulse *self, PyObject *arg) { DIV };
-static PyObject * IRPulse_inplace_div(IRPulse *self, PyObject *arg) { INPLACE_DIV };
-
-static PyObject * IRPulse_setFreq(IRPulse *self, PyObject *arg) { SET_PARAM(self->freq, self->freq_stream, 2); }
-static PyObject * IRPulse_setBandwidth(IRPulse *self, PyObject *arg) { SET_PARAM(self->bandwidth, self->bandwidth_stream, 3); }
-
-static PyObject *
-IRPulse_setType(IRPulse *self, PyObject *arg)
+static PyObject *IRPulse_getServer(IRPulse *self)
 {
+    GET_SERVER
+}
 
-    ASSERT_ARG_NOT_NULL
+static PyObject *IRPulse_getStream(IRPulse *self)
+{
+    GET_STREAM
+}
 
+static PyObject *IRPulse_setMul(IRPulse *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *IRPulse_setAdd(IRPulse *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *IRPulse_setSub(IRPulse *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *IRPulse_setDiv(IRPulse *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *IRPulse_play(IRPulse *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 0);
+}
+
+static PyObject *IRPulse_out(IRPulse *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 1);
+}
+
+static PyObject *IRPulse_stop(IRPulse *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Stop(&self->dsp.base, args, kwds);
+}
+
+static PyObject *IRPulse_multiply(IRPulse *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject *IRPulse_inplace_multiply(IRPulse *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject *IRPulse_add(IRPulse *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject *IRPulse_inplace_add(IRPulse *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject *IRPulse_sub(IRPulse *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject *IRPulse_inplace_sub(IRPulse *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject *IRPulse_div(IRPulse *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject *IRPulse_inplace_div(IRPulse *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject *IRPulse_getMulAttribute(IRPulse *self, void *closure)
+{
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int IRPulse_setMulAttribute(IRPulse *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete mul.");
+
+        return -1;
+    }
+
+    PyObject *result = IRPulse_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *IRPulse_getAddAttribute(IRPulse *self, void *closure)
+{
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int IRPulse_setAddAttribute(IRPulse *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete add.");
+
+        return -1;
+    }
+
+    PyObject *result = IRPulse_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *IRPulse_getInputAttribute(IRPulse *self, void *closure)
+{
+    return Py_NewRef(self->input);
+}
+
+static int IRPulse_setInputAttribute(IRPulse *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete input.");
+
+        return -1;
+    }
+
+    Stream *stream = Asig_GetStream(value, self->dsp.base.bufsize);
+    if (!stream)
+    {
+        return -1;
+    }
+
+    if (asig_ir_pulse_set_input(&self->dsp, stream->core) != ASIG_OK)
+    {
+        Py_DECREF(stream);
+        PyErr_SetString(PyExc_ValueError, "Invalid math input connection.");
+
+        return -1;
+    }
+
+    PyObject *previous_input = self->input;
+    Stream *previous_stream = self->input_stream;
+    self->input = Py_NewRef(value);
+    self->input_stream = stream;
+    Py_XDECREF(previous_stream);
+    Py_XDECREF(previous_input);
+
+    return 0;
+}
+
+static void IRPulse_applyFreq(void *context, double value, const asig_stream *source)
+{
+    asig_ir_pulse *self = context;
+    asig_status status;
+    if (source)
+    {
+        status = asig_ir_pulse_set_freq_stream(self, source);
+    }
+    else
+    {
+        status = asig_ir_pulse_set_freq(self, value);
+    }
+
+    convolve_status(status);
+}
+
+static PyObject *IRPulse_setFreq(IRPulse *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->freq, IRPulse_applyFreq, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *IRPulse_getFreqAttribute(IRPulse *self, void *closure)
+{
+    return Asig_GetParameter(&self->freq, self->dsp.freq);
+}
+
+static int IRPulse_setFreqAttribute(IRPulse *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete freq.");
+
+        return -1;
+    }
+
+    PyObject *result = IRPulse_setFreq(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void IRPulse_applyBandwidth(void *context, double value, const asig_stream *source)
+{
+    asig_ir_pulse *self = context;
+    asig_status status;
+    if (source)
+    {
+        status = asig_ir_pulse_set_bandwidth_stream(self, source);
+    }
+    else
+    {
+        status = asig_ir_pulse_set_bandwidth(self, value);
+    }
+
+    convolve_status(status);
+}
+
+static PyObject *IRPulse_setBandwidth(IRPulse *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->bandwidth, IRPulse_applyBandwidth, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *IRPulse_getBandwidthAttribute(IRPulse *self, void *closure)
+{
+    return Asig_GetParameter(&self->bandwidth, self->dsp.bandwidth);
+}
+
+static int IRPulse_setBandwidthAttribute(IRPulse *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete bandwidth.");
+
+        return -1;
+    }
+
+    PyObject *result = IRPulse_setBandwidth(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *IRPulse_setType(IRPulse *self, PyObject *arg)
+{
     if (PyLong_Check(arg))
     {
-        self->filtertype = PyLong_AsLong(arg);
-        self->changed = 1;
+        long value = PyLong_AsLong(arg);
+        if (PyErr_Occurred())
+        {
+            return NULL;
+        }
+
+        if (value < INT_MIN || value > INT_MAX)
+        {
+            PyErr_SetString(PyExc_OverflowError, "Filter type does not fit a C integer.");
+
+            return NULL;
+        }
+
+        if (convolve_status(asig_ir_pulse_set_type(&self->dsp, (int)value)) < 0)
+        {
+            return NULL;
+        }
     }
 
     Py_RETURN_NONE;
 }
 
+/* Native-backed input/control and arithmetic properties. */
+static PyGetSetDef IRPulse_getset[] =
+{
+    {"freq", (getter)IRPulse_getFreqAttribute, (setter)IRPulse_setFreqAttribute, NULL, NULL},
+    {"bandwidth", (getter)IRPulse_getBandwidthAttribute, (setter)IRPulse_setBandwidthAttribute, NULL, NULL},
+
+    {"input", (getter)IRPulse_getInputAttribute, (setter)IRPulse_setInputAttribute, NULL, NULL},
+    {"mul", (getter)IRPulse_getMulAttribute, (setter)IRPulse_setMulAttribute, NULL, NULL},
+    {"add", (getter)IRPulse_getAddAttribute, (setter)IRPulse_setAddAttribute, NULL, NULL},
+    {NULL}
+};
+
+/* FIR PyMemberDef declarations. */
 static PyMemberDef IRPulse_members[] =
 {
     {"server", T_OBJECT_EX, offsetof(IRPulse, server), 0, "Pyo server."},
     {"stream", T_OBJECT_EX, offsetof(IRPulse, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(IRPulse, input), 0, "Input sound object."},
-    {"freq", T_OBJECT_EX, offsetof(IRPulse, freq), 0, "Cutoff or center frequency."},
-    {"bandwidth", T_OBJECT_EX, offsetof(IRPulse, bandwidth), 0, "Bandwidth, in Hz, for bandreject and bandpass filters."},
-    {"mul", T_OBJECT_EX, offsetof(IRPulse, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(IRPulse, add), 0, "Add factor."},
     {NULL}  /* Sentinel */
 };
 
+/* FIR PyMethodDef declarations. */
 static PyMethodDef IRPulse_methods[] =
 {
     {"getServer", (PyCFunction)IRPulse_getServer, METH_NOARGS, "Returns server object."},
@@ -1581,6 +1842,7 @@ static PyMethodDef IRPulse_methods[] =
     {NULL}  /* Sentinel */
 };
 
+/* FIR PyType_Slot declarations. */
 static PyType_Slot IRPulseType_slots[] =
 {
     {Py_tp_dealloc, IRPulse_dealloc},
@@ -1589,6 +1851,7 @@ static PyType_Slot IRPulseType_slots[] =
     {Py_tp_clear, IRPulse_clear},
     {Py_tp_methods, IRPulse_methods},
     {Py_tp_members, IRPulse_members},
+    {Py_tp_getset, IRPulse_getset},
     {Py_nb_add, IRPulse_add},
     {Py_nb_subtract, IRPulse_sub},
     {Py_nb_multiply, IRPulse_multiply},
@@ -1601,6 +1864,7 @@ static PyType_Slot IRPulseType_slots[] =
     {0, NULL}
 };
 
+/* FIR PyType_Spec declarations. */
 static PyType_Spec IRPulseType_spec =
 {
     "_pyo.IRPulse_base",
@@ -1610,365 +1874,506 @@ static PyType_Spec IRPulseType_spec =
     IRPulseType_slots
 };
 
-PyTypeObject *
-PyoCreateIRPulseType(PyObject *module)
+PyTypeObject *PyoCreateIRPulseType(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &IRPulseType_spec, NULL);
 }
 
-/************/
-/* IRFM */
-/************/
+/* Python source references and owned native ir_fm processor. */
 typedef struct
 {
-    pyo_audio_HEAD
+    asig_audio_HEAD
     PyObject *input;
     Stream *input_stream;
-    PyObject *carrier;
-    Stream *carrier_stream;
-    PyObject *ratio;
-    Stream *ratio_stream;
-    PyObject *index;
-    Stream *index_stream;
-    int modebuffer[5]; // need at least 2 slots for mul & add
-    MYFLT *impulse;
-    MYFLT *input_tmp;
-    int count;
-    int order;
-    int size;
-    MYFLT last_carrier;
-    MYFLT last_ratio;
-    MYFLT last_index;
+    AsigParameter carrier;
+    AsigParameter ratio;
+    AsigParameter index;
+    asig_ir_fm dsp;
 } IRFM;
 
-static void
-IRFM_alloc_memory(IRFM *self)
+static void IRFM_compute_next_data_frame(IRFM *self)
 {
-    int i;
-
-    if ((self->order % 2) != 0)
-        self->order += 1;
-
-    self->size = self->order + 1;
-
-    self->input_tmp = (MYFLT *)PyMem_RawRealloc(self->input_tmp, self->size * sizeof(MYFLT));
-    self->impulse = (MYFLT *)PyMem_RawRealloc(self->impulse, self->size * sizeof(MYFLT));
-
-    for (i = 0; i < self->size; i++)
-    {
-        self->input_tmp[i] = self->impulse[i] = 0.0;
-    }
+    asig_ir_fm_process(&self->dsp);
 }
 
-static void
-IRFM_create_impulse(IRFM *self, MYFLT carrier, MYFLT ratio, MYFLT index)
+static int IRFM_traverse(IRFM *self, visitproc visit, void *arg)
 {
-    int i;
-    MYFLT val, sum, invSum, env, mod, fc, bw, modamp;
-
-    if (carrier < 1)
-        carrier = 1.0;
-    else if (carrier > (self->sr * 0.5))
-        carrier = self->sr * 0.5;
-
-    if (ratio < 0.0001)
-        ratio = 0.0001;
-    else if (ratio > (self->sr * 0.5))
-        ratio = self->sr * 0.5;
-
-    if (index < 0)
-        index = 0.0;
-
-    fc = carrier / self->sr * self->order;
-    bw = carrier * ratio / self->sr * self->order;
-    modamp = index * TWOPI * bw / self->order;
-    sum = 0.0;
-
-    for (i = 0; i < self->size; i++)
-    {
-        env = 0.5 * (1.0 - MYCOS(TWOPI * i / self->order));
-        mod = modamp * MYSIN(TWOPI * bw * i / self->order);
-        val = MYSIN(TWOPI * (fc + mod) * i / self->order) * env;
-        sum += MYFABS(val);
-        self->impulse[i] = val;
-    }
-
-    invSum = 1.0 / sum;
-
-    for (i = 0; i < self->size; i++)
-    {
-        self->impulse[i] *= invSum;
-    }
-}
-
-static void
-IRFM_filters(IRFM *self)
-{
-    int i, j, tmp_count;
-    MYFLT carrier, ratio, index;
-
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    if (self->modebuffer[2] == 0)
-        carrier = PyFloat_AS_DOUBLE(self->carrier);
-    else
-    {
-        MYFLT *car = Stream_getData((Stream *)self->carrier_stream);
-        carrier = car[0];
-    }
-
-    if (self->modebuffer[3] == 0)
-        ratio = PyFloat_AS_DOUBLE(self->ratio);
-    else
-    {
-        MYFLT *rat = Stream_getData((Stream *)self->ratio_stream);
-        ratio = rat[0];
-    }
-
-    if (self->modebuffer[4] == 0)
-        index = PyFloat_AS_DOUBLE(self->index);
-    else
-    {
-        MYFLT *ind = Stream_getData((Stream *)self->index_stream);
-        index = ind[0];
-    }
-
-    if (carrier != self->last_carrier || ratio != self->last_ratio || index != self->last_index)
-    {
-        IRFM_create_impulse(self, carrier, ratio, index);
-        self->last_carrier = carrier;
-        self->last_ratio = ratio;
-        self->last_index = index;
-    }
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        self->data[i] = 0.0;
-        tmp_count = self->count;
-
-        for (j = 0; j < self->size; j++)
-        {
-            if (tmp_count < 0)
-                tmp_count += self->size;
-
-            self->data[i] += self->input_tmp[tmp_count--] * self->impulse[j];
-        }
-
-        self->count++;
-
-        if (self->count == self->size)
-            self->count = 0;
-
-        self->input_tmp[self->count] = in[i];
-    }
-}
-
-static void IRFM_postprocessing_ii(IRFM *self) { POST_PROCESSING_II };
-static void IRFM_postprocessing_ai(IRFM *self) { POST_PROCESSING_AI };
-static void IRFM_postprocessing_ia(IRFM *self) { POST_PROCESSING_IA };
-static void IRFM_postprocessing_aa(IRFM *self) { POST_PROCESSING_AA };
-static void IRFM_postprocessing_ireva(IRFM *self) { POST_PROCESSING_IREVA };
-static void IRFM_postprocessing_areva(IRFM *self) { POST_PROCESSING_AREVA };
-static void IRFM_postprocessing_revai(IRFM *self) { POST_PROCESSING_REVAI };
-static void IRFM_postprocessing_revaa(IRFM *self) { POST_PROCESSING_REVAA };
-static void IRFM_postprocessing_revareva(IRFM *self) { POST_PROCESSING_REVAREVA };
-
-static void
-IRFM_setProcMode(IRFM *self)
-{
-    int muladdmode;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
-
-    self->proc_func_ptr = PYO_AUDIO_CALLBACK(IRFM_filters);
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(IRFM_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(IRFM_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(IRFM_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(IRFM_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(IRFM_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(IRFM_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(IRFM_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(IRFM_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(IRFM_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-IRFM_compute_next_data_frame(IRFM *self)
-{
-    (*self->proc_func_ptr)(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-IRFM_traverse(IRFM *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
     Py_VISIT(self->input);
-    Py_VISIT(self->carrier);
-    Py_VISIT(self->ratio);
-    Py_VISIT(self->index);
+    Py_VISIT(self->input_stream);
+    Py_VISIT(self->carrier.object);
+    Py_VISIT(self->carrier.stream);
+    Py_VISIT(self->ratio.object);
+    Py_VISIT(self->ratio.stream);
+    Py_VISIT(self->index.object);
+    Py_VISIT(self->index.stream);
+
     return 0;
 }
 
-static int
-IRFM_clear(IRFM *self)
+static int IRFM_clear(IRFM *self)
 {
-    pyo_CLEAR
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_ir_fm_destroy(&self->dsp);
+    Py_CLEAR(self->server);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Py_CLEAR(self->input_stream);
     Py_CLEAR(self->input);
-    Py_CLEAR(self->carrier);
-    Py_CLEAR(self->ratio);
-    Py_CLEAR(self->index);
+    Asig_ClearParameter(&self->carrier);
+    Asig_ClearParameter(&self->ratio);
+    Asig_ClearParameter(&self->index);
+
     return 0;
 }
 
-static void
-IRFM_dealloc(IRFM* self)
+static void IRFM_dealloc(IRFM *self)
 {
-    pyo_DEALLOC
-    PyMem_RawFree(self->input_tmp);
-    PyMem_RawFree(self->impulse);
+    pyo_GC_UNTRACK(self);
     IRFM_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-IRFM_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject *IRFM_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
 {
-    int i;
-    PyObject *inputtmp, *input_streamtmp, *carriertmp = NULL, *ratiotmp = NULL, *indextmp = NULL, *multmp = NULL, *addtmp = NULL;
-    IRFM *self;
-    self = (IRFM *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    PyObject *input;
+    PyObject *carrier = NULL;
+    PyObject *ratio = NULL;
+    PyObject *index = NULL;
+    int order = 256;
+    PyObject *mul = NULL;
+    PyObject *add = NULL;
+
+    /* Public constructor keyword order. */
+    static char *keywords[] = {"input", "carrier", "ratio", "index", "order", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(
+        args,
+        kwds,
+        "O|OOOiOO",
+        keywords,
+        &input,
+        &carrier,
+        &ratio,
+        &index,
+        &order,
+        &mul,
+        &add
+    ))
+    {
         return NULL;
+    }
 
-    self->last_carrier = -1.0;
-    self->last_ratio = -1.0;
-    self->last_index = -1.0;
-    self->carrier = PyFloat_FromDouble(1000.0);
-    self->ratio = PyFloat_FromDouble(0.5);
-    self->index = PyFloat_FromDouble(3.0);
-    self->order = 256;
-    self->count = 0;
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
-    self->modebuffer[2] = 0;
-    self->modebuffer[3] = 0;
-    self->modebuffer[4] = 0;
+    IRFM *self = (IRFM *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        return NULL;
+    }
 
-    INIT_OBJECT_COMMON
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(IRFM_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(IRFM_setProcMode);
-
-    static char *kwlist[] = {"input", "carrier", "ratio", "index", "order", "mul", "add", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "O|OOOiOO", kwlist, &inputtmp, &carriertmp, &ratiotmp, &indextmp, &self->order, &multmp, &addtmp)) {
+    INIT_OBJECT_COMMON_DSP
+    int frames = asig_server_get_buffer_size(&((Server *)self->server)->dsp);
+    self->input_stream = Asig_GetStream(input, frames);
+    if (!self->input_stream)
+    {
         Py_DECREF(self);
+
         return NULL;
     }
 
-    INIT_INPUT_STREAM
-
-    if (carriertmp)
+    self->input = Py_NewRef(input);
+    asig_status status = asig_ir_fm_init_from_server(
+        &self->dsp,
+        &((Server *)self->server)->dsp,
+        self->input_stream->core,
+        order,
+        NULL
+    );
+    if (convolve_status(status) < 0)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setCarrier", carriertmp);
+        Py_DECREF(self);
+
+        return NULL;
     }
 
-    if (ratiotmp)
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(IRFM_compute_next_data_frame));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    if (carrier)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setRatio", ratiotmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setCarrier", carrier);
     }
 
-    if (indextmp)
+    if (ratio)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setIndex", indextmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setRatio", ratio);
     }
 
-    if (multmp)
+    if (index)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setIndex", index);
     }
 
-    if (addtmp)
+    if (mul)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", mul);
+    }
+
+    if (add)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", add);
     }
 
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
 
-    IRFM_alloc_memory(self);
-
-    (*self->mode_func_ptr)(self);
-
     return (PyObject *)self;
 }
 
-static PyObject * IRFM_getServer(IRFM* self) { GET_SERVER };
-static PyObject * IRFM_getStream(IRFM* self) { GET_STREAM };
-static PyObject * IRFM_setMul(IRFM *self, PyObject *arg) { SET_MUL };
-static PyObject * IRFM_setAdd(IRFM *self, PyObject *arg) { SET_ADD };
-static PyObject * IRFM_setSub(IRFM *self, PyObject *arg) { SET_SUB };
-static PyObject * IRFM_setDiv(IRFM *self, PyObject *arg) { SET_DIV };
+static PyObject *IRFM_getServer(IRFM *self)
+{
+    GET_SERVER
+}
 
-static PyObject * IRFM_play(IRFM *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * IRFM_out(IRFM *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * IRFM_stop(IRFM *self, PyObject *args, PyObject *kwds) { STOP };
+static PyObject *IRFM_getStream(IRFM *self)
+{
+    GET_STREAM
+}
 
-static PyObject * IRFM_multiply(IRFM *self, PyObject *arg) { MULTIPLY };
-static PyObject * IRFM_inplace_multiply(IRFM *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * IRFM_add(IRFM *self, PyObject *arg) { ADD };
-static PyObject * IRFM_inplace_add(IRFM *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * IRFM_sub(IRFM *self, PyObject *arg) { SUB };
-static PyObject * IRFM_inplace_sub(IRFM *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * IRFM_div(IRFM *self, PyObject *arg) { DIV };
-static PyObject * IRFM_inplace_div(IRFM *self, PyObject *arg) { INPLACE_DIV };
+static PyObject *IRFM_setMul(IRFM *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
 
-static PyObject * IRFM_setCarrier(IRFM *self, PyObject *arg) { SET_PARAM(self->carrier, self->carrier_stream, 2); }
-static PyObject * IRFM_setRatio(IRFM *self, PyObject *arg) { SET_PARAM(self->ratio, self->ratio_stream, 3); }
-static PyObject * IRFM_setIndex(IRFM *self, PyObject *arg) { SET_PARAM(self->index, self->index_stream, 4); }
+static PyObject *IRFM_setAdd(IRFM *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
 
+static PyObject *IRFM_setSub(IRFM *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *IRFM_setDiv(IRFM *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *IRFM_play(IRFM *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 0);
+}
+
+static PyObject *IRFM_out(IRFM *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 1);
+}
+
+static PyObject *IRFM_stop(IRFM *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Stop(&self->dsp.base, args, kwds);
+}
+
+static PyObject *IRFM_multiply(IRFM *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject *IRFM_inplace_multiply(IRFM *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject *IRFM_add(IRFM *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject *IRFM_inplace_add(IRFM *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject *IRFM_sub(IRFM *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject *IRFM_inplace_sub(IRFM *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject *IRFM_div(IRFM *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject *IRFM_inplace_div(IRFM *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject *IRFM_getMulAttribute(IRFM *self, void *closure)
+{
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int IRFM_setMulAttribute(IRFM *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete mul.");
+
+        return -1;
+    }
+
+    PyObject *result = IRFM_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *IRFM_getAddAttribute(IRFM *self, void *closure)
+{
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int IRFM_setAddAttribute(IRFM *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete add.");
+
+        return -1;
+    }
+
+    PyObject *result = IRFM_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *IRFM_getInputAttribute(IRFM *self, void *closure)
+{
+    return Py_NewRef(self->input);
+}
+
+static int IRFM_setInputAttribute(IRFM *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete input.");
+
+        return -1;
+    }
+
+    Stream *stream = Asig_GetStream(value, self->dsp.base.bufsize);
+    if (!stream)
+    {
+        return -1;
+    }
+
+    if (asig_ir_fm_set_input(&self->dsp, stream->core) != ASIG_OK)
+    {
+        Py_DECREF(stream);
+        PyErr_SetString(PyExc_ValueError, "Invalid math input connection.");
+
+        return -1;
+    }
+
+    PyObject *previous_input = self->input;
+    Stream *previous_stream = self->input_stream;
+    self->input = Py_NewRef(value);
+    self->input_stream = stream;
+    Py_XDECREF(previous_stream);
+    Py_XDECREF(previous_input);
+
+    return 0;
+}
+
+static void IRFM_applyCarrier(void *context, double value, const asig_stream *source)
+{
+    asig_ir_fm *self = context;
+    asig_status status;
+    if (source)
+    {
+        status = asig_ir_fm_set_carrier_stream(self, source);
+    }
+    else
+    {
+        status = asig_ir_fm_set_carrier(self, value);
+    }
+
+    convolve_status(status);
+}
+
+static PyObject *IRFM_setCarrier(IRFM *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->carrier, IRFM_applyCarrier, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *IRFM_getCarrierAttribute(IRFM *self, void *closure)
+{
+    return Asig_GetParameter(&self->carrier, self->dsp.carrier);
+}
+
+static int IRFM_setCarrierAttribute(IRFM *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete carrier.");
+
+        return -1;
+    }
+
+    PyObject *result = IRFM_setCarrier(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void IRFM_applyRatio(void *context, double value, const asig_stream *source)
+{
+    asig_ir_fm *self = context;
+    asig_status status;
+    if (source)
+    {
+        status = asig_ir_fm_set_ratio_stream(self, source);
+    }
+    else
+    {
+        status = asig_ir_fm_set_ratio(self, value);
+    }
+
+    convolve_status(status);
+}
+
+static PyObject *IRFM_setRatio(IRFM *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->ratio, IRFM_applyRatio, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *IRFM_getRatioAttribute(IRFM *self, void *closure)
+{
+    return Asig_GetParameter(&self->ratio, self->dsp.ratio);
+}
+
+static int IRFM_setRatioAttribute(IRFM *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete ratio.");
+
+        return -1;
+    }
+
+    PyObject *result = IRFM_setRatio(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void IRFM_applyIndex(void *context, double value, const asig_stream *source)
+{
+    asig_ir_fm *self = context;
+    asig_status status;
+    if (source)
+    {
+        status = asig_ir_fm_set_index_stream(self, source);
+    }
+    else
+    {
+        status = asig_ir_fm_set_index(self, value);
+    }
+
+    convolve_status(status);
+}
+
+static PyObject *IRFM_setIndex(IRFM *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->index, IRFM_applyIndex, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *IRFM_getIndexAttribute(IRFM *self, void *closure)
+{
+    return Asig_GetParameter(&self->index, self->dsp.index);
+}
+
+static int IRFM_setIndexAttribute(IRFM *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete index.");
+
+        return -1;
+    }
+
+    PyObject *result = IRFM_setIndex(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+/* Native-backed input/control and arithmetic properties. */
+static PyGetSetDef IRFM_getset[] =
+{
+    {"carrier", (getter)IRFM_getCarrierAttribute, (setter)IRFM_setCarrierAttribute, NULL, NULL},
+    {"ratio", (getter)IRFM_getRatioAttribute, (setter)IRFM_setRatioAttribute, NULL, NULL},
+    {"index", (getter)IRFM_getIndexAttribute, (setter)IRFM_setIndexAttribute, NULL, NULL},
+
+    {"input", (getter)IRFM_getInputAttribute, (setter)IRFM_setInputAttribute, NULL, NULL},
+    {"mul", (getter)IRFM_getMulAttribute, (setter)IRFM_setMulAttribute, NULL, NULL},
+    {"add", (getter)IRFM_getAddAttribute, (setter)IRFM_setAddAttribute, NULL, NULL},
+    {NULL}
+};
+
+/* FIR PyMemberDef declarations. */
 static PyMemberDef IRFM_members[] =
 {
     {"server", T_OBJECT_EX, offsetof(IRFM, server), 0, "Pyo server."},
     {"stream", T_OBJECT_EX, offsetof(IRFM, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(IRFM, input), 0, "Input sound object."},
-    {"carrier", T_OBJECT_EX, offsetof(IRFM, carrier), 0, "Carrier frequency."},
-    {"ratio", T_OBJECT_EX, offsetof(IRFM, ratio), 0, "Modulator / carrier ratio."},
-    {"index", T_OBJECT_EX, offsetof(IRFM, index), 0, "Modulation index."},
-    {"mul", T_OBJECT_EX, offsetof(IRFM, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(IRFM, add), 0, "Add factor."},
     {NULL}  /* Sentinel */
 };
 
+/* FIR PyMethodDef declarations. */
 static PyMethodDef IRFM_methods[] =
 {
     {"getServer", (PyCFunction)IRFM_getServer, METH_NOARGS, "Returns server object."},
@@ -1986,6 +2391,7 @@ static PyMethodDef IRFM_methods[] =
     {NULL}  /* Sentinel */
 };
 
+/* FIR PyType_Slot declarations. */
 static PyType_Slot IRFMType_slots[] =
 {
     {Py_tp_dealloc, IRFM_dealloc},
@@ -1994,6 +2400,7 @@ static PyType_Slot IRFMType_slots[] =
     {Py_tp_clear, IRFM_clear},
     {Py_tp_methods, IRFM_methods},
     {Py_tp_members, IRFM_members},
+    {Py_tp_getset, IRFM_getset},
     {Py_nb_add, IRFM_add},
     {Py_nb_subtract, IRFM_sub},
     {Py_nb_multiply, IRFM_multiply},
@@ -2006,6 +2413,7 @@ static PyType_Slot IRFMType_slots[] =
     {0, NULL}
 };
 
+/* FIR PyType_Spec declarations. */
 static PyType_Spec IRFMType_spec =
 {
     "_pyo.IRFM_base",
@@ -2015,8 +2423,7 @@ static PyType_Spec IRFMType_spec =
     IRFMType_slots
 };
 
-PyTypeObject *
-PyoCreateIRFMType(PyObject *module)
+PyTypeObject *PyoCreateIRFMType(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &IRFMType_spec, NULL);
 }

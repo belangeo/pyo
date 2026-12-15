@@ -23,33 +23,19 @@
 #include <Python.h>
 #include "pyomodule.h"
 
+#include "pv_stream.h"
+
+/* GC-aware borrowed native PV descriptor; NULL core denotes an unbound or detached handle. */
 typedef struct
 {
     PyObject_HEAD
-    int fftsize;
-    int olaps;
-    MYFLT **magn;
-    MYFLT **freq;
-    int *count;
+    asig_pv_stream *core;
+    PyObject *owner;
 } PVStream;
 
-extern int PVStream_getFFTsize(PVStream *self);
-extern int PVStream_getOlaps(PVStream *self);
-extern MYFLT ** PVStream_getMagn(PVStream *self);
-extern MYFLT ** PVStream_getFreq(PVStream *self);
-extern int * PVStream_getCount(PVStream *self);
-extern void PVStream_setFFTsize(PVStream * self, int fftsize);
-extern void PVStream_setOlaps(PVStream * self, int olaps);
-extern void PVStream_setMagn(PVStream * self, MYFLT **data);
-extern void PVStream_setFreq(PVStream * self, MYFLT **data);
-extern void PVStream_setCount(PVStream * self, int *data);
-PyTypeObject * PyoCreatePVStreamType(PyObject *module);
-
-#define MAKE_NEW_PV_STREAM(self, type, rt_error) \
-    (self) = (PVStream *)(type)->tp_alloc((type), 0); \
-    if ((self) == rt_error) { return rt_error; } \
- \
-    (self)->fftsize = 1024; \
-    (self)->olaps = 4;
+void PVStream_bindCore(PVStream *self, asig_pv_stream *core, PyObject *owner);
+void PVStream_detach(PVStream *self);
+PVStream *PVStream_fromObject(PyObject *object, double sample_rate, int frames);
+PyTypeObject *PyoCreatePVStreamType(PyObject *module);
 
 #endif // _PVSTREAMMODULE_H

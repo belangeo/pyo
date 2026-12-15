@@ -29,6 +29,12 @@ from ._core import *
 from ._maps import *
 
 
+def _validate_lfo_types(value):
+    values = value if isinstance(value, list) else [value]
+    if not values or any(waveform < 0 or waveform > 7 for waveform in values):
+        raise ValueError("LFO waveform types must be between zero and seven.")
+
+
 ######################################################################
 ### Sources
 ######################################################################
@@ -207,6 +213,9 @@ class FastSine(PyoObject):
 
         """
         pyoArgsAssert(self, "i", x)
+        values = x if isinstance(x, list) else [x]
+        if not values or any(not isinstance(value, int) or value not in (0, 1) for value in values):
+            raise ValueError("FastSine quality must be zero or one.")
         self._quality = x
         x, lmax = convertArgsToLists(x)
         [obj.setQuality(wrap(x, i)) for i, obj in enumerate(self._base_objs)]
@@ -505,11 +514,14 @@ class Noise(PyoObject):
         :Args:
 
             x: int, {0, 1}
-                0 uses the system rand() method to generate number. Used as default.
-                1 uses a simple linear congruential generator, cheaper than rand().
+                0 uses the shared uniform random generator. Used as default.
+                1 uses a private 16-bit linear congruential generator.
 
         """
         pyoArgsAssert(self, "i", x)
+        values = x if isinstance(x, list) else [x]
+        if not values or any(not isinstance(value, int) or value not in (0, 1) for value in values):
+            raise ValueError("Noise type must be zero or one.")
         self._type = x
         x, lmax = convertArgsToLists(x)
         [obj.setType(wrap(x, i)) for i, obj in enumerate(self._base_objs)]
@@ -1366,6 +1378,7 @@ class LFO(PyoObject):
 
     def __init__(self, freq=100, sharp=0.5, type=0, mul=1, add=0):
         pyoArgsAssert(self, "OOiOO", freq, sharp, type, mul, add)
+        _validate_lfo_types(type)
         PyoObject.__init__(self, mul, add)
         self._freq = freq
         self._sharp = sharp
@@ -1427,6 +1440,7 @@ class LFO(PyoObject):
 
         """
         pyoArgsAssert(self, "i", x)
+        _validate_lfo_types(x)
         self._type = x
         x, lmax = convertArgsToLists(x)
         [obj.setType(wrap(x, i)) for i, obj in enumerate(self._base_objs)]

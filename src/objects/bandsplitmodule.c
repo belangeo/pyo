@@ -20,290 +20,266 @@
 
 #include <Python.h>
 #include "structmember.h"
-#include <math.h>
 #include "pyomodule.h"
 #include "streammodule.h"
 #include "servermodule.h"
 #include "dummymodule.h"
 
-typedef struct
-{
-    pyo_audio_HEAD
-    PyObject *input;
-    Stream *input_stream;
-    PyObject *q;
-    Stream *q_stream;
-    int bands;
-    MYFLT min_freq;
-    MYFLT max_freq;
-    int init;
-    MYFLT halfSr;
-    MYFLT TwoPiOnSr;
-    MYFLT *band_freqs;
-    // sample memories
-    MYFLT *x1;
-    MYFLT *x2;
-    MYFLT *y1;
-    MYFLT *y2;
-    // coefficients
-    MYFLT *b0;
-    MYFLT *b2;
-    MYFLT *a0;
-    MYFLT *a1;
-    MYFLT *a2;
-    MYFLT *buffer_streams;
-    int modebuffer[1];
-} BandSplitter;
+#include "asigmodule.h"
 
-static void
-BandSplitter_compute_variables(BandSplitter *self, MYFLT q)
+/* Translate native preparation/connection failures before changing Python references. */
+static int bandsplit_status(asig_status status)
 {
-    int i;
-    MYFLT freq;
-
-    for (i = 0; i < self->bands; i++)
+    if (status == ASIG_OK)
     {
-        freq = self->band_freqs[i];
-
-        if (freq <= 1)
-            freq = 1;
-        else if (freq >= self->halfSr)
-            freq = self->halfSr;
-
-        MYFLT w0 = self->TwoPiOnSr * freq;
-        MYFLT c = MYCOS(w0);
-        MYFLT alpha = MYSIN(w0) / (2 * q);
-
-        self->b0[i] = alpha;
-        self->b2[i] = -alpha;
-        self->a0[i] = 1.0 / (1 + alpha);
-        self->a1[i] = -2 * c;
-        self->a2[i] = 1 - alpha;
-    }
-}
-
-static void
-BandSplitter_setFrequencies(BandSplitter *self)
-{
-    int i;
-    MYFLT frac = 1. / self->bands;
-
-    for (i = 0; i < self->bands; i++)
-    {
-        self->band_freqs[i] = MYPOW(MYPOW(self->max_freq / self->min_freq, frac), i) * self->min_freq;
-    }
-}
-
-static void
-BandSplitter_filters_i(BandSplitter *self)
-{
-    MYFLT val;
-    int j, i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    if (self->init == 1)
-    {
-        for (j = 0; j < self->bands; j++)
-        {
-            self->x1[j] = self->x2[j] = self->y1[j] = self->y2[j] = in[0];
-        }
-
-        self->init = 0;
+        return 0;
     }
 
-    for (j = 0; j < self->bands; j++)
+    if (status == ASIG_OUT_OF_MEMORY)
     {
-        for (i = 0; i < self->bufsize; i++)
-        {
-            val = ( (self->b0[j] * in[i]) + (self->b2[j] * self->x2[j]) - (self->a1[j] * self->y1[j]) - (self->a2[j] * self->y2[j]) ) * self->a0[j];
-            self->y2[j] = self->y1[j];
-            self->buffer_streams[i + j * self->bufsize] = self->y1[j] = val;
-            self->x2[j] = self->x1[j];
-            self->x1[j] = in[i];
-        }
-    }
-}
-
-static void
-BandSplitter_filters_a(BandSplitter *self)
-{
-    MYFLT val;
-    int j, i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    if (self->init == 1)
-    {
-        for (j = 0; j < self->bands; j++)
-        {
-            self->x1[j] = self->x2[j] = self->y1[j] = self->y2[j] = in[0];
-        }
-
-        self->init = 0;
-    }
-
-    MYFLT *q = Stream_getData((Stream *)self->q_stream);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        BandSplitter_compute_variables((BandSplitter *)self, q[i]);
-
-        for (j = 0; j < self->bands; j++)
-        {
-            val = ( (self->b0[j] * in[i]) + (self->b2[j] * self->x2[j]) - (self->a1[j] * self->y1[j]) - (self->a2[j] * self->y2[j]) ) * self->a0[j];
-            self->y2[j] = self->y1[j];
-            self->buffer_streams[i + j * self->bufsize] = self->y1[j] = val;
-            self->x2[j] = self->x1[j];
-            self->x1[j] = in[i];
-        }
-    }
-}
-
-MYFLT *
-BandSplitter_getSamplesBuffer(BandSplitter *self)
-{
-    return (MYFLT *)self->buffer_streams;
-}
-
-static void
-BandSplitter_setProcMode(BandSplitter *self)
-{
-    int procmode;
-    procmode = self->modebuffer[0];
-
-    switch (procmode)
-    {
-        case 0:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(BandSplitter_filters_i);
-            break;
-
-        case 1:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(BandSplitter_filters_a);
-            break;
-    }
-}
-
-static void
-BandSplitter_compute_next_data_frame(BandSplitter *self)
-{
-    (*self->proc_func_ptr)(self);
-}
-
-static int
-BandSplitter_traverse(BandSplitter *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->input);
-    Py_VISIT(self->q);
-    return 0;
-}
-
-static int
-BandSplitter_clear(BandSplitter *self)
-{
-    pyo_CLEAR
-    Py_CLEAR(self->input);
-    Py_CLEAR(self->q);
-    return 0;
-}
-
-static void
-BandSplitter_dealloc(BandSplitter* self)
-{
-    pyo_DEALLOC
-    PyMem_RawFree(self->band_freqs);
-    PyMem_RawFree(self->x1);
-    PyMem_RawFree(self->x2);
-    PyMem_RawFree(self->y1);
-    PyMem_RawFree(self->y2);
-    PyMem_RawFree(self->b0);
-    PyMem_RawFree(self->b2);
-    PyMem_RawFree(self->a0);
-    PyMem_RawFree(self->a1);
-    PyMem_RawFree(self->a2);
-    PyMem_RawFree(self->buffer_streams);
-    BandSplitter_clear(self);
-    Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
-}
-
-static PyObject *
-BandSplitter_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
-{
-    int i;
-    PyObject *inputtmp, *input_streamtmp, *qtmp = NULL;
-    BandSplitter *self;
-    self = (BandSplitter *)type->tp_alloc(type, 0);
-    if (self == NULL)
-        return NULL;
-
-
-    self->bands = 4;
-    self->q = PyFloat_FromDouble(1.);
-    self->init = 1;
-
-    INIT_OBJECT_COMMON
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(BandSplitter_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(BandSplitter_setProcMode);
-
-    self->halfSr = self->sr / 2.01;
-    self->TwoPiOnSr = TWOPI / self->sr;
-
-    static char *kwlist[] = {"input", "bands", "min", "max", "q", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, TYPE_O_IFFO, kwlist, &inputtmp, &self->bands, &self->min_freq, &self->max_freq, &qtmp)) {
-        Py_DECREF(self);
-        return NULL;
-    }
-
-    INIT_INPUT_STREAM
-
-    PYO_ADD_STREAM_OR_RETURN_NULL(self);
-
-    self->band_freqs = (MYFLT *)PyMem_RawRealloc(self->band_freqs, self->bands * sizeof(MYFLT));
-    self->x1 = (MYFLT *)PyMem_RawRealloc(self->x1, self->bands * sizeof(MYFLT));
-    self->x2 = (MYFLT *)PyMem_RawRealloc(self->x2, self->bands * sizeof(MYFLT));
-    self->y1 = (MYFLT *)PyMem_RawRealloc(self->y1, self->bands * sizeof(MYFLT));
-    self->y2 = (MYFLT *)PyMem_RawRealloc(self->y2, self->bands * sizeof(MYFLT));
-    self->b0 = (MYFLT *)PyMem_RawRealloc(self->b0, self->bands * sizeof(MYFLT));
-    self->b2 = (MYFLT *)PyMem_RawRealloc(self->b2, self->bands * sizeof(MYFLT));
-    self->a0 = (MYFLT *)PyMem_RawRealloc(self->a0, self->bands * sizeof(MYFLT));
-    self->a1 = (MYFLT *)PyMem_RawRealloc(self->a1, self->bands * sizeof(MYFLT));
-    self->a2 = (MYFLT *)PyMem_RawRealloc(self->a2, self->bands * sizeof(MYFLT));
-    self->buffer_streams = (MYFLT *)PyMem_RawRealloc(self->buffer_streams, self->bands * self->bufsize * sizeof(MYFLT));
-
-    BandSplitter_setFrequencies((BandSplitter *)self);
-
-    if (qtmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setQ", qtmp);
+        PyErr_NoMemory();
     }
     else
     {
-        BandSplitter_compute_variables((BandSplitter *)self, PyFloat_AS_DOUBLE(self->q));
+        PyErr_SetString(PyExc_ValueError, "Invalid band splitter configuration or connection.");
     }
 
-    (*self->mode_func_ptr)(self);
+    return -1;
+}
+
+/* Python source/control references and owned native band_splitter producer. */
+typedef struct
+{
+    PyObject_HEAD
+    PyObject *server;
+    Stream *stream;
+    AsigParameter input;
+    AsigParameter q;
+    asig_band_splitter dsp;
+} BandSplitter;
+
+static void BandSplitter_applyQ(void *context, double value, const asig_stream *source)
+{
+    asig_band_splitter *self = context;
+    asig_status status = source ? asig_band_splitter_set_q_stream(self, source) : asig_band_splitter_set_q(self, value);
+    bandsplit_status(status);
+}
+
+static void BandSplitter_compute_next_data_frame(BandSplitter *self)
+{
+    asig_band_splitter_process(&self->dsp);
+}
+
+static int BandSplitter_traverse(BandSplitter *self, visitproc visit, void *arg)
+{
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->input.object);
+    Py_VISIT(self->input.stream);
+    Py_VISIT(self->q.object);
+    Py_VISIT(self->q.stream);
+
+    return 0;
+}
+
+static int BandSplitter_clear(BandSplitter *self)
+{
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_band_splitter_destroy(&self->dsp);
+    Asig_ClearParameter(&self->input);
+    Asig_ClearParameter(&self->q);
+    Py_CLEAR(self->server);
+
+    return 0;
+}
+
+static void BandSplitter_dealloc(BandSplitter *self)
+{
+    pyo_GC_UNTRACK(self);
+    BandSplitter_clear(self);
+    Py_CLEAR(self->stream);
+    Py_TYPE(self)->tp_free((PyObject *)self);
+}
+
+static PyObject *BandSplitter_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+{
+    PyObject *input;
+    int bands = 4;
+    MYFLT min_freq = 20, max_freq = 20000;
+    PyObject *q = NULL;
+
+    /* Public constructor keyword order. */
+    static char *keywords[] = {"input", "bands", "min", "max", "q", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, TYPE_O_IFFO, keywords, &input, &bands, &min_freq, &max_freq, &q))
+    {
+        return NULL;
+    }
+
+    BandSplitter *self = (BandSplitter *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        return NULL;
+    }
+
+    INIT_OBJECT_COMMON_DSP
+    int frames = asig_server_get_buffer_size(&((Server *)self->server)->dsp);
+    self->input.stream = Asig_GetStream(input, frames);
+    if (!self->input.stream)
+    {
+        Py_DECREF(self);
+
+        return NULL;
+    }
+
+    self->input.object = Py_NewRef(input);
+    asig_status status = asig_band_splitter_init_from_server(
+        &self->dsp,
+        &((Server *)self->server)->dsp,
+        self->input.stream->core,
+        bands,
+        min_freq,
+        max_freq,
+        NULL
+    );
+    if (bandsplit_status(status) < 0)
+    {
+        Py_DECREF(self);
+
+        return NULL;
+    }
+
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(BandSplitter_compute_next_data_frame));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    if (q)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setQ", q);
+    }
+
+    PYO_ADD_STREAM_OR_RETURN_NULL(self);
 
     return (PyObject *)self;
 }
 
-static PyObject * BandSplitter_setQ(BandSplitter *self, PyObject *arg) { SET_PARAM(self->q, self->q_stream, 0); }
+static PyObject *BandSplitter_getServer(BandSplitter *self)
+{
+    GET_SERVER
+}
 
-static PyObject * BandSplitter_getServer(BandSplitter* self) { GET_SERVER };
-static PyObject * BandSplitter_getStream(BandSplitter* self) { GET_STREAM };
+static PyObject *BandSplitter_getStream(BandSplitter *self)
+{
+    GET_STREAM
+}
 
-static PyObject * BandSplitter_play(BandSplitter *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * BandSplitter_stop(BandSplitter *self, PyObject *args, PyObject *kwds) { STOP };
+static PyObject *BandSplitter_play(BandSplitter *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_PlayStream(
+        (PyObject *)self,
+        self->server,
+        &self->dsp.base.stream,
+        self->dsp.base.sr,
+        self->dsp.base.bufsize,
+        args,
+        kwds,
+        0
+    );
+}
 
+static PyObject *BandSplitter_stop(BandSplitter *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_StopStream(&self->dsp.base.stream, self->dsp.base.sr, self->dsp.base.bufsize, args, kwds);
+}
+
+static PyObject *BandSplitter_getInputAttribute(BandSplitter *self, void *closure)
+{
+    return Asig_GetParameter(&self->input, 0);
+}
+
+static int BandSplitter_setInputAttribute(BandSplitter *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete input.");
+
+        return -1;
+    }
+
+    Stream *stream = Asig_GetStream(value, self->dsp.base.bufsize);
+    if (!stream)
+    {
+        return -1;
+    }
+
+    if (bandsplit_status(asig_band_splitter_set_input(&self->dsp, stream->core)) < 0)
+    {
+        Py_DECREF(stream);
+
+        return -1;
+    }
+
+    AsigParameter previous = self->input;
+    self->input.object = Py_NewRef(value);
+    self->input.stream = stream;
+    Asig_ClearParameter(&previous);
+
+    return 0;
+}
+
+static PyObject *BandSplitter_setQ(BandSplitter *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->q, BandSplitter_applyQ, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *BandSplitter_getQAttribute(BandSplitter *self, void *closure)
+{
+    return Asig_GetParameter(&self->q, self->dsp.q);
+}
+
+static int BandSplitter_setQAttribute(BandSplitter *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete q.");
+
+        return -1;
+    }
+
+    PyObject *result = BandSplitter_setQ(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+/* Native-backed input and control properties. */
+static PyGetSetDef BandSplitter_getset[] =
+{
+    {"input", (getter)BandSplitter_getInputAttribute, (setter)BandSplitter_setInputAttribute, NULL, NULL},
+    {"q", (getter)BandSplitter_getQAttribute, (setter)BandSplitter_setQAttribute, NULL, NULL},
+    {NULL}
+};
+
+/* Producer PyMemberDef declarations. */
 static PyMemberDef BandSplitter_members[] =
 {
     {"server", T_OBJECT_EX, offsetof(BandSplitter, server), 0, "Pyo server."},
     {"stream", T_OBJECT_EX, offsetof(BandSplitter, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(BandSplitter, input), 0, "Input sound object."},
-    {"q", T_OBJECT_EX, offsetof(BandSplitter, q), 0, "Filters Q."},
     {NULL}  /* Sentinel */
 };
 
+/* Producer PyMethodDef declarations. */
 static PyMethodDef BandSplitter_methods[] =
 {
     {"getServer", (PyCFunction)BandSplitter_getServer, METH_NOARGS, "Returns server object."},
@@ -314,6 +290,7 @@ static PyMethodDef BandSplitter_methods[] =
     {NULL}  /* Sentinel */
 };
 
+/* Producer PyType_Slot declarations. */
 static PyType_Slot BandSplitterType_slots[] =
 {
     {Py_tp_dealloc, BandSplitter_dealloc},
@@ -322,10 +299,12 @@ static PyType_Slot BandSplitterType_slots[] =
     {Py_tp_clear, BandSplitter_clear},
     {Py_tp_methods, BandSplitter_methods},
     {Py_tp_members, BandSplitter_members},
+    {Py_tp_getset, BandSplitter_getset},
     {Py_tp_new, BandSplitter_new},
     {0, NULL}
 };
 
+/* Producer PyType_Spec declarations. */
 static PyType_Spec BandSplitterType_spec =
 {
     "_pyo.BandSplitter_base",
@@ -335,613 +314,333 @@ static PyType_Spec BandSplitterType_spec =
     BandSplitterType_slots
 };
 
-PyTypeObject *
-PyoCreateBandSplitterType(PyObject *module)
+PyTypeObject *PyoCreateBandSplitterType(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &BandSplitterType_spec, NULL);
 }
 
-/************************************************************************************************/
-/* BandSplit streamer object */
-/************************************************************************************************/
+/* Python source/control references and owned native four_band producer. */
 typedef struct
 {
-    pyo_audio_HEAD
-    BandSplitter *mainSplitter;
-    int modebuffer[2];
-    int chnl;
-} BandSplit;
-
-static void BandSplit_postprocessing_ii(BandSplit *self) { POST_PROCESSING_II };
-static void BandSplit_postprocessing_ai(BandSplit *self) { POST_PROCESSING_AI };
-static void BandSplit_postprocessing_ia(BandSplit *self) { POST_PROCESSING_IA };
-static void BandSplit_postprocessing_aa(BandSplit *self) { POST_PROCESSING_AA };
-static void BandSplit_postprocessing_ireva(BandSplit *self) { POST_PROCESSING_IREVA };
-static void BandSplit_postprocessing_areva(BandSplit *self) { POST_PROCESSING_AREVA };
-static void BandSplit_postprocessing_revai(BandSplit *self) { POST_PROCESSING_REVAI };
-static void BandSplit_postprocessing_revaa(BandSplit *self) { POST_PROCESSING_REVAA };
-static void BandSplit_postprocessing_revareva(BandSplit *self) { POST_PROCESSING_REVAREVA };
-
-static void
-BandSplit_setProcMode(BandSplit *self)
-{
-    int muladdmode;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(BandSplit_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(BandSplit_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(BandSplit_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(BandSplit_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(BandSplit_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(BandSplit_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(BandSplit_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(BandSplit_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(BandSplit_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-BandSplit_compute_next_data_frame(BandSplit *self)
-{
-    int i;
-    MYFLT *tmp;
-    int offset = self->chnl * self->bufsize;
-    tmp = BandSplitter_getSamplesBuffer((BandSplitter *)self->mainSplitter);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        self->data[i] = tmp[i + offset];
-    }
-
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-BandSplit_traverse(BandSplit *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->mainSplitter);
-    return 0;
-}
-
-static int
-BandSplit_clear(BandSplit *self)
-{
-    pyo_CLEAR
-    Py_CLEAR(self->mainSplitter);
-    return 0;
-}
-
-static void
-BandSplit_dealloc(BandSplit* self)
-{
-    pyo_DEALLOC
-    BandSplit_clear(self);
-    Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
-}
-
-static PyObject *
-BandSplit_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
-{
-    int i;
-    PyObject *maintmp = NULL, *multmp = NULL, *addtmp = NULL;
-    BandSplit *self;
-    self = (BandSplit *)type->tp_alloc(type, 0);
-    if (self == NULL)
-        return NULL;
-
-    self->chnl = 0;
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
-
-    INIT_OBJECT_COMMON
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(BandSplit_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(BandSplit_setProcMode);
-
-    static char *kwlist[] = {"mainSplitter", "chnl", "mul", "add", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "O|iOO", kwlist, &maintmp, &self->chnl, &multmp, &addtmp)) {
-        Py_DECREF(self);
-        return NULL;
-    }
-
-    self->mainSplitter = (BandSplitter *)maintmp;
-    Py_INCREF(self->mainSplitter);
-
-    if (multmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
-    }
-
-    if (addtmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
-    }
-
-    PYO_ADD_STREAM_OR_RETURN_NULL(self);
-
-    (*self->mode_func_ptr)(self);
-
-    return (PyObject *)self;
-}
-
-static PyObject * BandSplit_getServer(BandSplit* self) { GET_SERVER };
-static PyObject * BandSplit_getStream(BandSplit* self) { GET_STREAM };
-static PyObject * BandSplit_setMul(BandSplit *self, PyObject *arg) { SET_MUL };
-static PyObject * BandSplit_setAdd(BandSplit *self, PyObject *arg) { SET_ADD };
-static PyObject * BandSplit_setSub(BandSplit *self, PyObject *arg) { SET_SUB };
-static PyObject * BandSplit_setDiv(BandSplit *self, PyObject *arg) { SET_DIV };
-
-static PyObject * BandSplit_play(BandSplit *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * BandSplit_out(BandSplit *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * BandSplit_stop(BandSplit *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * BandSplit_multiply(BandSplit *self, PyObject *arg) { MULTIPLY };
-static PyObject * BandSplit_inplace_multiply(BandSplit *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * BandSplit_add(BandSplit *self, PyObject *arg) { ADD };
-static PyObject * BandSplit_inplace_add(BandSplit *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * BandSplit_sub(BandSplit *self, PyObject *arg) { SUB };
-static PyObject * BandSplit_inplace_sub(BandSplit *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * BandSplit_div(BandSplit *self, PyObject *arg) { DIV };
-static PyObject * BandSplit_inplace_div(BandSplit *self, PyObject *arg) { INPLACE_DIV };
-
-static PyMemberDef BandSplit_members[] =
-{
-    {"server", T_OBJECT_EX, offsetof(BandSplit, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(BandSplit, stream), 0, "Stream object."},
-    {"mul", T_OBJECT_EX, offsetof(BandSplit, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(BandSplit, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
-};
-
-static PyMethodDef BandSplit_methods[] =
-{
-    {"getServer", (PyCFunction)BandSplit_getServer, METH_NOARGS, "Returns server object."},
-    {"_getStream", (PyCFunction)BandSplit_getStream, METH_NOARGS, "Returns stream object."},
-    {"play", (PyCFunction)BandSplit_play, METH_VARARGS | METH_KEYWORDS, "Starts computing without sending sound to soundcard."},
-    {"out", (PyCFunction)BandSplit_out, METH_VARARGS | METH_KEYWORDS, "Starts computing and sends sound to soundcard channel speficied by argument."},
-    {"stop", (PyCFunction)BandSplit_stop, METH_VARARGS | METH_KEYWORDS, "Stops computing."},
-    {"setMul", (PyCFunction)BandSplit_setMul, METH_O, "Sets BandSplit mul factor."},
-    {"setAdd", (PyCFunction)BandSplit_setAdd, METH_O, "Sets BandSplit add factor."},
-    {"setSub", (PyCFunction)BandSplit_setSub, METH_O, "Sets inverse add factor."},
-    {"setDiv", (PyCFunction)BandSplit_setDiv, METH_O, "Sets inverse mul factor."},
-    {NULL}  /* Sentinel */
-};
-
-static PyType_Slot BandSplitType_slots[] =
-{
-    {Py_tp_dealloc, BandSplit_dealloc},
-    {Py_tp_doc, "BandSplit objects. Reads one band from a BandSplitter process."},
-    {Py_tp_traverse, BandSplit_traverse},
-    {Py_tp_clear, BandSplit_clear},
-    {Py_tp_methods, BandSplit_methods},
-    {Py_tp_members, BandSplit_members},
-    {Py_nb_add, BandSplit_add},
-    {Py_nb_subtract, BandSplit_sub},
-    {Py_nb_multiply, BandSplit_multiply},
-    {Py_nb_true_divide, BandSplit_div},
-    {Py_nb_inplace_add, BandSplit_inplace_add},
-    {Py_nb_inplace_subtract, BandSplit_inplace_sub},
-    {Py_nb_inplace_multiply, BandSplit_inplace_multiply},
-    {Py_nb_inplace_true_divide, BandSplit_inplace_div},
-    {Py_tp_new, BandSplit_new},
-    {0, NULL}
-};
-
-static PyType_Spec BandSplitType_spec =
-{
-    "_pyo.BandSplit_base",
-    sizeof(BandSplit),
-    0,
-    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
-    BandSplitType_slots
-};
-
-PyTypeObject *
-PyoCreateBandSplitType(PyObject *module)
-{
-    return (PyTypeObject *)PyType_FromModuleAndSpec(module, &BandSplitType_spec, NULL);
-}
-
-/*****************/
-/* FourBand main */
-/*****************/
-typedef struct
-{
-    pyo_audio_HEAD
-    PyObject *input;
-    Stream *input_stream;
-    PyObject *freq1;
-    Stream *freq1_stream;
-    PyObject *freq2;
-    Stream *freq2_stream;
-    PyObject *freq3;
-    Stream *freq3_stream;
-    double last_freq1;
-    double last_freq2;
-    double last_freq3;
-    // sample memories
-    double x1[12];
-    double x2[12];
-    double x3[12];
-    double x4[12];
-    double y1[12];
-    double y2[12];
-    double y3[12];
-    double y4[12];
-    // coefficients
-    double b1[3];
-    double b2[3];
-    double b3[3];
-    double b4[3];
-    double la0[3];
-    double la1[3];
-    double la2[3];
-    double ha0[3];
-    double ha1[3];
-    double ha2[3];
-    MYFLT *buffer_streams;
-    int modebuffer[3];
+    PyObject_HEAD
+    PyObject *server;
+    Stream *stream;
+    AsigParameter input;
+    AsigParameter freq1;
+    AsigParameter freq2;
+    AsigParameter freq3;
+    asig_four_band dsp;
 } FourBandMain;
 
-static void
-FourBandMain_compute_variables(FourBandMain *self, double freq, int bound)
+static void FourBandMain_applyFreq1(void *context, double value, const asig_stream *source)
 {
-    double wc = TWOPI * freq;
-    double wc2 = wc * wc;
-    double wc3 = wc2 * wc;
-    double wc4 = wc2 * wc2;
-    double k = wc / tan(PI * freq / self->sr);
-    double k2 = k * k;
-    double k3 = k2 * k;
-    double k4 = k2 * k2;
-    double sqrt2 = sqrt(2.0);
-    double sq_tmp1 = sqrt2 * wc3 * k;
-    double sq_tmp2 = sqrt2 * wc * k3;
-    double a_tmp = 4.0 * wc2 * k2 + 2.0 * sq_tmp1 + k4 + 2.0 * sq_tmp2 + wc4;
-    double wc4_a_tmp = wc4 / a_tmp;
-    double k4_a_tmp = k4 / a_tmp;
-
-    /* common */
-    self->b1[bound] = (4.0 * (wc4 + sq_tmp1 - k4 - sq_tmp2)) / a_tmp;
-    self->b2[bound] = (6.0 * wc4 - 8.0 * wc2 * k2 + 6.0 * k4) / a_tmp;
-    self->b3[bound] = (4.0 * (wc4 - sq_tmp1 + sq_tmp2 - k4)) / a_tmp;
-    self->b4[bound] = (k4 - 2.0 * sq_tmp1 + wc4 - 2.0 * sq_tmp2 + 4.0 * wc2 * k2) / a_tmp;
-
-    /* lowpass */
-    self->la0[bound] = wc4_a_tmp;
-    self->la1[bound] = 4.0 * wc4_a_tmp;
-    self->la2[bound] = 6.0 * wc4_a_tmp;
-
-    /* highpass */
-    self->ha0[bound] = k4_a_tmp;
-    self->ha1[bound] = -4.0 * k4_a_tmp;
-    self->ha2[bound] = 6.0 * k4_a_tmp;
+    asig_four_band *self = context;
+    asig_status status = source ? asig_four_band_set_freq1_stream(self, source) : asig_four_band_set_freq1(self, value);
+    bandsplit_status(status);
 }
 
-static int
-FourBandMain_splitter(FourBandMain *self, MYFLT *input, MYFLT *outlow, MYFLT *outhigh, int bound, int filtercount)
+static void FourBandMain_applyFreq2(void *context, double value, const asig_stream *source)
 {
-    int i, indl = filtercount, indh = filtercount + 1;
-    double val, inval;
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        inval = (double)input[i];
-        /* lowpass */
-        val = self->la0[bound] * inval + self->la1[bound] * self->x1[indl] + self->la2[bound] * self->x2[indl] +
-              self->la1[bound] * self->x3[indl] + self->la0[bound] * self->x4[indl] - self->b1[bound] * self->y1[indl] -
-              self->b2[bound] * self->y2[indl] - self->b3[bound] * self->y3[indl] - self->b4[bound] * self->y4[indl];
-        self->y4[indl] = self->y3[indl];
-        self->y3[indl] = self->y2[indl];
-        self->y2[indl] = self->y1[indl];
-        self->y1[indl] = val;
-        self->x4[indl] = self->x3[indl];
-        self->x3[indl] = self->x2[indl];
-        self->x2[indl] = self->x1[indl];
-        self->x1[indl] = inval;
-        outlow[i] = (MYFLT)val;
-
-        /* highpass */
-        val = self->ha0[bound] * inval + self->ha1[bound] * self->x1[indh] + self->ha2[bound] * self->x2[indh] +
-              self->ha1[bound] * self->x3[indh] + self->ha0[bound] * self->x4[indh] - self->b1[bound] * self->y1[indh] -
-              self->b2[bound] * self->y2[indh] - self->b3[bound] * self->y3[indh] - self->b4[bound] * self->y4[indh];
-        self->y4[indh] = self->y3[indh];
-        self->y3[indh] = self->y2[indh];
-        self->y2[indh] = self->y1[indh];
-        self->y1[indh] = val;
-        self->x4[indh] = self->x3[indh];
-        self->x3[indh] = self->x2[indh];
-        self->x2[indh] = self->x1[indh];
-        self->x1[indh] = inval;
-        outhigh[i] = (MYFLT)val;
-    }
-
-    return filtercount + 2;
+    asig_four_band *self = context;
+    asig_status status = source ? asig_four_band_set_freq2_stream(self, source) : asig_four_band_set_freq2(self, value);
+    bandsplit_status(status);
 }
 
-static int
-FourBandMain_phase_align(FourBandMain *self, MYFLT *input, int bound, int filtercount)
+static void FourBandMain_applyFreq3(void *context, double value, const asig_stream *source)
 {
-    int i, indl = filtercount, indh = filtercount + 1;
-    double val, inval;
-    MYFLT tmplow[self->bufsize], tmphigh[self->bufsize];
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        inval = (double)input[i];
-        /* lowpass */
-        val = self->la0[bound] * inval + self->la1[bound] * self->x1[indl] + self->la2[bound] * self->x2[indl] +
-              self->la1[bound] * self->x3[indl] + self->la0[bound] * self->x4[indl] - self->b1[bound] * self->y1[indl] -
-              self->b2[bound] * self->y2[indl] - self->b3[bound] * self->y3[indl] - self->b4[bound] * self->y4[indl];
-        self->y4[indl] = self->y3[indl];
-        self->y3[indl] = self->y2[indl];
-        self->y2[indl] = self->y1[indl];
-        self->y1[indl] = val;
-        self->x4[indl] = self->x3[indl];
-        self->x3[indl] = self->x2[indl];
-        self->x2[indl] = self->x1[indl];
-        self->x1[indl] = inval;
-        tmplow[i] = (MYFLT)val;
-
-        /* highpass */
-        val = self->ha0[bound] * inval + self->ha1[bound] * self->x1[indh] + self->ha2[bound] * self->x2[indh] +
-              self->ha1[bound] * self->x3[indh] + self->ha0[bound] * self->x4[indh] - self->b1[bound] * self->y1[indh] -
-              self->b2[bound] * self->y2[indh] - self->b3[bound] * self->y3[indh] - self->b4[bound] * self->y4[indh];
-        self->y4[indh] = self->y3[indh];
-        self->y3[indh] = self->y2[indh];
-        self->y2[indh] = self->y1[indh];
-        self->y1[indh] = val;
-        self->x4[indh] = self->x3[indh];
-        self->x3[indh] = self->x2[indh];
-        self->x2[indh] = self->x1[indh];
-        self->x1[indh] = inval;
-        tmphigh[i] = (MYFLT)val;
-    }
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        input[i] = tmplow[i] + tmphigh[i];
-    }
-
-    return filtercount + 2;
+    asig_four_band *self = context;
+    asig_status status = source ? asig_four_band_set_freq3_stream(self, source) : asig_four_band_set_freq3(self, value);
+    bandsplit_status(status);
 }
 
-static void
-FourBandMain_filters(FourBandMain *self)
+static void FourBandMain_compute_next_data_frame(FourBandMain *self)
 {
-    int i, bound, align, filtercount = 0;
-    int bounds = 3;
-    double f1, f2, f3;
-    MYFLT *input;
-    MYFLT outlow[self->bufsize], outhigh[self->bufsize];
-
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    if (self->modebuffer[0] == 0)
-        f1 = PyFloat_AS_DOUBLE(self->freq1);
-    else
-        f1 = (double)Stream_getData((Stream *)self->freq1_stream)[0];
-
-    if (self->modebuffer[1] == 0)
-        f2 = PyFloat_AS_DOUBLE(self->freq2);
-    else
-        f2 = (double)Stream_getData((Stream *)self->freq2_stream)[0];
-
-    if (self->modebuffer[2] == 0)
-        f3 = PyFloat_AS_DOUBLE(self->freq3);
-    else
-        f3 = (double)Stream_getData((Stream *)self->freq3_stream)[0];
-
-    if (f1 != self->last_freq1)
-    {
-        self->last_freq1 = f1;
-        FourBandMain_compute_variables(self, f1, 0);
-    }
-
-    if (f2 != self->last_freq2)
-    {
-        self->last_freq2 = f2;
-        FourBandMain_compute_variables(self, f2, 1);
-    }
-
-    if (f3 != self->last_freq3)
-    {
-        self->last_freq3 = f3;
-        FourBandMain_compute_variables(self, f3, 2);
-    }
-
-    input = in;
-
-    for (bound = 0; bound < bounds; bound++)
-    {
-        filtercount = FourBandMain_splitter(self, input, outlow, outhigh, bound, filtercount);
-
-        for (align = bound + 1; align < bounds; align++)
-        {
-            filtercount = FourBandMain_phase_align(self, outlow, align, filtercount);
-        }
-
-        for (i = 0; i < self->bufsize; i++)
-        {
-            self->buffer_streams[i + bound * self->bufsize] = outlow[i];
-        }
-
-        input = outhigh;
-    }
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        self->buffer_streams[i + bounds * self->bufsize] = outhigh[i];
-    }
+    asig_four_band_process(&self->dsp);
 }
 
-MYFLT *
-FourBandMain_getSamplesBuffer(FourBandMain *self)
+static int FourBandMain_traverse(FourBandMain *self, visitproc visit, void *arg)
 {
-    return (MYFLT *)self->buffer_streams;
-}
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->input.object);
+    Py_VISIT(self->input.stream);
+    Py_VISIT(self->freq1.object);
+    Py_VISIT(self->freq1.stream);
+    Py_VISIT(self->freq2.object);
+    Py_VISIT(self->freq2.stream);
+    Py_VISIT(self->freq3.object);
+    Py_VISIT(self->freq3.stream);
 
-static void
-FourBandMain_setProcMode(FourBandMain *self)
-{
-    self->proc_func_ptr = PYO_AUDIO_CALLBACK(FourBandMain_filters);
-}
-
-static void
-FourBandMain_compute_next_data_frame(FourBandMain *self)
-{
-    (*self->proc_func_ptr)(self);
-}
-
-static int
-FourBandMain_traverse(FourBandMain *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->input);
-    Py_VISIT(self->freq1);
-    Py_VISIT(self->freq2);
-    Py_VISIT(self->freq3);
     return 0;
 }
 
-static int
-FourBandMain_clear(FourBandMain *self)
+static int FourBandMain_clear(FourBandMain *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->input);
-    Py_CLEAR(self->freq1);
-    Py_CLEAR(self->freq2);
-    Py_CLEAR(self->freq3);
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_four_band_destroy(&self->dsp);
+    Asig_ClearParameter(&self->input);
+    Asig_ClearParameter(&self->freq1);
+    Asig_ClearParameter(&self->freq2);
+    Asig_ClearParameter(&self->freq3);
+    Py_CLEAR(self->server);
+
     return 0;
 }
 
-static void
-FourBandMain_dealloc(FourBandMain* self)
+static void FourBandMain_dealloc(FourBandMain *self)
 {
-    pyo_DEALLOC
-    PyMem_RawFree(self->buffer_streams);
+    pyo_GC_UNTRACK(self);
     FourBandMain_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-FourBandMain_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject *FourBandMain_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
 {
-    int i;
-    PyObject *inputtmp, *input_streamtmp, *freq1tmp = NULL, *freq2tmp = NULL, *freq3tmp = NULL;
-    FourBandMain *self;
-    self = (FourBandMain *)type->tp_alloc(type, 0);
-    if (self == NULL)
-        return NULL;
+    PyObject *input;
+    PyObject *freq1 = NULL, *freq2 = NULL, *freq3 = NULL;
 
-    self->freq1 = PyFloat_FromDouble(150);
-    self->freq2 = PyFloat_FromDouble(500);
-    self->freq3 = PyFloat_FromDouble(2000);
-    self->last_freq1 = self->last_freq2 = self->last_freq3 = -1.0;
-
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
-    self->modebuffer[2] = 0;
-
-    INIT_OBJECT_COMMON
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(FourBandMain_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(FourBandMain_setProcMode);
-
-    static char *kwlist[] = {"input", "freq1", "freq2", "freq3", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "O|OOO", kwlist, &inputtmp, &freq1tmp, &freq2tmp, &freq3tmp)) {
-        Py_DECREF(self);
+    /* Public constructor keyword order. */
+    static char *keywords[] = {"input", "freq1", "freq2", "freq3", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "O|OOO", keywords, &input, &freq1, &freq2, &freq3))
+    {
         return NULL;
     }
 
-    INIT_INPUT_STREAM
+    FourBandMain *self = (FourBandMain *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        return NULL;
+    }
+
+    INIT_OBJECT_COMMON_DSP
+    int frames = asig_server_get_buffer_size(&((Server *)self->server)->dsp);
+    self->input.stream = Asig_GetStream(input, frames);
+    if (!self->input.stream)
+    {
+        Py_DECREF(self);
+
+        return NULL;
+    }
+
+    self->input.object = Py_NewRef(input);
+    asig_status status = asig_four_band_init_from_server(
+        &self->dsp,
+        &((Server *)self->server)->dsp,
+        self->input.stream->core,
+        NULL
+    );
+    if (bandsplit_status(status) < 0)
+    {
+        Py_DECREF(self);
+
+        return NULL;
+    }
+
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(FourBandMain_compute_next_data_frame));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    if (freq1)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFreq1", freq1);
+    }
+
+    if (freq2)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFreq2", freq2);
+    }
+
+    if (freq3)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFreq3", freq3);
+    }
 
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
-
-    for (i = 0; i < 6; i++)
-    {
-        self->x1[i] = self->x2[i] = self->x3[i] = self->x4[i] = self->y1[i] = self->y2[i] = self->y3[i] = self->y4[i] = 0.0;
-    }
-
-    self->buffer_streams = (MYFLT *)PyMem_RawRealloc(self->buffer_streams, 4 * self->bufsize * sizeof(MYFLT));
-
-    for (i = 0; i < (4 * self->bufsize); i++)
-    {
-        self->buffer_streams[i] = 0.0;
-    }
-
-    if (freq1tmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFreq1", freq1tmp);
-    }
-
-    if (freq2tmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFreq2", freq2tmp);
-    }
-
-    if (freq3tmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFreq3", freq3tmp);
-    }
-
-    (*self->mode_func_ptr)(self);
 
     return (PyObject *)self;
 }
 
-static PyObject * FourBandMain_setFreq1(FourBandMain *self, PyObject *arg) { SET_PARAM(self->freq1, self->freq1_stream, 0); }
-static PyObject * FourBandMain_setFreq2(FourBandMain *self, PyObject *arg) { SET_PARAM(self->freq2, self->freq2_stream, 1); }
-static PyObject * FourBandMain_setFreq3(FourBandMain *self, PyObject *arg) { SET_PARAM(self->freq3, self->freq3_stream, 2); }
+static PyObject *FourBandMain_getServer(FourBandMain *self)
+{
+    GET_SERVER
+}
 
-static PyObject * FourBandMain_getServer(FourBandMain* self) { GET_SERVER };
-static PyObject * FourBandMain_getStream(FourBandMain* self) { GET_STREAM };
+static PyObject *FourBandMain_getStream(FourBandMain *self)
+{
+    GET_STREAM
+}
 
-static PyObject * FourBandMain_play(FourBandMain *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * FourBandMain_stop(FourBandMain *self, PyObject *args, PyObject *kwds) { STOP };
+static PyObject *FourBandMain_play(FourBandMain *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_PlayStream(
+        (PyObject *)self,
+        self->server,
+        &self->dsp.base.stream,
+        self->dsp.base.sr,
+        self->dsp.base.bufsize,
+        args,
+        kwds,
+        0
+    );
+}
 
+static PyObject *FourBandMain_stop(FourBandMain *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_StopStream(&self->dsp.base.stream, self->dsp.base.sr, self->dsp.base.bufsize, args, kwds);
+}
+
+static PyObject *FourBandMain_getInputAttribute(FourBandMain *self, void *closure)
+{
+    return Asig_GetParameter(&self->input, 0);
+}
+
+static int FourBandMain_setInputAttribute(FourBandMain *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete input.");
+
+        return -1;
+    }
+
+    Stream *stream = Asig_GetStream(value, self->dsp.base.bufsize);
+    if (!stream)
+    {
+        return -1;
+    }
+
+    if (bandsplit_status(asig_four_band_set_input(&self->dsp, stream->core)) < 0)
+    {
+        Py_DECREF(stream);
+
+        return -1;
+    }
+
+    AsigParameter previous = self->input;
+    self->input.object = Py_NewRef(value);
+    self->input.stream = stream;
+    Asig_ClearParameter(&previous);
+
+    return 0;
+}
+
+static PyObject *FourBandMain_setFreq1(FourBandMain *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->freq1, FourBandMain_applyFreq1, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *FourBandMain_getFreq1Attribute(FourBandMain *self, void *closure)
+{
+    return Asig_GetParameter(&self->freq1, self->dsp.freq1);
+}
+
+static int FourBandMain_setFreq1Attribute(FourBandMain *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete freq1.");
+
+        return -1;
+    }
+
+    PyObject *result = FourBandMain_setFreq1(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *FourBandMain_setFreq2(FourBandMain *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->freq2, FourBandMain_applyFreq2, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *FourBandMain_getFreq2Attribute(FourBandMain *self, void *closure)
+{
+    return Asig_GetParameter(&self->freq2, self->dsp.freq2);
+}
+
+static int FourBandMain_setFreq2Attribute(FourBandMain *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete freq2.");
+
+        return -1;
+    }
+
+    PyObject *result = FourBandMain_setFreq2(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *FourBandMain_setFreq3(FourBandMain *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->freq3, FourBandMain_applyFreq3, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *FourBandMain_getFreq3Attribute(FourBandMain *self, void *closure)
+{
+    return Asig_GetParameter(&self->freq3, self->dsp.freq3);
+}
+
+static int FourBandMain_setFreq3Attribute(FourBandMain *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete freq3.");
+
+        return -1;
+    }
+
+    PyObject *result = FourBandMain_setFreq3(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+/* Native-backed input and control properties. */
+static PyGetSetDef FourBandMain_getset[] =
+{
+    {"input", (getter)FourBandMain_getInputAttribute, (setter)FourBandMain_setInputAttribute, NULL, NULL},
+    {"freq1", (getter)FourBandMain_getFreq1Attribute, (setter)FourBandMain_setFreq1Attribute, NULL, NULL},
+    {"freq2", (getter)FourBandMain_getFreq2Attribute, (setter)FourBandMain_setFreq2Attribute, NULL, NULL},
+    {"freq3", (getter)FourBandMain_getFreq3Attribute, (setter)FourBandMain_setFreq3Attribute, NULL, NULL},
+    {NULL}
+};
+
+/* Producer PyMemberDef declarations. */
 static PyMemberDef FourBandMain_members[] =
 {
     {"server", T_OBJECT_EX, offsetof(FourBandMain, server), 0, "Pyo server."},
     {"stream", T_OBJECT_EX, offsetof(FourBandMain, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(FourBandMain, input), 0, "Input sound object."},
-    {"freq1", T_OBJECT_EX, offsetof(FourBandMain, freq1), 0, "First cutoff frequency."},
-    {"freq2", T_OBJECT_EX, offsetof(FourBandMain, freq2), 0, "Second cutoff frequency."},
-    {"freq3", T_OBJECT_EX, offsetof(FourBandMain, freq3), 0, "Third cutoff frequency."},
     {NULL}  /* Sentinel */
 };
 
+/* Producer PyMethodDef declarations. */
 static PyMethodDef FourBandMain_methods[] =
 {
     {"getServer", (PyCFunction)FourBandMain_getServer, METH_NOARGS, "Returns server object."},
@@ -954,6 +653,7 @@ static PyMethodDef FourBandMain_methods[] =
     {NULL}  /* Sentinel */
 };
 
+/* Producer PyType_Slot declarations. */
 static PyType_Slot FourBandMainType_slots[] =
 {
     {Py_tp_dealloc, FourBandMain_dealloc},
@@ -962,10 +662,12 @@ static PyType_Slot FourBandMainType_slots[] =
     {Py_tp_clear, FourBandMain_clear},
     {Py_tp_methods, FourBandMain_methods},
     {Py_tp_members, FourBandMain_members},
+    {Py_tp_getset, FourBandMain_getset},
     {Py_tp_new, FourBandMain_new},
     {0, NULL}
 };
 
+/* Producer PyType_Spec declarations. */
 static PyType_Spec FourBandMainType_spec =
 {
     "_pyo.FourBandMain_base",
@@ -975,581 +677,217 @@ static PyType_Spec FourBandMainType_spec =
     FourBandMainType_slots
 };
 
-PyTypeObject *
-PyoCreateFourBandMainType(PyObject *module)
+PyTypeObject *PyoCreateFourBandMainType(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &FourBandMainType_spec, NULL);
 }
 
-/************************************************************************************************/
-/* FourBand streamer object */
-/************************************************************************************************/
+/* Python source/control references and owned native multi_band producer. */
 typedef struct
 {
-    pyo_audio_HEAD
-    FourBandMain *mainSplitter;
-    int modebuffer[2];
-    int chnl;
-} FourBand;
-
-static void FourBand_postprocessing_ii(FourBand *self) { POST_PROCESSING_II };
-static void FourBand_postprocessing_ai(FourBand *self) { POST_PROCESSING_AI };
-static void FourBand_postprocessing_ia(FourBand *self) { POST_PROCESSING_IA };
-static void FourBand_postprocessing_aa(FourBand *self) { POST_PROCESSING_AA };
-static void FourBand_postprocessing_ireva(FourBand *self) { POST_PROCESSING_IREVA };
-static void FourBand_postprocessing_areva(FourBand *self) { POST_PROCESSING_AREVA };
-static void FourBand_postprocessing_revai(FourBand *self) { POST_PROCESSING_REVAI };
-static void FourBand_postprocessing_revaa(FourBand *self) { POST_PROCESSING_REVAA };
-static void FourBand_postprocessing_revareva(FourBand *self) { POST_PROCESSING_REVAREVA };
-
-static void
-FourBand_setProcMode(FourBand *self)
-{
-    int muladdmode;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(FourBand_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(FourBand_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(FourBand_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(FourBand_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(FourBand_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(FourBand_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(FourBand_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(FourBand_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(FourBand_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-FourBand_compute_next_data_frame(FourBand *self)
-{
-    int i;
-    MYFLT *tmp;
-    int offset = self->chnl * self->bufsize;
-    tmp = FourBandMain_getSamplesBuffer((FourBandMain *)self->mainSplitter);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        self->data[i] = tmp[i + offset];
-    }
-
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-FourBand_traverse(FourBand *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->mainSplitter);
-    return 0;
-}
-
-static int
-FourBand_clear(FourBand *self)
-{
-    pyo_CLEAR
-    Py_CLEAR(self->mainSplitter);
-    return 0;
-}
-
-static void
-FourBand_dealloc(FourBand* self)
-{
-    pyo_DEALLOC
-    FourBand_clear(self);
-    Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
-}
-
-static PyObject *
-FourBand_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
-{
-    int i;
-    PyObject *maintmp = NULL, *multmp = NULL, *addtmp = NULL;
-    FourBand *self;
-    self = (FourBand *)type->tp_alloc(type, 0);
-    if (self == NULL)
-        return NULL;
-
-    self->chnl = 0;
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
-
-    INIT_OBJECT_COMMON
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(FourBand_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(FourBand_setProcMode);
-
-    static char *kwlist[] = {"mainSplitter", "chnl", "mul", "add", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "O|iOO", kwlist, &maintmp, &self->chnl, &multmp, &addtmp)) {
-        Py_DECREF(self);
-        return NULL;
-    }
-
-    self->mainSplitter = (FourBandMain *)maintmp;
-    Py_INCREF(self->mainSplitter);
-
-    if (multmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
-    }
-
-    if (addtmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
-    }
-
-    PYO_ADD_STREAM_OR_RETURN_NULL(self);
-
-    (*self->mode_func_ptr)(self);
-
-    return (PyObject *)self;
-}
-
-static PyObject * FourBand_getServer(FourBand* self) { GET_SERVER };
-static PyObject * FourBand_getStream(FourBand* self) { GET_STREAM };
-static PyObject * FourBand_setMul(FourBand *self, PyObject *arg) { SET_MUL };
-static PyObject * FourBand_setAdd(FourBand *self, PyObject *arg) { SET_ADD };
-static PyObject * FourBand_setSub(FourBand *self, PyObject *arg) { SET_SUB };
-static PyObject * FourBand_setDiv(FourBand *self, PyObject *arg) { SET_DIV };
-
-static PyObject * FourBand_play(FourBand *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * FourBand_out(FourBand *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * FourBand_stop(FourBand *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * FourBand_multiply(FourBand *self, PyObject *arg) { MULTIPLY };
-static PyObject * FourBand_inplace_multiply(FourBand *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * FourBand_add(FourBand *self, PyObject *arg) { ADD };
-static PyObject * FourBand_inplace_add(FourBand *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * FourBand_sub(FourBand *self, PyObject *arg) { SUB };
-static PyObject * FourBand_inplace_sub(FourBand *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * FourBand_div(FourBand *self, PyObject *arg) { DIV };
-static PyObject * FourBand_inplace_div(FourBand *self, PyObject *arg) { INPLACE_DIV };
-
-static PyMemberDef FourBand_members[] =
-{
-    {"server", T_OBJECT_EX, offsetof(FourBand, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(FourBand, stream), 0, "Stream object."},
-    {"mul", T_OBJECT_EX, offsetof(FourBand, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(FourBand, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
-};
-
-static PyMethodDef FourBand_methods[] =
-{
-    {"getServer", (PyCFunction)FourBand_getServer, METH_NOARGS, "Returns server object."},
-    {"_getStream", (PyCFunction)FourBand_getStream, METH_NOARGS, "Returns stream object."},
-    {"play", (PyCFunction)FourBand_play, METH_VARARGS | METH_KEYWORDS, "Starts computing without sending sound to soundcard."},
-    {"out", (PyCFunction)FourBand_out, METH_VARARGS | METH_KEYWORDS, "Starts computing and sends sound to soundcard channel speficied by argument."},
-    {"stop", (PyCFunction)FourBand_stop, METH_VARARGS | METH_KEYWORDS, "Stops computing."},
-    {"setMul", (PyCFunction)FourBand_setMul, METH_O, "Sets FourBand mul factor."},
-    {"setAdd", (PyCFunction)FourBand_setAdd, METH_O, "Sets FourBand add factor."},
-    {"setSub", (PyCFunction)FourBand_setSub, METH_O, "Sets inverse add factor."},
-    {"setDiv", (PyCFunction)FourBand_setDiv, METH_O, "Sets inverse mul factor."},
-    {NULL}  /* Sentinel */
-};
-
-static PyType_Slot FourBandType_slots[] =
-{
-    {Py_tp_dealloc, FourBand_dealloc},
-    {Py_tp_doc, "FourBand objects. Reads one band from a FourBandMain process."},
-    {Py_tp_traverse, FourBand_traverse},
-    {Py_tp_clear, FourBand_clear},
-    {Py_tp_methods, FourBand_methods},
-    {Py_tp_members, FourBand_members},
-    {Py_nb_add, FourBand_add},
-    {Py_nb_subtract, FourBand_sub},
-    {Py_nb_multiply, FourBand_multiply},
-    {Py_nb_true_divide, FourBand_div},
-    {Py_nb_inplace_add, FourBand_inplace_add},
-    {Py_nb_inplace_subtract, FourBand_inplace_sub},
-    {Py_nb_inplace_multiply, FourBand_inplace_multiply},
-    {Py_nb_inplace_true_divide, FourBand_inplace_div},
-    {Py_tp_new, FourBand_new},
-    {0, NULL}
-};
-
-static PyType_Spec FourBandType_spec =
-{
-    "_pyo.FourBand_base",
-    sizeof(FourBand),
-    0,
-    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
-    FourBandType_slots
-};
-
-PyTypeObject *
-PyoCreateFourBandType(PyObject *module)
-{
-    return (PyTypeObject *)PyType_FromModuleAndSpec(module, &FourBandType_spec, NULL);
-}
-
-/*****************/
-/* MultiBand main */
-/*****************/
-typedef struct
-{
-    pyo_audio_HEAD
-    PyObject *input;
-    Stream *input_stream;
-    int nbands; // 2 -> 16
-    // sample memories
-    double x1[240];
-    double x2[240];
-    double x3[240];
-    double x4[240];
-    double y1[240];
-    double y2[240];
-    double y3[240];
-    double y4[240];
-    // coefficients
-    double b1[15];
-    double b2[15];
-    double b3[15];
-    double b4[15];
-    double la0[15];
-    double la1[15];
-    double la2[15];
-    double ha0[15];
-    double ha1[15];
-    double ha2[15];
-    MYFLT *buffer_streams;
+    PyObject_HEAD
+    PyObject *server;
+    Stream *stream;
+    AsigParameter input;
+    asig_multi_band dsp;
 } MultiBandMain;
 
-static void
-MultiBandMain_compute_variables(MultiBandMain *self, double freq, int bound)
+static void MultiBandMain_compute_next_data_frame(MultiBandMain *self)
 {
-    double wc = TWOPI * freq;
-    double wc2 = wc * wc;
-    double wc3 = wc2 * wc;
-    double wc4 = wc2 * wc2;
-    double k = wc / tan(PI * freq / self->sr);
-    double k2 = k * k;
-    double k3 = k2 * k;
-    double k4 = k2 * k2;
-    double sqrt2 = sqrt(2.0);
-    double sq_tmp1 = sqrt2 * wc3 * k;
-    double sq_tmp2 = sqrt2 * wc * k3;
-    double a_tmp = 4.0 * wc2 * k2 + 2.0 * sq_tmp1 + k4 + 2.0 * sq_tmp2 + wc4;
-    double wc4_a_tmp = wc4 / a_tmp;
-    double k4_a_tmp = k4 / a_tmp;
-
-    /* common */
-    self->b1[bound] = (4.0 * (wc4 + sq_tmp1 - k4 - sq_tmp2)) / a_tmp;
-    self->b2[bound] = (6.0 * wc4 - 8.0 * wc2 * k2 + 6.0 * k4) / a_tmp;
-    self->b3[bound] = (4.0 * (wc4 - sq_tmp1 + sq_tmp2 - k4)) / a_tmp;
-    self->b4[bound] = (k4 - 2.0 * sq_tmp1 + wc4 - 2.0 * sq_tmp2 + 4.0 * wc2 * k2) / a_tmp;
-
-    /* lowpass */
-    self->la0[bound] = wc4_a_tmp;
-    self->la1[bound] = 4.0 * wc4_a_tmp;
-    self->la2[bound] = 6.0 * wc4_a_tmp;
-
-    /* highpass */
-    self->ha0[bound] = k4_a_tmp;
-    self->ha1[bound] = -4.0 * k4_a_tmp;
-    self->ha2[bound] = 6.0 * k4_a_tmp;
+    asig_multi_band_process(&self->dsp);
 }
 
-static void
-MultiBandMain_set_filter_frequencies(MultiBandMain *self)
+static int MultiBandMain_traverse(MultiBandMain *self, visitproc visit, void *arg)
 {
-    int i, nbounds = self->nbands - 1, minfreq = 50, maxfreq = 15000;
-    int frange = maxfreq - minfreq;
-    double norm, freq, step = 1.0 / self->nbands;
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->input.object);
+    Py_VISIT(self->input.stream);
 
-    for (i = 0; i < nbounds; i++)
-    {
-        norm = pow((i + 1) * step, 3);
-        freq = norm * frange + minfreq;
-        MultiBandMain_compute_variables(self, freq, i);
-    }
-}
-
-static int
-MultiBandMain_splitter(MultiBandMain *self, MYFLT *input, MYFLT *outlow, MYFLT *outhigh, int bound, int filtercount)
-{
-    int i, indl = filtercount, indh = filtercount + 1;
-    double val, inval;
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        inval = (double)input[i];
-        /* lowpass */
-        val = self->la0[bound] * inval + self->la1[bound] * self->x1[indl] + self->la2[bound] * self->x2[indl] +
-              self->la1[bound] * self->x3[indl] + self->la0[bound] * self->x4[indl] - self->b1[bound] * self->y1[indl] -
-              self->b2[bound] * self->y2[indl] - self->b3[bound] * self->y3[indl] - self->b4[bound] * self->y4[indl];
-        self->y4[indl] = self->y3[indl];
-        self->y3[indl] = self->y2[indl];
-        self->y2[indl] = self->y1[indl];
-        self->y1[indl] = val;
-        self->x4[indl] = self->x3[indl];
-        self->x3[indl] = self->x2[indl];
-        self->x2[indl] = self->x1[indl];
-        self->x1[indl] = inval;
-        outlow[i] = (MYFLT)val;
-
-        /* highpass */
-        val = self->ha0[bound] * inval + self->ha1[bound] * self->x1[indh] + self->ha2[bound] * self->x2[indh] +
-              self->ha1[bound] * self->x3[indh] + self->ha0[bound] * self->x4[indh] - self->b1[bound] * self->y1[indh] -
-              self->b2[bound] * self->y2[indh] - self->b3[bound] * self->y3[indh] - self->b4[bound] * self->y4[indh];
-        self->y4[indh] = self->y3[indh];
-        self->y3[indh] = self->y2[indh];
-        self->y2[indh] = self->y1[indh];
-        self->y1[indh] = val;
-        self->x4[indh] = self->x3[indh];
-        self->x3[indh] = self->x2[indh];
-        self->x2[indh] = self->x1[indh];
-        self->x1[indh] = inval;
-        outhigh[i] = (MYFLT)val;
-    }
-
-    return filtercount + 2;
-}
-
-static int
-MultiBandMain_phase_align(MultiBandMain *self, MYFLT *input, int bound, int filtercount)
-{
-    int i, indl = filtercount, indh = filtercount + 1;
-    double val, inval;
-    MYFLT tmplow[self->bufsize], tmphigh[self->bufsize];
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        inval = (double)input[i];
-        /* lowpass */
-        val = self->la0[bound] * inval + self->la1[bound] * self->x1[indl] + self->la2[bound] * self->x2[indl] +
-              self->la1[bound] * self->x3[indl] + self->la0[bound] * self->x4[indl] - self->b1[bound] * self->y1[indl] -
-              self->b2[bound] * self->y2[indl] - self->b3[bound] * self->y3[indl] - self->b4[bound] * self->y4[indl];
-        self->y4[indl] = self->y3[indl];
-        self->y3[indl] = self->y2[indl];
-        self->y2[indl] = self->y1[indl];
-        self->y1[indl] = val;
-        self->x4[indl] = self->x3[indl];
-        self->x3[indl] = self->x2[indl];
-        self->x2[indl] = self->x1[indl];
-        self->x1[indl] = inval;
-        tmplow[i] = (MYFLT)val;
-
-        /* highpass */
-        val = self->ha0[bound] * inval + self->ha1[bound] * self->x1[indh] + self->ha2[bound] * self->x2[indh] +
-              self->ha1[bound] * self->x3[indh] + self->ha0[bound] * self->x4[indh] - self->b1[bound] * self->y1[indh] -
-              self->b2[bound] * self->y2[indh] - self->b3[bound] * self->y3[indh] - self->b4[bound] * self->y4[indh];
-        self->y4[indh] = self->y3[indh];
-        self->y3[indh] = self->y2[indh];
-        self->y2[indh] = self->y1[indh];
-        self->y1[indh] = val;
-        self->x4[indh] = self->x3[indh];
-        self->x3[indh] = self->x2[indh];
-        self->x2[indh] = self->x1[indh];
-        self->x1[indh] = inval;
-        tmphigh[i] = (MYFLT)val;
-    }
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        input[i] = tmplow[i] + tmphigh[i];
-    }
-
-    return filtercount + 2;
-}
-
-static void
-MultiBandMain_filters(MultiBandMain *self)
-{
-    int i, bound, align, filtercount = 0;
-    int bounds = self->nbands - 1;
-    MYFLT *input;
-    MYFLT outlow[self->bufsize], outhigh[self->bufsize];
-
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    input = in;
-
-    for (bound = 0; bound < bounds; bound++)
-    {
-        filtercount = MultiBandMain_splitter(self, input, outlow, outhigh, bound, filtercount);
-
-        for (align = bound + 1; align < bounds; align++)
-        {
-            filtercount = MultiBandMain_phase_align(self, outlow, align, filtercount);
-        }
-
-        for (i = 0; i < self->bufsize; i++)
-        {
-            self->buffer_streams[i + bound * self->bufsize] = outlow[i];
-        }
-
-        input = outhigh;
-    }
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        self->buffer_streams[i + bounds * self->bufsize] = outhigh[i];
-    }
-}
-
-MYFLT *
-MultiBandMain_getSamplesBuffer(MultiBandMain *self)
-{
-    return (MYFLT *)self->buffer_streams;
-}
-
-static void
-MultiBandMain_setProcMode(MultiBandMain *self)
-{
-    self->proc_func_ptr = PYO_AUDIO_CALLBACK(MultiBandMain_filters);
-}
-
-static void
-MultiBandMain_compute_next_data_frame(MultiBandMain *self)
-{
-    (*self->proc_func_ptr)(self);
-}
-
-static int
-MultiBandMain_traverse(MultiBandMain *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->input);
     return 0;
 }
 
-static int
-MultiBandMain_clear(MultiBandMain *self)
+static int MultiBandMain_clear(MultiBandMain *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->input);
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_multi_band_destroy(&self->dsp);
+    Asig_ClearParameter(&self->input);
+    Py_CLEAR(self->server);
+
     return 0;
 }
 
-static void
-MultiBandMain_dealloc(MultiBandMain* self)
+static void MultiBandMain_dealloc(MultiBandMain *self)
 {
-    pyo_DEALLOC
-    PyMem_RawFree(self->buffer_streams);
+    pyo_GC_UNTRACK(self);
     MultiBandMain_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-MultiBandMain_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject *MultiBandMain_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
 {
-    int i;
-    PyObject *inputtmp, *input_streamtmp;
-    MultiBandMain *self;
-    self = (MultiBandMain *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    PyObject *input;
+    int bands;
+
+    /* Public constructor keyword order. */
+    static char *keywords[] = {"input", "num", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "Oi", keywords, &input, &bands))
+    {
         return NULL;
+    }
 
-    INIT_OBJECT_COMMON
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(MultiBandMain_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(MultiBandMain_setProcMode);
+    MultiBandMain *self = (MultiBandMain *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        return NULL;
+    }
 
-    static char *kwlist[] = {"input", "num", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "Oi", kwlist, &inputtmp, &self->nbands)) {
+    INIT_OBJECT_COMMON_DSP
+    int frames = asig_server_get_buffer_size(&((Server *)self->server)->dsp);
+    self->input.stream = Asig_GetStream(input, frames);
+    if (!self->input.stream)
+    {
         Py_DECREF(self);
+
         return NULL;
     }
 
-    INIT_INPUT_STREAM
+    self->input.object = Py_NewRef(input);
+    asig_status status = asig_multi_band_init_from_server(
+        &self->dsp,
+        &((Server *)self->server)->dsp,
+        self->input.stream->core,
+        bands,
+        NULL
+    );
+    if (bandsplit_status(status) < 0)
+    {
+        Py_DECREF(self);
 
+        return NULL;
+    }
+
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(MultiBandMain_compute_next_data_frame));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
-
-    if (self->nbands < 2)
-        self->nbands = 2;
-    else if (self->nbands > 16)
-        self->nbands = 16;
-
-    for (i = 0; i < 240; i++)
-    {
-        self->x1[i] = self->x2[i] = self->x3[i] = self->x4[i] = 0.0;
-        self->y1[i] = self->y2[i] = self->y3[i] = self->y4[i] = 0.0;
-    }
-
-    for (i = 0; i < 15; i++)
-    {
-        self->b1[i] = self->b2[i] = self->b3[i] = self->b4[i] = self->la0[i] = 0.0;
-        self->la1[i] = self->la2[i] = self->ha0[i] = self->ha1[i] = self->ha2[i] = 0.0;
-    }
-
-    self->buffer_streams = (MYFLT *)PyMem_RawRealloc(self->buffer_streams, self->nbands * self->bufsize * sizeof(MYFLT));
-
-    for (i = 0; i < (self->nbands * self->bufsize); i++)
-    {
-        self->buffer_streams[i] = 0.0;
-    }
-
-    MultiBandMain_set_filter_frequencies(self);
-
-    (*self->mode_func_ptr)(self);
 
     return (PyObject *)self;
 }
 
-static PyObject *
-MultiBandMain_setFrequencies(MultiBandMain* self, PyObject *arg)
+static PyObject *MultiBandMain_getServer(MultiBandMain *self)
 {
-    int i, bounds = self->nbands - 1;
+    GET_SERVER
+}
 
-    if (PyList_Check(arg))
+static PyObject *MultiBandMain_getStream(MultiBandMain *self)
+{
+    GET_STREAM
+}
+
+static PyObject *MultiBandMain_play(MultiBandMain *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_PlayStream(
+        (PyObject *)self,
+        self->server,
+        &self->dsp.base.stream,
+        self->dsp.base.sr,
+        self->dsp.base.bufsize,
+        args,
+        kwds,
+        0
+    );
+}
+
+static PyObject *MultiBandMain_stop(MultiBandMain *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_StopStream(&self->dsp.base.stream, self->dsp.base.sr, self->dsp.base.bufsize, args, kwds);
+}
+
+static PyObject *MultiBandMain_getInputAttribute(MultiBandMain *self, void *closure)
+{
+    return Asig_GetParameter(&self->input, 0);
+}
+
+static int MultiBandMain_setInputAttribute(MultiBandMain *self, PyObject *value, void *closure)
+{
+    if (!value)
     {
-        if (PyList_Size(arg) == bounds)
+        PyErr_SetString(PyExc_TypeError, "Cannot delete input.");
+
+        return -1;
+    }
+
+    Stream *stream = Asig_GetStream(value, self->dsp.base.bufsize);
+    if (!stream)
+    {
+        return -1;
+    }
+
+    if (bandsplit_status(asig_multi_band_set_input(&self->dsp, stream->core)) < 0)
+    {
+        Py_DECREF(stream);
+
+        return -1;
+    }
+
+    AsigParameter previous = self->input;
+    self->input.object = Py_NewRef(value);
+    self->input.stream = stream;
+    Asig_ClearParameter(&previous);
+
+    return 0;
+}
+
+static PyObject *MultiBandMain_setFrequencies(MultiBandMain *self, PyObject *arg)
+{
+    int count = (int)self->dsp.base.output_count - 1;
+    if (PyList_Check(arg) && PyList_GET_SIZE(arg) == count)
+    {
+        double frequencies[15];
+        for (int i = 0; i < count; ++i)
         {
-            for (i = 0; i < bounds; i++)
+            frequencies[i] = PyFloat_AsDouble(PyList_GET_ITEM(arg, i));
+            if (PyErr_Occurred())
             {
-                MultiBandMain_compute_variables(self, PyFloat_AsDouble(PyList_GetItem(arg, i)), i);
+                return NULL;
             }
+        }
+
+        if (bandsplit_status(asig_multi_band_set_frequencies(&self->dsp, frequencies, (size_t)count)) < 0)
+        {
+            return NULL;
         }
     }
 
     Py_RETURN_NONE;
 }
 
-static PyObject * MultiBandMain_getServer(MultiBandMain* self) { GET_SERVER };
-static PyObject * MultiBandMain_getStream(MultiBandMain* self) { GET_STREAM };
+/* Native-backed input and control properties. */
+static PyGetSetDef MultiBandMain_getset[] =
+{
+    {"input", (getter)MultiBandMain_getInputAttribute, (setter)MultiBandMain_setInputAttribute, NULL, NULL},
+    {NULL}
+};
 
-static PyObject * MultiBandMain_play(MultiBandMain *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * MultiBandMain_stop(MultiBandMain *self, PyObject *args, PyObject *kwds) { STOP };
-
+/* Producer PyMemberDef declarations. */
 static PyMemberDef MultiBandMain_members[] =
 {
     {"server", T_OBJECT_EX, offsetof(MultiBandMain, server), 0, "Pyo server."},
     {"stream", T_OBJECT_EX, offsetof(MultiBandMain, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(MultiBandMain, input), 0, "Input sound object."},
     {NULL}  /* Sentinel */
 };
 
+/* Producer PyMethodDef declarations. */
 static PyMethodDef MultiBandMain_methods[] =
 {
     {"getServer", (PyCFunction)MultiBandMain_getServer, METH_NOARGS, "Returns server object."},
@@ -1560,6 +898,7 @@ static PyMethodDef MultiBandMain_methods[] =
     {NULL}  /* Sentinel */
 };
 
+/* Producer PyType_Slot declarations. */
 static PyType_Slot MultiBandMainType_slots[] =
 {
     {Py_tp_dealloc, MultiBandMain_dealloc},
@@ -1568,10 +907,12 @@ static PyType_Slot MultiBandMainType_slots[] =
     {Py_tp_clear, MultiBandMain_clear},
     {Py_tp_methods, MultiBandMain_methods},
     {Py_tp_members, MultiBandMain_members},
+    {Py_tp_getset, MultiBandMain_getset},
     {Py_tp_new, MultiBandMain_new},
     {0, NULL}
 };
 
+/* Producer PyType_Spec declarations. */
 static PyType_Spec MultiBandMainType_spec =
 {
     "_pyo.MultiBandMain_base",
@@ -1581,239 +922,614 @@ static PyType_Spec MultiBandMainType_spec =
     MultiBandMainType_slots
 };
 
-PyTypeObject *
-PyoCreateMultiBandMainType(PyObject *module)
+PyTypeObject *PyoCreateMultiBandMainType(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &MultiBandMainType_spec, NULL);
 }
 
-/************************************************************************************************/
-/* MultiBand streamer object */
-/************************************************************************************************/
+/* Python producer reference and owned native output view, shared by the three band view types. */
 typedef struct
 {
-    pyo_audio_HEAD
-    MultiBandMain *mainSplitter;
-    int modebuffer[2];
-    int chnl;
-} MultiBand;
+    asig_audio_HEAD
+    PyObject *producer;
+    asig_output dsp;
+} BandOutput;
 
-static void MultiBand_postprocessing_ii(MultiBand *self) { POST_PROCESSING_II };
-static void MultiBand_postprocessing_ai(MultiBand *self) { POST_PROCESSING_AI };
-static void MultiBand_postprocessing_ia(MultiBand *self) { POST_PROCESSING_IA };
-static void MultiBand_postprocessing_aa(MultiBand *self) { POST_PROCESSING_AA };
-static void MultiBand_postprocessing_ireva(MultiBand *self) { POST_PROCESSING_IREVA };
-static void MultiBand_postprocessing_areva(MultiBand *self) { POST_PROCESSING_AREVA };
-static void MultiBand_postprocessing_revai(MultiBand *self) { POST_PROCESSING_REVAI };
-static void MultiBand_postprocessing_revaa(MultiBand *self) { POST_PROCESSING_REVAA };
-static void MultiBand_postprocessing_revareva(MultiBand *self) { POST_PROCESSING_REVAREVA };
-
-static void
-MultiBand_setProcMode(MultiBand *self)
+static void BandOutput_compute_next_data_frame(BandOutput *self)
 {
-    int muladdmode;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(MultiBand_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(MultiBand_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(MultiBand_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(MultiBand_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(MultiBand_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(MultiBand_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(MultiBand_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(MultiBand_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(MultiBand_postprocessing_revareva);
-            break;
-    }
+    asig_output_process(&self->dsp);
 }
 
-static void
-MultiBand_compute_next_data_frame(MultiBand *self)
+static int BandOutput_traverse(BandOutput *self, visitproc visit, void *arg)
 {
-    int i;
-    MYFLT *tmp;
-    int offset = self->chnl * self->bufsize;
-    tmp = MultiBandMain_getSamplesBuffer((MultiBandMain *)self->mainSplitter);
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
+    Py_VISIT(self->producer);
 
-    for (i = 0; i < self->bufsize; i++)
-    {
-        self->data[i] = tmp[i + offset];
-    }
-
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-MultiBand_traverse(MultiBand *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->mainSplitter);
     return 0;
 }
 
-static int
-MultiBand_clear(MultiBand *self)
+static int BandOutput_clear(BandOutput *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->mainSplitter);
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_output_destroy(&self->dsp);
+    Py_CLEAR(self->server);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Py_CLEAR(self->producer);
+
     return 0;
 }
 
-static void
-MultiBand_dealloc(MultiBand* self)
+static void BandOutput_dealloc(BandOutput *self)
 {
-    pyo_DEALLOC
-    MultiBand_clear(self);
+    pyo_GC_UNTRACK(self);
+    BandOutput_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-MultiBand_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject *BandOutput_getServer(BandOutput *self)
 {
-    int i;
-    PyObject *maintmp = NULL, *multmp = NULL, *addtmp = NULL;
-    MultiBand *self;
-    self = (MultiBand *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    GET_SERVER
+}
+
+static PyObject *BandOutput_getStream(BandOutput *self)
+{
+    GET_STREAM
+}
+
+static PyObject *BandOutput_setMul(BandOutput *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *BandOutput_setAdd(BandOutput *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *BandOutput_setSub(BandOutput *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *BandOutput_setDiv(BandOutput *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *BandOutput_play(BandOutput *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 0);
+}
+
+static PyObject *BandOutput_out(BandOutput *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 1);
+}
+
+static PyObject *BandOutput_stop(BandOutput *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Stop(&self->dsp.base, args, kwds);
+}
+
+static PyObject *BandOutput_multiply(BandOutput *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject *BandOutput_inplace_multiply(BandOutput *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject *BandOutput_add(BandOutput *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject *BandOutput_inplace_add(BandOutput *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject *BandOutput_sub(BandOutput *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject *BandOutput_inplace_sub(BandOutput *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject *BandOutput_div(BandOutput *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject *BandOutput_inplace_div(BandOutput *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject *BandOutput_getMulAttribute(BandOutput *self, void *closure)
+{
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int BandOutput_setMulAttribute(BandOutput *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete mul.");
+
+        return -1;
+    }
+
+    PyObject *result = BandOutput_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *BandOutput_getAddAttribute(BandOutput *self, void *closure)
+{
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int BandOutput_setAddAttribute(BandOutput *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete add.");
+
+        return -1;
+    }
+
+    PyObject *result = BandOutput_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+/* Native-backed input/control and arithmetic properties. */
+static PyGetSetDef BandOutput_getset[] =
+{
+    {"mul", (getter)BandOutput_getMulAttribute, (setter)BandOutput_setMulAttribute, NULL, NULL},
+    {"add", (getter)BandOutput_getAddAttribute, (setter)BandOutput_setAddAttribute, NULL, NULL},
+    {NULL}
+};
+
+
+static PyObject *BandSplit_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+{
+    PyObject *producer;
+    int channel = 0;
+    PyObject *mul = NULL, *add = NULL;
+
+    /* Preserve the public producer keyword used by the existing Python facade. */
+    static char *keywords[] = {"mainSplitter", "chnl", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "O|iOO", keywords, &producer, &channel, &mul, &add))
+    {
         return NULL;
+    }
 
-    self->chnl = 0;
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
+    if (!PyObject_TypeCheck(producer, PyoType_GetCurrent(PYO_RUNTIME_TYPE_BANDSPLITTER)))
+    {
+        PyErr_SetString(PyExc_TypeError, "Expected an initialized BandSplitter producer.");
 
-    INIT_OBJECT_COMMON
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(MultiBand_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(MultiBand_setProcMode);
+        return NULL;
+    }
 
-    static char *kwlist[] = {"mainSplitter", "chnl", "mul", "add", NULL};
+    BandSplitter *main = (BandSplitter *)producer;
+    const asig_stream *source = channel < 0 ? NULL : asig_band_splitter_get_output(&main->dsp, (size_t)channel);
+    if (!source)
+    {
+        PyErr_SetString(PyExc_ValueError, "Band channel is outside the producer's output range.");
 
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "O|iOO", kwlist, &maintmp, &self->chnl, &multmp, &addtmp)) {
+        return NULL;
+    }
+
+    BandOutput *self = (BandOutput *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        return NULL;
+    }
+
+    INIT_OBJECT_COMMON_DSP
+    if (self->server != main->server)
+    {
+        PyErr_SetString(PyExc_ValueError, "The band producer belongs to another server.");
         Py_DECREF(self);
+
         return NULL;
     }
 
-    self->mainSplitter = (MultiBandMain *)maintmp;
-    Py_INCREF(self->mainSplitter);
-
-    if (multmp)
+    self->producer = Py_NewRef(producer);
+    asig_status status = asig_output_init(
+        &self->dsp,
+        main->dsp.base.sr,
+        main->dsp.base.bufsize,
+        source,
+        NULL
+    );
+    if (bandsplit_status(status) < 0)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
+        Py_DECREF(self);
+
+        return NULL;
     }
 
-    if (addtmp)
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(BandOutput_compute_next_data_frame));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    if (mul)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", mul);
+    }
+
+    if (add)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", add);
     }
 
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
 
-    (*self->mode_func_ptr)(self);
+    return (PyObject *)self;
+}
+
+/* Band view PyMemberDef declarations. */
+static PyMemberDef BandSplit_members[] =
+{
+    {"server", T_OBJECT_EX, offsetof(BandOutput, server), 0, "Pyo server."},
+    {"stream", T_OBJECT_EX, offsetof(BandOutput, stream), 0, "Stream object."},
+    {NULL}  /* Sentinel */
+};
+
+/* Band view PyMethodDef declarations. */
+static PyMethodDef BandSplit_methods[] =
+{
+    {"getServer", (PyCFunction)BandOutput_getServer, METH_NOARGS, "Returns server object."},
+    {"_getStream", (PyCFunction)BandOutput_getStream, METH_NOARGS, "Returns stream object."},
+    {"play", (PyCFunction)BandOutput_play, METH_VARARGS | METH_KEYWORDS, "Starts computing without sending sound to soundcard."},
+    {"out", (PyCFunction)BandOutput_out, METH_VARARGS | METH_KEYWORDS, "Starts computing and sends sound to soundcard channel speficied by argument."},
+    {"stop", (PyCFunction)BandOutput_stop, METH_VARARGS | METH_KEYWORDS, "Stops computing."},
+    {"setMul", (PyCFunction)BandOutput_setMul, METH_O, "Sets BandSplit mul factor."},
+    {"setAdd", (PyCFunction)BandOutput_setAdd, METH_O, "Sets BandSplit add factor."},
+    {"setSub", (PyCFunction)BandOutput_setSub, METH_O, "Sets inverse add factor."},
+    {"setDiv", (PyCFunction)BandOutput_setDiv, METH_O, "Sets inverse mul factor."},
+    {NULL}  /* Sentinel */
+};
+
+/* Band view PyType_Slot declarations. */
+static PyType_Slot BandSplitType_slots[] =
+{
+    {Py_tp_dealloc, BandOutput_dealloc},
+    {Py_tp_doc, "BandSplit objects. Reads one band from a BandSplitter process."},
+    {Py_tp_traverse, BandOutput_traverse},
+    {Py_tp_clear, BandOutput_clear},
+    {Py_tp_methods, BandSplit_methods},
+    {Py_tp_members, BandSplit_members},
+    {Py_tp_getset, BandOutput_getset},
+    {Py_nb_add, BandOutput_add},
+    {Py_nb_subtract, BandOutput_sub},
+    {Py_nb_multiply, BandOutput_multiply},
+    {Py_nb_true_divide, BandOutput_div},
+    {Py_nb_inplace_add, BandOutput_inplace_add},
+    {Py_nb_inplace_subtract, BandOutput_inplace_sub},
+    {Py_nb_inplace_multiply, BandOutput_inplace_multiply},
+    {Py_nb_inplace_true_divide, BandOutput_inplace_div},
+    {Py_tp_new, BandSplit_new},
+    {0, NULL}
+};
+
+/* Band view PyType_Spec declarations. */
+static PyType_Spec BandSplitType_spec =
+{
+    "_pyo.BandSplit_base",
+    sizeof(BandOutput),
+    0,
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
+    BandSplitType_slots
+};
+
+PyTypeObject *PyoCreateBandSplitType(PyObject *module)
+{
+    return (PyTypeObject *)PyType_FromModuleAndSpec(module, &BandSplitType_spec, NULL);
+}
+
+static PyObject *FourBand_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+{
+    PyObject *producer;
+    int channel = 0;
+    PyObject *mul = NULL, *add = NULL;
+
+    /* Preserve the public producer keyword used by the existing Python facade. */
+    static char *keywords[] = {"mainSplitter", "chnl", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "O|iOO", keywords, &producer, &channel, &mul, &add))
+    {
+        return NULL;
+    }
+
+    if (!PyObject_TypeCheck(producer, PyoType_GetCurrent(PYO_RUNTIME_TYPE_FOURBAND_MAIN)))
+    {
+        PyErr_SetString(PyExc_TypeError, "Expected an initialized FourBandMain producer.");
+
+        return NULL;
+    }
+
+    FourBandMain *main = (FourBandMain *)producer;
+    const asig_stream *source = channel < 0 ? NULL : asig_four_band_get_output(&main->dsp, (size_t)channel);
+    if (!source)
+    {
+        PyErr_SetString(PyExc_ValueError, "Band channel is outside the producer's output range.");
+
+        return NULL;
+    }
+
+    BandOutput *self = (BandOutput *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        return NULL;
+    }
+
+    INIT_OBJECT_COMMON_DSP
+    if (self->server != main->server)
+    {
+        PyErr_SetString(PyExc_ValueError, "The band producer belongs to another server.");
+        Py_DECREF(self);
+
+        return NULL;
+    }
+
+    self->producer = Py_NewRef(producer);
+    asig_status status = asig_output_init(
+        &self->dsp,
+        main->dsp.base.sr,
+        main->dsp.base.bufsize,
+        source,
+        NULL
+    );
+    if (bandsplit_status(status) < 0)
+    {
+        Py_DECREF(self);
+
+        return NULL;
+    }
+
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(BandOutput_compute_next_data_frame));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    if (mul)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", mul);
+    }
+
+    if (add)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", add);
+    }
+
+    PYO_ADD_STREAM_OR_RETURN_NULL(self);
 
     return (PyObject *)self;
 }
 
-static PyObject * MultiBand_getServer(MultiBand* self) { GET_SERVER };
-static PyObject * MultiBand_getStream(MultiBand* self) { GET_STREAM };
-static PyObject * MultiBand_setMul(MultiBand *self, PyObject *arg) { SET_MUL };
-static PyObject * MultiBand_setAdd(MultiBand *self, PyObject *arg) { SET_ADD };
-static PyObject * MultiBand_setSub(MultiBand *self, PyObject *arg) { SET_SUB };
-static PyObject * MultiBand_setDiv(MultiBand *self, PyObject *arg) { SET_DIV };
+/* Band view PyMemberDef declarations. */
+static PyMemberDef FourBand_members[] =
+{
+    {"server", T_OBJECT_EX, offsetof(BandOutput, server), 0, "Pyo server."},
+    {"stream", T_OBJECT_EX, offsetof(BandOutput, stream), 0, "Stream object."},
+    {NULL}  /* Sentinel */
+};
 
-static PyObject * MultiBand_play(MultiBand *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * MultiBand_out(MultiBand *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * MultiBand_stop(MultiBand *self, PyObject *args, PyObject *kwds) { STOP };
+/* Band view PyMethodDef declarations. */
+static PyMethodDef FourBand_methods[] =
+{
+    {"getServer", (PyCFunction)BandOutput_getServer, METH_NOARGS, "Returns server object."},
+    {"_getStream", (PyCFunction)BandOutput_getStream, METH_NOARGS, "Returns stream object."},
+    {"play", (PyCFunction)BandOutput_play, METH_VARARGS | METH_KEYWORDS, "Starts computing without sending sound to soundcard."},
+    {"out", (PyCFunction)BandOutput_out, METH_VARARGS | METH_KEYWORDS, "Starts computing and sends sound to soundcard channel speficied by argument."},
+    {"stop", (PyCFunction)BandOutput_stop, METH_VARARGS | METH_KEYWORDS, "Stops computing."},
+    {"setMul", (PyCFunction)BandOutput_setMul, METH_O, "Sets FourBand mul factor."},
+    {"setAdd", (PyCFunction)BandOutput_setAdd, METH_O, "Sets FourBand add factor."},
+    {"setSub", (PyCFunction)BandOutput_setSub, METH_O, "Sets inverse add factor."},
+    {"setDiv", (PyCFunction)BandOutput_setDiv, METH_O, "Sets inverse mul factor."},
+    {NULL}  /* Sentinel */
+};
 
-static PyObject * MultiBand_multiply(MultiBand *self, PyObject *arg) { MULTIPLY };
-static PyObject * MultiBand_inplace_multiply(MultiBand *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * MultiBand_add(MultiBand *self, PyObject *arg) { ADD };
-static PyObject * MultiBand_inplace_add(MultiBand *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * MultiBand_sub(MultiBand *self, PyObject *arg) { SUB };
-static PyObject * MultiBand_inplace_sub(MultiBand *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * MultiBand_div(MultiBand *self, PyObject *arg) { DIV };
-static PyObject * MultiBand_inplace_div(MultiBand *self, PyObject *arg) { INPLACE_DIV };
+/* Band view PyType_Slot declarations. */
+static PyType_Slot FourBandType_slots[] =
+{
+    {Py_tp_dealloc, BandOutput_dealloc},
+    {Py_tp_doc, "FourBand objects. Reads one band from a FourBandMain process."},
+    {Py_tp_traverse, BandOutput_traverse},
+    {Py_tp_clear, BandOutput_clear},
+    {Py_tp_methods, FourBand_methods},
+    {Py_tp_members, FourBand_members},
+    {Py_tp_getset, BandOutput_getset},
+    {Py_nb_add, BandOutput_add},
+    {Py_nb_subtract, BandOutput_sub},
+    {Py_nb_multiply, BandOutput_multiply},
+    {Py_nb_true_divide, BandOutput_div},
+    {Py_nb_inplace_add, BandOutput_inplace_add},
+    {Py_nb_inplace_subtract, BandOutput_inplace_sub},
+    {Py_nb_inplace_multiply, BandOutput_inplace_multiply},
+    {Py_nb_inplace_true_divide, BandOutput_inplace_div},
+    {Py_tp_new, FourBand_new},
+    {0, NULL}
+};
 
+/* Band view PyType_Spec declarations. */
+static PyType_Spec FourBandType_spec =
+{
+    "_pyo.FourBand_base",
+    sizeof(BandOutput),
+    0,
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
+    FourBandType_slots
+};
+
+PyTypeObject *PyoCreateFourBandType(PyObject *module)
+{
+    return (PyTypeObject *)PyType_FromModuleAndSpec(module, &FourBandType_spec, NULL);
+}
+
+static PyObject *MultiBand_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+{
+    PyObject *producer;
+    int channel = 0;
+    PyObject *mul = NULL, *add = NULL;
+
+    /* Preserve the public producer keyword used by the existing Python facade. */
+    static char *keywords[] = {"mainSplitter", "chnl", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "O|iOO", keywords, &producer, &channel, &mul, &add))
+    {
+        return NULL;
+    }
+
+    if (!PyObject_TypeCheck(producer, PyoType_GetCurrent(PYO_RUNTIME_TYPE_MULTIBAND_MAIN)))
+    {
+        PyErr_SetString(PyExc_TypeError, "Expected an initialized MultiBandMain producer.");
+
+        return NULL;
+    }
+
+    MultiBandMain *main = (MultiBandMain *)producer;
+    const asig_stream *source = channel < 0 ? NULL : asig_multi_band_get_output(&main->dsp, (size_t)channel);
+    if (!source)
+    {
+        PyErr_SetString(PyExc_ValueError, "Band channel is outside the producer's output range.");
+
+        return NULL;
+    }
+
+    BandOutput *self = (BandOutput *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        return NULL;
+    }
+
+    INIT_OBJECT_COMMON_DSP
+    if (self->server != main->server)
+    {
+        PyErr_SetString(PyExc_ValueError, "The band producer belongs to another server.");
+        Py_DECREF(self);
+
+        return NULL;
+    }
+
+    self->producer = Py_NewRef(producer);
+    asig_status status = asig_output_init(
+        &self->dsp,
+        main->dsp.base.sr,
+        main->dsp.base.bufsize,
+        source,
+        NULL
+    );
+    if (bandsplit_status(status) < 0)
+    {
+        Py_DECREF(self);
+
+        return NULL;
+    }
+
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(BandOutput_compute_next_data_frame));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    if (mul)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", mul);
+    }
+
+    if (add)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", add);
+    }
+
+    PYO_ADD_STREAM_OR_RETURN_NULL(self);
+
+    return (PyObject *)self;
+}
+
+/* Band view PyMemberDef declarations. */
 static PyMemberDef MultiBand_members[] =
 {
-    {"server", T_OBJECT_EX, offsetof(MultiBand, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(MultiBand, stream), 0, "Stream object."},
-    {"mul", T_OBJECT_EX, offsetof(MultiBand, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(MultiBand, add), 0, "Add factor."},
+    {"server", T_OBJECT_EX, offsetof(BandOutput, server), 0, "Pyo server."},
+    {"stream", T_OBJECT_EX, offsetof(BandOutput, stream), 0, "Stream object."},
     {NULL}  /* Sentinel */
 };
 
+/* Band view PyMethodDef declarations. */
 static PyMethodDef MultiBand_methods[] =
 {
-    {"getServer", (PyCFunction)MultiBand_getServer, METH_NOARGS, "Returns server object."},
-    {"_getStream", (PyCFunction)MultiBand_getStream, METH_NOARGS, "Returns stream object."},
-    {"play", (PyCFunction)MultiBand_play, METH_VARARGS | METH_KEYWORDS, "Starts computing without sending sound to soundcard."},
-    {"out", (PyCFunction)MultiBand_out, METH_VARARGS | METH_KEYWORDS, "Starts computing and sends sound to soundcard channel speficied by argument."},
-    {"stop", (PyCFunction)MultiBand_stop, METH_VARARGS | METH_KEYWORDS, "Stops computing."},
-    {"setMul", (PyCFunction)MultiBand_setMul, METH_O, "Sets MultiBand mul factor."},
-    {"setAdd", (PyCFunction)MultiBand_setAdd, METH_O, "Sets MultiBand add factor."},
-    {"setSub", (PyCFunction)MultiBand_setSub, METH_O, "Sets inverse add factor."},
-    {"setDiv", (PyCFunction)MultiBand_setDiv, METH_O, "Sets inverse mul factor."},
+    {"getServer", (PyCFunction)BandOutput_getServer, METH_NOARGS, "Returns server object."},
+    {"_getStream", (PyCFunction)BandOutput_getStream, METH_NOARGS, "Returns stream object."},
+    {"play", (PyCFunction)BandOutput_play, METH_VARARGS | METH_KEYWORDS, "Starts computing without sending sound to soundcard."},
+    {"out", (PyCFunction)BandOutput_out, METH_VARARGS | METH_KEYWORDS, "Starts computing and sends sound to soundcard channel speficied by argument."},
+    {"stop", (PyCFunction)BandOutput_stop, METH_VARARGS | METH_KEYWORDS, "Stops computing."},
+    {"setMul", (PyCFunction)BandOutput_setMul, METH_O, "Sets MultiBand mul factor."},
+    {"setAdd", (PyCFunction)BandOutput_setAdd, METH_O, "Sets MultiBand add factor."},
+    {"setSub", (PyCFunction)BandOutput_setSub, METH_O, "Sets inverse add factor."},
+    {"setDiv", (PyCFunction)BandOutput_setDiv, METH_O, "Sets inverse mul factor."},
     {NULL}  /* Sentinel */
 };
 
+/* Band view PyType_Slot declarations. */
 static PyType_Slot MultiBandType_slots[] =
 {
-    {Py_tp_dealloc, MultiBand_dealloc},
+    {Py_tp_dealloc, BandOutput_dealloc},
     {Py_tp_doc, "MultiBand objects. Reads one band from a MultiBandMain process."},
-    {Py_tp_traverse, MultiBand_traverse},
-    {Py_tp_clear, MultiBand_clear},
+    {Py_tp_traverse, BandOutput_traverse},
+    {Py_tp_clear, BandOutput_clear},
     {Py_tp_methods, MultiBand_methods},
     {Py_tp_members, MultiBand_members},
-    {Py_nb_add, MultiBand_add},
-    {Py_nb_subtract, MultiBand_sub},
-    {Py_nb_multiply, MultiBand_multiply},
-    {Py_nb_true_divide, MultiBand_div},
-    {Py_nb_inplace_add, MultiBand_inplace_add},
-    {Py_nb_inplace_subtract, MultiBand_inplace_sub},
-    {Py_nb_inplace_multiply, MultiBand_inplace_multiply},
-    {Py_nb_inplace_true_divide, MultiBand_inplace_div},
+    {Py_tp_getset, BandOutput_getset},
+    {Py_nb_add, BandOutput_add},
+    {Py_nb_subtract, BandOutput_sub},
+    {Py_nb_multiply, BandOutput_multiply},
+    {Py_nb_true_divide, BandOutput_div},
+    {Py_nb_inplace_add, BandOutput_inplace_add},
+    {Py_nb_inplace_subtract, BandOutput_inplace_sub},
+    {Py_nb_inplace_multiply, BandOutput_inplace_multiply},
+    {Py_nb_inplace_true_divide, BandOutput_inplace_div},
     {Py_tp_new, MultiBand_new},
     {0, NULL}
 };
 
+/* Band view PyType_Spec declarations. */
 static PyType_Spec MultiBandType_spec =
 {
     "_pyo.MultiBand_base",
-    sizeof(MultiBand),
+    sizeof(BandOutput),
     0,
     Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
     MultiBandType_slots
 };
 
-PyTypeObject *
-PyoCreateMultiBandType(PyObject *module)
+PyTypeObject *PyoCreateMultiBandType(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &MultiBandType_spec, NULL);
 }

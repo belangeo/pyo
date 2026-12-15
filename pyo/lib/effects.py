@@ -24,10 +24,26 @@ You should have received a copy of the GNU Lesser General Public
 License along with pyo.  If not, see <http://www.gnu.org/licenses/>.
 """
 
+import math as _math
+import struct as _struct
+
 from ._core import *
 from ._maps import *
 from .generators import Sine
 from .filters import Hilbert
+
+
+def _validate_harmonizer_windows(value):
+    values = value if isinstance(value, list) else [value]
+    if not values:
+        raise ValueError("Harmonizer window sizes must not be empty.")
+    for seconds in values:
+        try:
+            converted = _struct.unpack("f", _struct.pack("f", seconds))[0] if getPrecision() == 32 else float(seconds)
+        except (OverflowError, ValueError):
+            raise ValueError("Harmonizer window sizes must be positive and at most one second.") from None
+        if not _math.isfinite(converted) or converted <= 0 or converted > 1:
+            raise ValueError("Harmonizer window sizes must be positive and at most one second.")
 
 
 class Disto(PyoObject):
@@ -1418,6 +1434,7 @@ class Harmonizer(PyoObject):
 
     def __init__(self, input, transpo=-7.0, feedback=0, winsize=0.1, mul=1, add=0):
         pyoArgsAssert(self, "oOOnOO", input, transpo, feedback, winsize, mul, add)
+        _validate_harmonizer_windows(winsize)
         PyoObject.__init__(self, mul, add)
         self._input = input
         self._transpo = transpo
@@ -1497,9 +1514,11 @@ class Harmonizer(PyoObject):
 
         """
         pyoArgsAssert(self, "n", x)
-        self._winsize = x
+        _validate_harmonizer_windows(x)
+        requested = x
         x, lmax = convertArgsToLists(x)
         [obj.setWinsize(wrap(x, i)) for i, obj in enumerate(self._base_objs)]
+        self._winsize = requested
 
     def reset(self):
         """

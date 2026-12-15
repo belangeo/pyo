@@ -1,0 +1,187 @@
+{
+  "call_after": {
+    "suite": "test_pattern.c",
+    "entry": "test_callbacks_and_allocations",
+    "expectation": "Delayed callback lifetime and allocation failure handling."
+  },
+  "call_always": {
+    "suite": "test_pattern.c",
+    "entry": "test_callbacks_and_allocations",
+    "expectation": "Per-block callbacks, borrowed owners and allocation failures."
+  },
+  "ctl_scan": {
+    "suite": "test_midi.c",
+    "entry": "test_callbacks_and_timestamp_safety",
+    "expectation": "Decoded controller callback bytes, channels and safe timestamps."
+  },
+  "ctl_scan2": {
+    "suite": "test_midi.c",
+    "entry": "test_callbacks_and_timestamp_safety",
+    "expectation": "Controller callback fields and owner lifetime."
+  },
+  "data_table": {
+    "suite": "test_tables.c",
+    "entry": "test_boundaries",
+    "expectation": "Table guard samples and boundary interpolation."
+  },
+  "hrtf_data": {
+    "suite": "test_hrtf.c",
+    "entry": "test_failures_and_configuration",
+    "expectation": "Copied HRTF dataset storage, dimensions and failed allocations."
+  },
+  "iter": {
+    "suite": "test_trig_remaining.c",
+    "entry": "test_iter",
+    "expectation": "Scalar and stream-valued iteration, timing and input ownership."
+  },
+  "multi_output": {
+    "suite": "test_pan.c",
+    "entry": "test_failures",
+    "expectation": "Planar routing allocations, dimensions and failure rollback."
+  },
+  "new_matrix": {
+    "suite": "test_matrices.c",
+    "entry": "test_storage",
+    "expectation": "Matrix cells, guards, dimensions and storage ownership."
+  },
+  "new_table": {
+    "suite": "test_table_remaining.c",
+    "entry": "test_new_table_resize_guard",
+    "expectation": "Table resizing, lifetime and interpolation guard maintenance."
+  },
+  "object": {
+    "suite": "test_objects.c",
+    "entry": "test_allocation",
+    "expectation": "Owned output allocation and constructor rollback."
+  },
+  "osc_data_receive": {
+    "suite": "test_osc_remaining.c",
+    "entry": "test_typed_queue_and_lifetimes",
+    "expectation": "Typed queue order, retained owners and callback delivery."
+  },
+  "osc_data_send": {
+    "suite": "test_osc_remaining.c",
+    "entry": "test_message_and_full_width_payloads",
+    "expectation": "Typed payload encoding and full-width values."
+  },
+  "osc_list_receive": {
+    "suite": "test_osc_remaining.c",
+    "entry": "test_list_wire_filter",
+    "expectation": "List channel publication and filtering."
+  },
+  "osc_list_receiver": {
+    "suite": "test_osc_remaining.c",
+    "entry": "test_list_wire_filter",
+    "expectation": "List decoding and address/type filtering."
+  },
+  "osc_message": {
+    "suite": "test_osc_remaining.c",
+    "entry": "test_message_and_full_width_payloads",
+    "expectation": "Message field types and payload preservation."
+  },
+  "osc_receive": {
+    "suite": "test_osc.c",
+    "entry": "numerical_and_network",
+    "expectation": "Scalar OSC channels and network message delivery."
+  },
+  "osc_receiver": {
+    "suite": "test_osc.c",
+    "entry": "numerical_and_network",
+    "expectation": "UDP decoding and numerical OSC message round trips."
+  },
+  "osc_send": {
+    "suite": "test_osc_remaining.c",
+    "entry": "test_scalar_sender",
+    "expectation": "Wire encoding, destination updates and scalar transmission."
+  },
+  "pattern": {
+    "suite": "test_pattern.c",
+    "entry": "test_timer_recurrences",
+    "expectation": "Timer recurrence, one-shot scheduling and callback times."
+  },
+  "print": {
+    "suite": "test_utils.c",
+    "entry": "test_print",
+    "expectation": "Print callback event timing, formats and retained state."
+  },
+  "raw_midi": {
+    "suite": "test_midi.c",
+    "entry": "test_callbacks_and_timestamp_safety",
+    "expectation": "Raw status/data delivery and event order."
+  },
+  "record": {
+    "suite": "test_record.c",
+    "entry": "test_record",
+    "expectation": "Channel interleaving, chunk completion and input replacement."
+  },
+  "score": {
+    "suite": "test_pattern.c",
+    "entry": "test_score",
+    "expectation": "Score changes and callback value transitions."
+  },
+  "server": {
+    "suite": "test_engine.c",
+    "entry": "test_server_lifecycle",
+    "expectation": "Server lifecycle, defaults and allocator ownership."
+  },
+  "sf_marker_loop": {
+    "suite": "test_sf_markers.c",
+    "entry": null,
+    "expectation": "Marker-loop channel views and producer ownership."
+  },
+  "sf_marker_looper": {
+    "suite": "test_sf_markers.c",
+    "entry": null,
+    "expectation": "Marker-region preparation, dimensions and loop boundaries."
+  },
+  "sf_marker_shuffle": {
+    "suite": "test_sf_markers.c",
+    "entry": null,
+    "expectation": "Marker-player channel views and independent arithmetic."
+  },
+  "sf_marker_shuffler": {
+    "suite": "test_sf_markers.c",
+    "entry": null,
+    "expectation": "Cue/marker parsing, empty ranges and preparation limits."
+  },
+  "sf_play": {
+    "suite": "test_soundfile.c",
+    "entry": "player_samples",
+    "expectation": "File playback output channels and completion samples."
+  },
+  "sf_player": {
+    "suite": "test_soundfile.c",
+    "entry": "player_samples",
+    "expectation": "Decoded audio frames, playback rate and source channels."
+  },
+  "snd_table": {
+    "suite": "test_snd_table.c",
+    "entry": null,
+    "expectation": "Sound-file table frame ranges, channel extraction and resource ownership."
+  },
+  "stream": {
+    "suite": "test_engine.c",
+    "entry": "test_stream",
+    "expectation": "Stream transitions, expiry and callback ownership."
+  },
+  "trig_env": {
+    "suite": "test_triggers.c",
+    "entry": "envelope_events",
+    "expectation": "Triggered envelope completion and duration changes."
+  },
+  "trig_func": {
+    "suite": "test_trig_remaining.c",
+    "entry": "test_callback",
+    "expectation": "Trigger callback sample positions and safe reentry."
+  },
+  "vbap": {
+    "suite": "test_vbap.c",
+    "entry": "test_geometry",
+    "expectation": "Speaker geometry, directional gains and mapped output ownership."
+  },
+  "voice_manager": {
+    "suite": "test_pan.c",
+    "entry": "test_selector_and_voices",
+    "expectation": "Voice allocation, release and selection boundaries."
+  }
+}

@@ -33,6 +33,23 @@ from ._core import *
 from ._maps import *
 
 
+def _validate_fft_sizes(size):
+    sizes = size if isinstance(size, list) else [size]
+    if not sizes or any(n < 2 or n > 2147483647 // 8 or n & (n - 1) for n in sizes):
+        raise ValueError("FFT sizes must be powers of two between 2 and 2**27.")
+
+
+def _validate_fft_windows(wintype):
+    values = wintype if isinstance(wintype, list) else [wintype]
+    if not values or any(n < -2147483648 or n > 2147483647 for n in values):
+        raise ValueError("Window selectors must fit in a C int.")
+
+
+def _validate_fft_overlaps(overlaps):
+    if overlaps <= 0:
+        raise ValueError("overlaps must be positive.")
+
+
 class FFT(PyoObject):
     """
     Fast Fourier Transform.
@@ -103,6 +120,9 @@ class FFT(PyoObject):
 
     def __init__(self, input, size=1024, overlaps=4, wintype=2):
         pyoArgsAssert(self, "oiIi", input, size, overlaps, wintype)
+        _validate_fft_sizes(size)
+        _validate_fft_overlaps(overlaps)
+        _validate_fft_windows(wintype)
         PyoObject.__init__(self)
         self._real_dummy = []
         self._imag_dummy = []
@@ -229,13 +249,15 @@ class FFT(PyoObject):
 
         """
         pyoArgsAssert(self, "i", x)
-        self._size = x
+        _validate_fft_sizes(x)
+        requested_size = x
         x, lmax = convertArgsToLists(x)
         poly = len(self._base_players) // self._overlaps
         for j in range(self._overlaps):
             for i in range(poly):
                 hopsize = wrap(x, i) * j // self._overlaps
                 self._base_players[j * poly + i].setSize(wrap(x, i), hopsize)
+        self._size = requested_size
 
     def setWinType(self, x):
         """
@@ -248,9 +270,11 @@ class FFT(PyoObject):
 
         """
         pyoArgsAssert(self, "i", x)
-        self._wintype = x
+        _validate_fft_windows(x)
+        requested_window = x
         x, lmax = convertArgsToLists(x)
         [obj.setWinType(wrap(x, i)) for i, obj in enumerate(self._base_players)]
+        self._wintype = requested_window
 
     @property
     def input(self):
@@ -349,6 +373,12 @@ class IFFT(PyoObject):
 
     def __init__(self, inreal, inimag, size=1024, overlaps=4, wintype=2, mul=1, add=0):
         pyoArgsAssert(self, "ooiIiOO", inreal, inimag, size, overlaps, wintype, mul, add)
+        _validate_fft_sizes(size)
+        _validate_fft_overlaps(overlaps)
+        _validate_fft_windows(wintype)
+        expanded_count = convertArgsToLists(inreal, inimag, size, wintype, mul, add)[-1]
+        if expanded_count < overlaps or expanded_count % overlaps:
+            raise ValueError("IFFT input expansion must form complete overlap groups.")
         PyoObject.__init__(self, mul, add)
         self._inreal = inreal
         self._inimag = inimag
@@ -423,12 +453,14 @@ class IFFT(PyoObject):
 
         """
         pyoArgsAssert(self, "i", x)
-        self._size = x
+        _validate_fft_sizes(x)
+        requested_size = x
         x, lmax = convertArgsToLists(x)
         ratio = len(self._base_objs) // self._overlaps
         for i, obj in enumerate(self._base_objs):
             hopsize = wrap(x, i) * ((i // ratio) % self._overlaps) // self._overlaps
             self._base_objs[i].setSize(wrap(x, i), hopsize)
+        self._size = requested_size
 
     def setWinType(self, x):
         """
@@ -441,9 +473,11 @@ class IFFT(PyoObject):
 
         """
         pyoArgsAssert(self, "i", x)
-        self._wintype = x
+        _validate_fft_windows(x)
+        requested_window = x
         x, lmax = convertArgsToLists(x)
         [obj.setWinType(wrap(x, i)) for i, obj in enumerate(self._base_objs)]
+        self._wintype = requested_window
 
     def ctrl(self, map_list=None, title=None, wxnoserver=False):
         self._map_list = [SLMapMul(self._mul)]
@@ -547,15 +581,42 @@ class CarToPol(PyoObject):
         in_fader, in_fader2, mul, add, lmax = convertArgsToLists(
             self._in_fader, self._in_fader2, mul, add
         )
+        self._base_players = [
+            CarToPolMain_base(wrap(in_fader, i), wrap(in_fader2, i)) for i in range(lmax)
+        ]
         self._base_objs = []
         for i in range(lmax):
             self._base_objs.append(
-                CarToPol_base(wrap(in_fader, i), wrap(in_fader2, i), 0, wrap(mul, i), wrap(add, i))
+                CarToPol_base(
+                    wrap(in_fader, i),
+                    wrap(in_fader2, i),
+                    0,
+                    wrap(mul, i),
+                    wrap(add, i),
+                    self._base_players[i],
+                )
             )
             self._base_objs.append(
-                CarToPol_base(wrap(in_fader, i), wrap(in_fader2, i), 1, wrap(mul, i), wrap(add, i))
+                CarToPol_base(
+                    wrap(in_fader, i),
+                    wrap(in_fader2, i),
+                    1,
+                    wrap(mul, i),
+                    wrap(add, i),
+                    self._base_players[i],
+                )
             )
         self._init_play()
+
+    def play(self, dur=0, delay=0):
+        self._in_fader.play(dur, delay)
+        self._in_fader2.play(dur, delay)
+        return PyoObject.play(self, dur, delay)
+
+    def stop(self, wait=0):
+        self._in_fader.stop(wait)
+        self._in_fader2.stop(wait)
+        return PyoObject.stop(self, wait)
 
     def __len__(self):
         return len(self._inreal)
@@ -712,15 +773,42 @@ class PolToCar(PyoObject):
         in_fader, in_fader2, mul, add, lmax = convertArgsToLists(
             self._in_fader, self._in_fader2, mul, add
         )
+        self._base_players = [
+            PolToCarMain_base(wrap(in_fader, i), wrap(in_fader2, i)) for i in range(lmax)
+        ]
         self._base_objs = []
         for i in range(lmax):
             self._base_objs.append(
-                PolToCar_base(wrap(in_fader, i), wrap(in_fader2, i), 0, wrap(mul, i), wrap(add, i))
+                PolToCar_base(
+                    wrap(in_fader, i),
+                    wrap(in_fader2, i),
+                    0,
+                    wrap(mul, i),
+                    wrap(add, i),
+                    self._base_players[i],
+                )
             )
             self._base_objs.append(
-                PolToCar_base(wrap(in_fader, i), wrap(in_fader2, i), 1, wrap(mul, i), wrap(add, i))
+                PolToCar_base(
+                    wrap(in_fader, i),
+                    wrap(in_fader2, i),
+                    1,
+                    wrap(mul, i),
+                    wrap(add, i),
+                    self._base_players[i],
+                )
             )
         self._init_play()
+
+    def play(self, dur=0, delay=0):
+        self._in_fader.play(dur, delay)
+        self._in_fader2.play(dur, delay)
+        return PyoObject.play(self, dur, delay)
+
+    def stop(self, wait=0):
+        self._in_fader.stop(wait)
+        self._in_fader2.stop(wait)
+        return PyoObject.stop(self, wait)
 
     def __len__(self):
         return len(self._inmag)
@@ -872,6 +960,13 @@ class FrameDelta(PyoObject):
 
     def __init__(self, input, framesize=1024, overlaps=4, mul=1, add=0):
         pyoArgsAssert(self, "oiiOO", input, framesize, overlaps, mul, add)
+        _validate_fft_sizes(framesize)
+        _validate_fft_overlaps(overlaps)
+        if len(input) % overlaps or len(input) < overlaps:
+            raise ValueError("Input must contain complete overlap groups.")
+        sizes = framesize if isinstance(framesize, list) else [framesize]
+        if any(size < overlaps for size in sizes):
+            raise ValueError("Frame size must be at least the number of overlaps.")
         PyoObject.__init__(self, mul, add)
         self._input = input
         self._framesize = framesize
@@ -931,9 +1026,14 @@ class FrameDelta(PyoObject):
 
         """
         pyoArgsAssert(self, "i", x)
-        self._framesize = x
+        _validate_fft_sizes(x)
+        values = x if isinstance(x, list) else [x]
+        if any(size < self._overlaps for size in values):
+            raise ValueError("Frame size must be at least the number of overlaps.")
+        value = x
         x, lmax = convertArgsToLists(x)
         [obj.setFrameSize(wrap(x, i)) for i, obj in enumerate(self._base_players)]
+        self._framesize = value
 
     @property
     def input(self):
@@ -1010,6 +1110,13 @@ class FrameAccum(PyoObject):
 
     def __init__(self, input, framesize=1024, overlaps=4, mul=1, add=0):
         pyoArgsAssert(self, "oiiOO", input, framesize, overlaps, mul, add)
+        _validate_fft_sizes(framesize)
+        _validate_fft_overlaps(overlaps)
+        if len(input) % overlaps or len(input) < overlaps:
+            raise ValueError("Input must contain complete overlap groups.")
+        sizes = framesize if isinstance(framesize, list) else [framesize]
+        if any(size < overlaps for size in sizes):
+            raise ValueError("Frame size must be at least the number of overlaps.")
         PyoObject.__init__(self, mul, add)
         self._input = input
         self._framesize = framesize
@@ -1069,9 +1176,14 @@ class FrameAccum(PyoObject):
 
         """
         pyoArgsAssert(self, "i", x)
-        self._framesize = x
+        _validate_fft_sizes(x)
+        values = x if isinstance(x, list) else [x]
+        if any(size < self._overlaps for size in values):
+            raise ValueError("Frame size must be at least the number of overlaps.")
+        value = x
         x, lmax = convertArgsToLists(x)
         [obj.setFrameSize(wrap(x, i)) for i, obj in enumerate(self._base_players)]
+        self._framesize = value
 
     @property
     def input(self):
@@ -1143,6 +1255,13 @@ class Vectral(PyoObject):
 
     def __init__(self, input, framesize=1024, overlaps=4, up=1.0, down=0.7, damp=0.9, mul=1, add=0):
         pyoArgsAssert(self, "oiiOOOOO", input, framesize, overlaps, up, down, damp, mul, add)
+        _validate_fft_sizes(framesize)
+        _validate_fft_overlaps(overlaps)
+        if len(input) % overlaps or len(input) < overlaps:
+            raise ValueError("Input must contain complete overlap groups.")
+        sizes = framesize if isinstance(framesize, list) else [framesize]
+        if any(size < overlaps for size in sizes):
+            raise ValueError("Frame size must be at least the number of overlaps.")
         PyoObject.__init__(self, mul, add)
         self._input = input
         self._framesize = framesize
@@ -1210,9 +1329,14 @@ class Vectral(PyoObject):
 
         """
         pyoArgsAssert(self, "i", x)
-        self._framesize = x
+        _validate_fft_sizes(x)
+        values = x if isinstance(x, list) else [x]
+        if any(size < self._overlaps for size in values):
+            raise ValueError("Frame size must be at least the number of overlaps.")
+        value = x
         x, lmax = convertArgsToLists(x)
         [obj.setFrameSize(wrap(x, i)) for i, obj in enumerate(self._base_players)]
+        self._framesize = value
 
     def setUp(self, x):
         """
@@ -1526,6 +1650,9 @@ class IFFTMatrix(PyoObject):
 
     def __init__(self, matrix, index, phase, size=1024, overlaps=4, wintype=2, mul=1, add=0):
         pyoArgsAssert(self, "mooiIiOO", matrix, index, phase, size, overlaps, wintype, mul, add)
+        _validate_fft_sizes(size)
+        _validate_fft_overlaps(overlaps)
+        _validate_fft_windows(wintype)
         PyoObject.__init__(self, mul, add)
         self._matrix = matrix
         self._index = index
@@ -1570,9 +1697,9 @@ class IFFTMatrix(PyoObject):
         pyoArgsAssert(self, "o", x)
         self._index = x
         x, lmax = convertArgsToLists(x)
-        for j in range(overlaps):
+        for j in range(self._overlaps):
             for i in range(self._lmax):
-                self._base_objs[j * self._overlaps + i].setIndex(wrap(x, i))
+                self._base_objs[j * self._lmax + i].setIndex(wrap(x, i))
 
     def setPhase(self, x):
         """
@@ -1587,9 +1714,9 @@ class IFFTMatrix(PyoObject):
         pyoArgsAssert(self, "o", x)
         self._phase = x
         x, lmax = convertArgsToLists(x)
-        for j in range(overlaps):
+        for j in range(self._overlaps):
             for i in range(self._lmax):
-                self._base_objs[j * self._overlaps + i].setPhase(wrap(x, i))
+                self._base_objs[j * self._lmax + i].setPhase(wrap(x, i))
 
     def setSize(self, x):
         """
@@ -1602,12 +1729,14 @@ class IFFTMatrix(PyoObject):
 
         """
         pyoArgsAssert(self, "i", x)
-        self._size = x
+        _validate_fft_sizes(x)
+        value = x
         x, lmax = convertArgsToLists(x)
-        for j in range(overlaps):
+        for j in range(self._overlaps):
             for i in range(self._lmax):
                 hopsize = int(wrap(x, i) / self._overlaps) * j
-                self._base_objs[j * self._overlaps + i].setSize(wrap(x, i), hopsize)
+                self._base_objs[j * self._lmax + i].setSize(wrap(x, i), hopsize)
+        self._size = value
 
     def setWinType(self, x):
         """
@@ -1620,11 +1749,13 @@ class IFFTMatrix(PyoObject):
 
         """
         pyoArgsAssert(self, "i", x)
-        self._wintype = x
+        _validate_fft_windows(x)
+        value = x
         x, lmax = convertArgsToLists(x)
-        for j in range(overlaps):
+        for j in range(self._overlaps):
             for i in range(self._lmax):
-                self._base_objs[j * self._overlaps + i].setWinType(wrap(x, i))
+                self._base_objs[j * self._lmax + i].setWinType(wrap(x, i))
+        self._wintype = value
 
     def ctrl(self, map_list=None, title=None, wxnoserver=False):
         self._map_list = [SLMapMul(self._mul)]

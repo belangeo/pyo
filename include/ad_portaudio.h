@@ -21,45 +21,28 @@
 #ifndef _AD_PORTAUDIO_H
 #define _AD_PORTAUDIO_H
 
-#include <Python.h>
-#include "portaudio.h"
 #include "servermodule.h"
+#include "portaudio_backend.h"
 
-typedef struct
-{
-    PaStream *stream;
-} PyoPaBackendData;
-
-int pa_callback_interleaved(const void *inputBuffer, void *outputBuffer,
-                            unsigned long framesPerBuffer,
-                            const PaStreamCallbackTimeInfo* timeInfo,
-                            PaStreamCallbackFlags statusFlags,
-                            void *arg);
-
-int pa_callback_nonInterleaved(const void *inputBuffer, void *outputBuffer,
-                               unsigned long framesPerBuffer,
-                               const PaStreamCallbackTimeInfo* timeInfo,
-                               PaStreamCallbackFlags statusFlags,
-                               void *arg);
 int Server_pa_init(Server *self);
 int Server_pa_deinit(Server *self);
 int Server_pa_start(Server *self);
 int Server_pa_stop(Server *self);
 
 /* Queries. */
-PyObject * portaudio_get_version();
-PyObject * portaudio_get_version_text();
-PyObject * portaudio_count_host_apis();
-PyObject * portaudio_list_host_apis();
-PyObject * portaudio_get_default_host_api();
-PyObject * portaudio_count_devices();
-PyObject * portaudio_list_devices();
-PyObject * portaudio_get_devices_infos();
-PyObject * portaudio_get_output_devices();
+PyObject *portaudio_get_version(PyObject *self, PyObject *unused);
+PyObject *portaudio_get_version_text(PyObject *self, PyObject *unused);
+PyObject *portaudio_count_host_apis(PyObject *self, PyObject *unused);
+PyObject *portaudio_list_host_apis(PyObject *self, PyObject *unused);
+PyObject *portaudio_get_default_host_api(PyObject *self, PyObject *unused);
+PyObject *portaudio_count_devices(PyObject *self, PyObject *unused);
+PyObject *portaudio_list_devices(PyObject *self, PyObject *unused);
+PyObject *portaudio_get_devices_infos(PyObject *self, PyObject *unused);
+PyObject *portaudio_get_output_devices(PyObject *self, PyObject *unused);
 PyObject * portaudio_get_output_max_channels(PyObject *self, PyObject *arg);
 PyObject * portaudio_get_input_max_channels(PyObject *self, PyObject *arg);
-PyObject * portaudio_get_input_devices();
-PyObject * portaudio_get_default_input();
-PyObject * portaudio_get_default_output();
+PyObject *portaudio_get_input_devices(PyObject *self, PyObject *unused);
+PyObject *portaudio_get_default_input(PyObject *self, PyObject *unused);
+PyObject *portaudio_get_default_output(PyObject *self, PyObject *unused);
 
-#endif /* _AD_PORTAUDIO_H */
+#endif // _AD_PORTAUDIO_H

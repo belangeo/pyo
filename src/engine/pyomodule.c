@@ -22,13 +22,16 @@
 
 #include <Python.h>
 #include <math.h>
-#include "sndfile.h"
+#include <limits.h>
+
+#include "soundfile.h"
 #include "pyomodule.h"
 #include "servermodule.h"
 #include "streammodule.h"
 #include "pvstreammodule.h"
 #include "dummymodule.h"
 #include "tablemodule.h"
+#include "asigmodule.h"
 #include "matrixmodule.h"
 
 #ifdef USE_PORTAUDIO
@@ -72,6 +75,19 @@ static PyObject * with_jack() { Py_INCREF(Py_True); return Py_True; };
 #else
 static PyObject * with_jack() { Py_INCREF(Py_False); return Py_False; };
 #endif
+
+/* Expose the optional native PulseAudio backend to Python callers. */
+static PyObject *with_pulseaudio(PyObject *module, PyObject *unused)
+{
+    (void)module;
+    (void)unused;
+
+#ifdef USE_PULSEAUDIO
+    Py_RETURN_TRUE;
+#else
+    Py_RETURN_FALSE;
+#endif // USE_PULSEAUDIO
+}
 
 #ifdef USE_COREAUDIO
 static PyObject * with_coreaudio() { Py_INCREF(Py_True); return Py_True; };
@@ -267,35 +283,35 @@ libsndfile_get_format(int fileformat, int sampletype)
     switch (fileformat)
     {
         case 0:
-            format = SF_FORMAT_WAV;
+            format = ASIG_FORMAT_WAV;
             break;
 
         case 1:
-            format = SF_FORMAT_AIFF;
+            format = ASIG_FORMAT_AIFF;
             break;
 
         case 2:
-            format = SF_FORMAT_AU;
+            format = ASIG_FORMAT_AU;
             break;
 
         case 3:
-            format = SF_FORMAT_RAW;
+            format = ASIG_FORMAT_RAW;
             break;
 
         case 4:
-            format = SF_FORMAT_SD2;
+            format = ASIG_FORMAT_SD2;
             break;
 
         case 5:
-            format = SF_FORMAT_FLAC;
+            format = ASIG_FORMAT_FLAC;
             break;
 
         case 6:
-            format = SF_FORMAT_CAF;
+            format = ASIG_FORMAT_CAF;
             break;
 
         case 7:
-            format = SF_FORMAT_OGG | SF_FORMAT_VORBIS;
+            format = ASIG_FORMAT_OGG | ASIG_FORMAT_VORBIS;
             break;
     }
 
@@ -304,31 +320,31 @@ libsndfile_get_format(int fileformat, int sampletype)
         switch (sampletype)
         {
             case 0:
-                format = format | SF_FORMAT_PCM_16;
+                format = format | ASIG_FORMAT_PCM_16;
                 break;
 
             case 1:
-                format = format | SF_FORMAT_PCM_24;
+                format = format | ASIG_FORMAT_PCM_24;
                 break;
 
             case 2:
-                format = format | SF_FORMAT_PCM_32;
+                format = format | ASIG_FORMAT_PCM_32;
                 break;
 
             case 3:
-                format = format | SF_FORMAT_FLOAT;
+                format = format | ASIG_FORMAT_FLOAT;
                 break;
 
             case 4:
-                format = format | SF_FORMAT_DOUBLE;
+                format = format | ASIG_FORMAT_DOUBLE;
                 break;
 
             case 5:
-                format = format | SF_FORMAT_ULAW;
+                format = format | ASIG_FORMAT_ULAW;
                 break;
 
             case 6:
-                format = format | SF_FORMAT_ALAW;
+                format = format | ASIG_FORMAT_ALAW;
                 break;
         }
     }
@@ -336,11 +352,10 @@ libsndfile_get_format(int fileformat, int sampletype)
     return format;
 }
 
-static PyObject *
-p_sndinfo(PyObject *self, PyObject *args, PyObject *kwds)
+static PyObject *p_sndinfo(PyObject *self, PyObject *args, PyObject *kwds)
 {
-    SNDFILE *sf;
-    SF_INFO info;
+    asig_soundfile sf = {0};
+    asig_soundfile_info info = {0};
     char *path;
     char fileformat[5];
     char sampletype[16];
@@ -357,297 +372,406 @@ p_sndinfo(PyObject *self, PyObject *args, PyObject *kwds)
 
     /* Open the sound file. */
     info.format = 0;
-    sf = sf_open(path, SFM_READ, &info);
+    asig_status status = asig_soundfile_open(&sf, path, ASIG_SOUNDFILE_READ, &info, NULL);
 
-    if (sf == NULL)
+    if (status != ASIG_OK)
     {
         Py_RETURN_NONE;
     }
 
     /* Retrieve file format */
-    format = (int)info.format & SF_FORMAT_TYPEMASK;
-    subformat = (int)info.format & SF_FORMAT_SUBMASK;
+    format = (int)info.format & ASIG_FORMAT_TYPEMASK;
+    subformat = (int)info.format & ASIG_FORMAT_SUBMASK;
 
-    sf_close(sf);
+    status = asig_soundfile_close(&sf);
+    if (status != ASIG_OK)
+    {
+        Py_RETURN_NONE;
+    }
 
-    if (format == SF_FORMAT_WAV)
+    if (format == ASIG_FORMAT_WAV || format == ASIG_FORMAT_WAVEX)
+    {
         strcpy(fileformat, "WAVE");
-    else if (format == SF_FORMAT_AIFF)
+    }
+    else if (format == ASIG_FORMAT_AIFF)
+    {
         strcpy(fileformat, "AIFF");
-    else if (format == SF_FORMAT_AU)
+    }
+    else if (format == ASIG_FORMAT_AU)
+    {
         strcpy(fileformat, "AU");
-    else if (format == SF_FORMAT_RAW)
+    }
+    else if (format == ASIG_FORMAT_RAW)
+    {
         strcpy(fileformat, "RAW");
-    else if (format == SF_FORMAT_SD2)
+    }
+    else if (format == ASIG_FORMAT_SD2)
+    {
         strcpy(fileformat, "SD2");
-    else if (format == SF_FORMAT_FLAC)
+    }
+    else if (format == ASIG_FORMAT_FLAC)
+    {
         strcpy(fileformat, "FLAC");
-    else if (format == SF_FORMAT_CAF)
+    }
+    else if (format == ASIG_FORMAT_CAF)
+    {
         strcpy(fileformat, "CAF");
-    else if (format == SF_FORMAT_OGG)
+    }
+    else if (format == ASIG_FORMAT_OGG)
+    {
         strcpy(fileformat, "OGG");
-    else if (format == SF_FORMAT_RF64)
+    }
+    else if (format == ASIG_FORMAT_RF64)
+    {
         strcpy(fileformat, "RF64");
+    }
     else
+    {
         strcpy(fileformat, "????");
+    }
 
     /* Retrieve sample type */
-    if (subformat == SF_FORMAT_PCM_S8)
+    if (subformat == ASIG_FORMAT_PCM_S8)
+    {
         strcpy(sampletype, "s8 bit int");
-    else if (subformat == SF_FORMAT_PCM_U8)
+    }
+    else if (subformat == ASIG_FORMAT_PCM_U8)
+    {
         strcpy(sampletype, "u8 bit int");
-    else if (subformat == SF_FORMAT_PCM_16)
+    }
+    else if (subformat == ASIG_FORMAT_PCM_16)
+    {
         strcpy(sampletype, "16 bit int");
-    else if (subformat == SF_FORMAT_PCM_24)
+    }
+    else if (subformat == ASIG_FORMAT_PCM_24)
+    {
         strcpy(sampletype, "24 bit int");
-    else if (subformat == SF_FORMAT_PCM_32)
+    }
+    else if (subformat == ASIG_FORMAT_PCM_32)
+    {
         strcpy(sampletype, "32 bit int");
-    else if (subformat == SF_FORMAT_FLOAT)
+    }
+    else if (subformat == ASIG_FORMAT_FLOAT)
+    {
         strcpy(sampletype, "32 bit float");
-    else if (subformat == SF_FORMAT_DOUBLE)
+    }
+    else if (subformat == ASIG_FORMAT_DOUBLE)
+    {
         strcpy(sampletype, "64 bit float");
-    else if (subformat == SF_FORMAT_ULAW)
+    }
+    else if (subformat == ASIG_FORMAT_ULAW)
+    {
         strcpy(sampletype, "U-Law encoded");
-    else if (subformat == SF_FORMAT_ALAW)
+    }
+    else if (subformat == ASIG_FORMAT_ALAW)
+    {
         strcpy(sampletype, "A-Law encoded");
-    else if (subformat == SF_FORMAT_VORBIS)
+    }
+    else if (subformat == ASIG_FORMAT_VORBIS)
+    {
         strcpy(sampletype, "vorbis encoding");
+    }
     else
+    {
         strcpy(sampletype, "Unknown...");
+    }
 
     if (print)
-        PySys_WriteStdout("name: %s\nnumber of frames: %i\nduration: %.4f sec\nsr: %.2f\nchannels: %i\nformat: %s\nsample type: %s\n",
-                          path, (int)info.frames, ((float)info.frames / info.samplerate), (float)info.samplerate, (int)info.channels,
-                          fileformat, sampletype);
+    {
+        PySys_WriteStdout(
+            "name: %s\nnumber of frames: %lld\nduration: %.4f sec\nsr: %.2f\n"
+            "channels: %i\nformat: %s\nsample type: %s\n",
+            path,
+            (long long)info.frames,
+            (float)info.frames / info.sample_rate,
+            (float)info.sample_rate,
+            info.channels,
+            fileformat,
+            sampletype
+        );
+    }
 
-    return Py_BuildValue("Lffiss", info.frames, (float)info.frames / info.samplerate, (float)info.samplerate, info.channels, fileformat, sampletype);
+    return Py_BuildValue(
+        "Lffiss",
+        (long long)info.frames,
+        (float)info.frames / info.sample_rate,
+        (float)info.sample_rate,
+        info.channels,
+        fileformat,
+        sampletype
+    );
 }
 
-static PyObject *
-p_savefile(PyObject *self, PyObject *args, PyObject *kwds)
+static PyObject *p_savefile(PyObject *self, PyObject *args, PyObject *kwds)
 {
-    int i, j, size;
-    char *recpath;
+    char *path;
+    Py_ssize_t path_size;
     PyObject *samples;
-    MYFLT *sampsarray;
-    int sr = 44100;
-    int channels = 1;
-    int fileformat = 0;
-    int sampletype = 0;
-    double quality = 0.4;
-    SNDFILE *recfile;
-    SF_INFO recinfo;
-    Py_ssize_t psize;
+    int sample_rate = 44100, channels = 1, format = 0, encoding = 0;
+    double quality = .4;
+    /* Public savefile argument names retain their existing spelling. */
     static char *kwlist[] = {"samples", "path", "sr", "channels", "fileformat", "sampletype", "quality", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "Os#|iiiid", kwlist, &samples, &recpath, &psize, &sr, &channels, &fileformat, &sampletype, &quality))
-        return PyLong_FromLong(-1);
-
-    recinfo.samplerate = sr;
-    recinfo.channels = channels;
-    recinfo.format = libsndfile_get_format(fileformat, sampletype);
-
-    if (channels == 1)
+    if (!PyArg_ParseTupleAndKeywords(
+        args,
+        kwds,
+        "Os#|iiiid",
+        kwlist,
+        &samples,
+        &path,
+        &path_size,
+        &sample_rate,
+        &channels,
+        &format,
+        &encoding,
+        &quality
+    ))
     {
-        size = PyList_Size(samples);
-        sampsarray = (MYFLT *)PyMem_RawMalloc(size * sizeof(MYFLT));
-
-        for (i = 0; i < size; i++)
-        {
-            sampsarray[i] = PyFloat_AsDouble(PyList_GET_ITEM(samples, i));
-        }
+        return NULL;
     }
-    else
+
+    if (!PyList_Check(samples) || channels <= 0 || sample_rate <= 0 ||
+        format < 0 || format > 7 || encoding < 0 || encoding > 6 ||
+        !isfinite(quality) || quality < 0 || quality > 1 || (size_t)path_size != strlen(path))
     {
-        if (PyList_Size(samples) != channels)
+        PyErr_SetString(PyExc_ValueError, "Invalid soundfile samples, dimensions, format, quality or path.");
+        return NULL;
+    }
+
+    PyObject *first = samples;
+    if (channels > 1)
+    {
+        if (PyList_GET_SIZE(samples) != channels || !PyList_Check(PyList_GET_ITEM(samples, 0)))
         {
-            PySys_WriteStdout("Pyo error: savefile's samples list size and channels number must be the same!\n");
-            return PyLong_FromLong(-1);
+            PyErr_SetString(PyExc_ValueError, "Expected one sample list per channel.");
+            return NULL;
         }
 
-        size = PyList_Size(PyList_GET_ITEM(samples, 0)) * channels;
-        sampsarray = (MYFLT *)PyMem_RawMalloc(size * sizeof(MYFLT));
+        first = PyList_GET_ITEM(samples, 0);
+    }
 
-        for (i = 0; i < (size / channels); i++)
+    size_t frames = (size_t)PyList_GET_SIZE(first);
+    if (frames > SIZE_MAX / sizeof(MYFLT) / (size_t)channels)
+    {
+        return PyErr_NoMemory();
+    }
+
+    MYFLT *interleaved = PyMem_RawMalloc(frames ? frames * channels * sizeof(MYFLT) : sizeof(MYFLT));
+    if (!interleaved)
+    {
+        return PyErr_NoMemory();
+    }
+
+    for (int channel = 0; channel < channels; channel++)
+    {
+        PyObject *values = channels == 1 ? samples : PyList_GET_ITEM(samples, channel);
+        if (!PyList_Check(values) || (size_t)PyList_GET_SIZE(values) != frames)
         {
-            for (j = 0; j < channels; j++)
+            PyMem_RawFree(interleaved);
+            PyErr_SetString(PyExc_ValueError, "Channel sample lists must have equal lengths.");
+            return NULL;
+        }
+
+        for (size_t frame = 0; frame < frames; frame++)
+        {
+            double value = PyFloat_AsDouble(PyList_GET_ITEM(values, (Py_ssize_t)frame));
+            if (PyErr_Occurred())
             {
-                sampsarray[i * channels + j] = PyFloat_AsDouble(PyList_GET_ITEM(PyList_GET_ITEM(samples, j), i));
+                PyMem_RawFree(interleaved);
+                return NULL;
             }
+
+            interleaved[frame * channels + channel] = value;
         }
     }
 
-    if (! (recfile = sf_open(recpath, SFM_WRITE, &recinfo)))
+    asig_soundfile file = {0};
+    asig_soundfile_info info = {0};
+    info.sample_rate = sample_rate;
+    info.channels = channels;
+    info.format = libsndfile_get_format(format, encoding);
+    asig_status status = asig_soundfile_open(&file, path, ASIG_SOUNDFILE_WRITE, &info, NULL);
+    size_t written = 0;
+    if (status == ASIG_OK && (format == 5 || format == 7))
     {
-        PySys_WriteStdout("Pyo error: savefile failed to open output file %s.\n", recpath);
-        return PyLong_FromLong(-1);
+        status = asig_soundfile_set_quality(&file, quality);
     }
 
-    // Sets the encoding quality for FLAC and OGG compressed formats
-    if (fileformat == 5 || fileformat == 7)
+    if (status == ASIG_OK)
     {
-        sf_command(recfile, SFC_SET_VBR_ENCODING_QUALITY, &quality, sizeof(double));
+#ifdef USE_DOUBLE
+        status = asig_soundfile_write_double(&file, interleaved, frames, &written);
+#else
+        status = asig_soundfile_write_float(&file, interleaved, frames, &written);
+#endif // USE_DOUBLE
     }
 
-    SF_WRITE(recfile, sampsarray, size);
-    sf_close(recfile);
-    PyMem_RawFree(sampsarray);
+    const char *error = asig_soundfile_error(&file);
+    asig_status close_status = asig_soundfile_close(&file);
+    PyMem_RawFree(interleaved);
+    if (status != ASIG_OK || written != frames || close_status != ASIG_OK)
+    {
+        PyErr_SetString(PyExc_OSError, status != ASIG_OK ? error : "Soundfile write or finalization failed.");
+        return NULL;
+    }
 
     Py_RETURN_NONE;
 }
 
-static PyObject *
-p_savefileFromTable(PyObject *self, PyObject *args, PyObject *kwds)
+static PyObject *p_savefileFromTable(PyObject *self, PyObject *args, PyObject *kwds)
 {
-    int i, j, size;
-    char *recpath;
     PyObject *table;
-    PyObject *base_objs;
-    PyObject *tablestreamlist;
-    MYFLT *sampsarray;
-    int sr = 44100;
-    int channels = 1;
-    int fileformat = 0;
-    int sampletype = 0;
-    double quality = 0.4;
-    int count = 0;
-    int num_items = 0;
-    SNDFILE *recfile;
-    SF_INFO recinfo;
-    Py_ssize_t psize;
+    char *path;
+    Py_ssize_t path_size;
+    int format = 0, encoding = 0;
+    double quality = .4;
+    /* Public table-writing argument names retain their existing spelling. */
     static char *kwlist[] = {"table", "path", "fileformat", "sampletype", "quality", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "Os#|iid", kwlist, &table, &recpath, &psize, &fileformat, &sampletype, &quality))
-        return PyLong_FromLong(-1);
-
-    base_objs = PyObject_GetAttrString(table, "_base_objs");
-    channels = PyList_Size(base_objs);
-    tablestreamlist = PyList_New(channels);
-
-    for (i = 0; i < channels; i++)
+    if (!PyArg_ParseTupleAndKeywords(
+        args,
+        kwds,
+        "Os#|iid",
+        kwlist,
+        &table,
+        &path,
+        &path_size,
+        &format,
+        &encoding,
+        &quality
+    ))
     {
-        PyList_SET_ITEM(tablestreamlist, i, PYO_CALL_METHOD_RET(PyList_GetItem(base_objs, i), "getTableStream", NULL));
+        return NULL;
     }
 
-    sr = (int)TableStream_getSamplingRate((TableStream *)PyList_GetItem(tablestreamlist, 0));
-    size = TableStream_getSize((TableStream *)PyList_GetItem(tablestreamlist, 0));
-
-    recinfo.samplerate = sr;
-    recinfo.channels = channels;
-    recinfo.format = libsndfile_get_format(fileformat, sampletype);
-
-    if (! (recfile = sf_open(recpath, SFM_WRITE, &recinfo)))
+    if (format < 0 || format > 7 || encoding < 0 || encoding > 6 ||
+        !isfinite(quality) || quality < 0 || quality > 1 || (size_t)path_size != strlen(path))
     {
-        PySys_WriteStdout("Pyo error: savefileFromTable failed to open output file %s.\n", recpath);
-        Py_XDECREF(base_objs);
-        Py_XDECREF(tablestreamlist);
-        return PyLong_FromLong(-1);
+        PyErr_SetString(PyExc_ValueError, "Invalid soundfile format, quality or path.");
+        return NULL;
     }
 
-    // Sets the encoding quality for FLAC and OGG compressed formats
-    if (fileformat == 5 || fileformat == 7)
+    PyObject *owners = PyObject_GetAttrString(table, "_base_objs");
+    if (!owners)
     {
-        sf_command(recfile, SFC_SET_VBR_ENCODING_QUALITY, &quality, sizeof(double));
+        return NULL;
     }
 
-    if (channels == 1)
+    if (!PyList_Check(owners) || PyList_GET_SIZE(owners) <= 0 || PyList_GET_SIZE(owners) > INT_MAX)
     {
-        MYFLT *data;
+        Py_DECREF(owners);
+        PyErr_SetString(PyExc_ValueError, "Expected a nonempty list of table channels.");
+        return NULL;
+    }
 
-        if (size < (sr * 60))
+    int channels = (int)PyList_GET_SIZE(owners);
+    PyObject *streams = PyList_New(channels);
+    if (!streams)
+    {
+        Py_DECREF(owners);
+        return NULL;
+    }
+
+    asig_soundfile_info info = {0};
+    size_t frames = 0;
+    for (int channel = 0; channel < channels; channel++)
+    {
+        TableStream *stream = Asig_GetTable(PyList_GET_ITEM(owners, channel));
+        if (!stream)
         {
-            data = TableStream_getData((TableStream *)PyList_GetItem(tablestreamlist, 0));
-            sampsarray = (MYFLT *)PyMem_RawMalloc(size * sizeof(MYFLT));
-
-            for (i = 0; i < size; i++)
-            {
-                sampsarray[i] = data[i];
-            }
-
-            SF_WRITE(recfile, sampsarray, size);
+            Py_DECREF(streams);
+            Py_DECREF(owners);
+            return NULL;
         }
-        else
+
+        PyList_SET_ITEM(streams, channel, (PyObject *)stream);
+        if (channel == 0)
         {
-            data = TableStream_getData((TableStream *)PyList_GetItem(tablestreamlist, 0));
-            num_items = sr * 30;
-            sampsarray = (MYFLT *)PyMem_RawMalloc(num_items * sizeof(MYFLT));
-
-            do
+            double sample_rate = TableStream_getSamplingRate(stream);
+            if (!isfinite(sample_rate) || sample_rate <= 0 || sample_rate > INT_MAX)
             {
-                if ((size - count) < num_items)
-                    num_items = size - count;
-
-                for (i = 0; i < num_items; i++)
-                {
-                    sampsarray[i] = data[count++];
-                }
-
-                SF_WRITE(recfile, sampsarray, num_items);
+                PyErr_SetString(PyExc_ValueError, "Invalid table sampling rate.");
+                Py_DECREF(streams);
+                Py_DECREF(owners);
+                return NULL;
             }
-            while (num_items == (sr * 30));
+
+            info.sample_rate = (int)sample_rate;
+            frames = (size_t)TableStream_getSize(stream);
         }
-    }
-    else
-    {
-        MYFLT *data[channels];
-
-        if (size < (sr * 60))
+        else if ((size_t)TableStream_getSize(stream) != frames)
         {
-            for (j = 0; j < channels; j++)
-            {
-                data[j] = TableStream_getData((TableStream *)PyList_GetItem(tablestreamlist, j));
-            }
-
-            sampsarray = (MYFLT *)PyMem_RawMalloc(size * channels * sizeof(MYFLT));
-
-            for (i = 0; i < size; i++)
-            {
-                for (j = 0; j < channels; j++)
-                {
-                    sampsarray[i * channels + j] = data[j][i];
-                }
-            }
-
-            SF_WRITE(recfile, sampsarray, size * channels);
-        }
-        else
-        {
-            for (j = 0; j < channels; j++)
-            {
-                data[j] = TableStream_getData((TableStream *)PyList_GetItem(tablestreamlist, j));
-            }
-
-            num_items = sr * 30;
-            sampsarray = (MYFLT *)PyMem_RawMalloc(num_items * channels * sizeof(MYFLT));
-
-            do
-            {
-                if ((size - count) < num_items)
-                    num_items = size - count;
-
-                for (i = 0; i < num_items; i++)
-                {
-                    for (j = 0; j < channels; j++)
-                    {
-                        sampsarray[i * channels + j] = data[j][count];
-                    }
-
-                    count++;
-                }
-
-                SF_WRITE(recfile, sampsarray, num_items * channels);
-            }
-            while (num_items == (sr * 30));
+            PyErr_SetString(PyExc_ValueError, "Table channels must have equal lengths.");
+            Py_DECREF(streams);
+            Py_DECREF(owners);
+            return NULL;
         }
     }
 
-    sf_close(recfile);
-    PyMem_RawFree(sampsarray);
-    Py_XDECREF(base_objs);
-    Py_XDECREF(tablestreamlist);
+    /* Bound temporary interleaving storage independently of table duration. */
+    size_t capacity = frames < 4096 ? frames : 4096;
+    if (capacity > SIZE_MAX / sizeof(MYFLT) / (size_t)channels)
+    {
+        Py_DECREF(streams);
+        Py_DECREF(owners);
+        return PyErr_NoMemory();
+    }
+
+    MYFLT *interleaved = PyMem_RawMalloc(capacity * channels * sizeof(MYFLT));
+    if (!interleaved)
+    {
+        Py_DECREF(streams);
+        Py_DECREF(owners);
+        return PyErr_NoMemory();
+    }
+
+    info.channels = channels;
+    info.format = libsndfile_get_format(format, encoding);
+    asig_soundfile file = {0};
+    asig_status status = asig_soundfile_open(&file, path, ASIG_SOUNDFILE_WRITE, &info, NULL);
+    if (status == ASIG_OK && (format == 5 || format == 7))
+    {
+        status = asig_soundfile_set_quality(&file, quality);
+    }
+
+    for (size_t offset = 0; status == ASIG_OK && offset < frames;)
+    {
+        size_t count = frames - offset < capacity ? frames - offset : capacity;
+        for (int channel = 0; channel < channels; channel++)
+        {
+            MYFLT *data = TableStream_getData((TableStream *)PyList_GET_ITEM(streams, channel));
+            for (size_t frame = 0; frame < count; frame++)
+            {
+                interleaved[frame * channels + channel] = data[offset + frame];
+            }
+        }
+
+        size_t written = 0;
+#ifdef USE_DOUBLE
+        status = asig_soundfile_write_double(&file, interleaved, count, &written);
+#else
+        status = asig_soundfile_write_float(&file, interleaved, count, &written);
+#endif // USE_DOUBLE
+        if (written != count)
+        {
+            status = ASIG_IO_ERROR;
+        }
+
+        offset += count;
+    }
+
+    const char *error = file.status == ASIG_OK ? "Soundfile write failed." : asig_soundfile_error(&file);
+    asig_status close_status = asig_soundfile_close(&file);
+    PyMem_RawFree(interleaved);
+    Py_DECREF(streams);
+    Py_DECREF(owners);
+    if (status != ASIG_OK || close_status != ASIG_OK)
+    {
+        PyErr_SetString(PyExc_OSError, status != ASIG_OK ? error : "Soundfile finalization failed.");
+        return NULL;
+    }
 
     Py_RETURN_NONE;
 }
+
 
 /****** Sampling rate conversions ******/
 
@@ -741,267 +865,165 @@ lp_conv(MYFLT *samples, MYFLT *impulse, int num_samps, int size, int gain)
     }
 }
 
-static PyObject *
-p_upsamp(PyObject *self, PyObject *args, PyObject *kwds)
+/* File I/O uses complete frames; the existing per-channel resampling kernels stay in pyo. */
+static PyObject *p_resample_file(PyObject *args, PyObject *kwds, int upsample)
 {
-    unsigned int i, j, k;
-    char *inpath;
-    char *outpath;
-    SNDFILE *sf;
-    SF_INFO info;
-    Py_ssize_t psize, psize2;
-    unsigned int snd_size, snd_sr, snd_chnls, num_items;
-    MYFLT *sincfunc;
-    MYFLT *tmp;
-    MYFLT **samples;
-    MYFLT **upsamples;
-    unsigned int up = 4;
-    int order = 128;
-    static char *kwlist[] = {"path", "outfile", "up", "order", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "s#s#|ii", kwlist, &inpath, &psize, &outpath, &psize2, &up, &order))
-        return PyLong_FromLong(-1);
-
-    /* opening input soundfile */
-    info.format = 0;
-    sf = sf_open(inpath, SFM_READ, &info);
-
-    if (sf == NULL)
+    char *input_path, *output_path;
+    Py_ssize_t input_path_size, output_path_size;
+    int factor = 4, order = 128;
+    /* Direction-specific public factor arguments. */
+    char *kwlist[] = {"path", "outfile", upsample ? "up" : "down", "order", NULL};
+    if (!PyArg_ParseTupleAndKeywords(
+        args,
+        kwds,
+        "s#s#|ii",
+        kwlist,
+        &input_path,
+        &input_path_size,
+        &output_path,
+        &output_path_size,
+        &factor,
+        &order
+    ))
     {
-        PySys_WriteStdout("Pyo error: upsamp failed to open the input file %s.\n", inpath);
-        return PyLong_FromLong(-1);
+        return NULL;
     }
 
-    snd_size = info.frames;
-    snd_sr = info.samplerate;
-    snd_chnls = info.channels;
-    num_items = snd_size * snd_chnls;
-    tmp = (MYFLT *)PyMem_RawMalloc(num_items * sizeof(MYFLT));
-    sf_seek(sf, 0, SEEK_SET);
-    SF_READ(sf, tmp, num_items);
-    sf_close(sf);
-    samples = (MYFLT **)PyMem_RawMalloc(snd_chnls * sizeof(MYFLT *));
-
-    for (i = 0; i < snd_chnls; i++)
-        samples[i] = (MYFLT *)PyMem_RawMalloc(snd_size * sizeof(MYFLT));
-
-    for (i = 0; i < num_items; i++)
-        samples[i % snd_chnls][(int)(i / snd_chnls)] = tmp[i];
-
-    PyMem_RawFree(tmp);
-
-    /* upsampling */
-    upsamples = (MYFLT **)PyMem_RawMalloc(snd_chnls * sizeof(MYFLT *));
-
-    for (i = 0; i < snd_chnls; i++)
-        upsamples[i] = (MYFLT *)PyMem_RawMalloc(snd_size * up * sizeof(MYFLT));
-
-    for (i = 0; i < snd_size; i++)
+    if (factor <= 0 || order < 0 || (size_t)input_path_size != strlen(input_path) ||
+        (size_t)output_path_size != strlen(output_path))
     {
-        for (j = 0; j < snd_chnls; j++)
-        {
-            upsamples[j][i * up] = samples[j][i];
+        PyErr_SetString(PyExc_ValueError, "Invalid resampling factor, filter order or path.");
+        return NULL;
+    }
 
-            for (k = 1; k < up; k++)
-            {
-                upsamples[j][i * up + k] = 0.0;
-            }
+    asig_soundfile file = {0};
+    asig_soundfile_info info = {0};
+    asig_status status = asig_soundfile_open(&file, input_path, ASIG_SOUNDFILE_READ, &info, NULL);
+    if (status != ASIG_OK)
+    {
+        PyErr_SetString(PyExc_OSError, asig_soundfile_error(&file));
+        return NULL;
+    }
+
+    size_t input_frames = (size_t)info.frames;
+    if (info.frames < 0 || (uint64_t)info.frames > INT_MAX || info.channels <= 0 ||
+        (upsample && (input_frames > (size_t)INT_MAX / factor || info.sample_rate > INT_MAX / factor)) ||
+        (!upsample && info.sample_rate / factor <= 0))
+    {
+        asig_soundfile_close(&file);
+        PyErr_SetString(PyExc_ValueError, "Resampled file dimensions exceed the supported range.");
+        return NULL;
+    }
+
+    /* Preserve the historical downsampling remainder and zero-padded tail. */
+    size_t output_frames = upsample ? input_frames * factor : input_frames / factor + input_frames % factor;
+    size_t scratch_frames = upsample ? output_frames : input_frames;
+    size_t channels = (size_t)info.channels;
+    if (input_frames > SIZE_MAX / sizeof(MYFLT) / channels ||
+        output_frames > SIZE_MAX / sizeof(MYFLT) / channels ||
+        (size_t)order > SIZE_MAX / sizeof(MYFLT))
+    {
+        asig_soundfile_close(&file);
+        return PyErr_NoMemory();
+    }
+
+    MYFLT *input = PyMem_RawCalloc(input_frames ? input_frames * channels : 1, sizeof(MYFLT));
+    MYFLT *output = PyMem_RawCalloc(output_frames ? output_frames * channels : 1, sizeof(MYFLT));
+    MYFLT *scratch = PyMem_RawCalloc(scratch_frames ? scratch_frames : 1, sizeof(MYFLT));
+    MYFLT *impulse = order > 2 ? PyMem_RawCalloc((size_t)order, sizeof(MYFLT)) : NULL;
+    if (!input || !output || !scratch || (order > 2 && !impulse))
+    {
+        asig_soundfile_close(&file);
+        PyMem_RawFree(input);
+        PyMem_RawFree(output);
+        PyMem_RawFree(scratch);
+        PyMem_RawFree(impulse);
+        return PyErr_NoMemory();
+    }
+
+    size_t actual = 0;
+#ifdef USE_DOUBLE
+    status = asig_soundfile_read_double(&file, input, input_frames, &actual);
+#else
+    status = asig_soundfile_read_float(&file, input, input_frames, &actual);
+#endif // USE_DOUBLE
+    const char *error = asig_soundfile_error(&file);
+    asig_status close_status = asig_soundfile_close(&file);
+    if (status != ASIG_OK || close_status != ASIG_OK)
+    {
+        PyErr_SetString(PyExc_OSError, status != ASIG_OK ? error : "Soundfile input finalization failed.");
+        goto cleanup;
+    }
+
+    /* calloc supplies the EOF tail formerly supplied by the item-count bridge. */
+    if (impulse)
+    {
+        gen_lp_impulse(impulse, order, PI / factor);
+    }
+
+    for (size_t channel = 0; channel < channels; channel++)
+    {
+        memset(scratch, 0, scratch_frames * sizeof(MYFLT));
+        for (size_t frame = 0; frame < input_frames; frame++)
+        {
+            scratch[upsample ? frame * factor : frame] = input[frame * channels + channel];
+        }
+
+        if (impulse)
+        {
+            lp_conv(scratch, impulse, (int)scratch_frames, order, upsample ? factor : 1);
+        }
+
+        for (size_t frame = 0; frame < output_frames; frame++)
+        {
+            size_t source = upsample ? frame : frame * (size_t)factor;
+            output[frame * channels + channel] = source < scratch_frames ? scratch[source] : 0;
         }
     }
 
-    if (order > 2)
+    info.sample_rate = upsample ? info.sample_rate * factor : info.sample_rate / factor;
+    info.frames = 0;
+    status = asig_soundfile_open(&file, output_path, ASIG_SOUNDFILE_WRITE, &info, NULL);
+    actual = 0;
+    if (status == ASIG_OK)
     {
-        /* apply lowpass filter */
-        sincfunc = (MYFLT *)PyMem_RawMalloc(order * sizeof(MYFLT));
-        gen_lp_impulse(sincfunc, order, PI / up);
-
-        for (i = 0; i < snd_chnls; i++)
-        {
-            lp_conv(upsamples[i], sincfunc, snd_size * up, order, up);
-        }
-
-        PyMem_RawFree(sincfunc);
+#ifdef USE_DOUBLE
+        status = asig_soundfile_write_double(&file, output, output_frames, &actual);
+#else
+        status = asig_soundfile_write_float(&file, output, output_frames, &actual);
+#endif // USE_DOUBLE
     }
 
-    /* save upsampled file */
-    info.samplerate = snd_sr * up;
-    tmp = (MYFLT *)PyMem_RawMalloc(num_items * up * sizeof(MYFLT));
-
-    for (i = 0; i < (snd_size * up); i++)
+    error = asig_soundfile_error(&file);
+    close_status = asig_soundfile_close(&file);
+    if (status != ASIG_OK || actual != output_frames || close_status != ASIG_OK)
     {
-        for (j = 0; j < snd_chnls; j++)
-        {
-            tmp[i * snd_chnls + j] = upsamples[j][i];
-        }
+        PyErr_SetString(PyExc_OSError, status != ASIG_OK ? error : "Soundfile output or finalization failed.");
     }
 
-    if (! (sf = sf_open(outpath, SFM_WRITE, &info)))
+cleanup:
+    PyMem_RawFree(input);
+    PyMem_RawFree(output);
+    PyMem_RawFree(scratch);
+    PyMem_RawFree(impulse);
+    if (PyErr_Occurred())
     {
-        PySys_WriteStdout("Pyo error: upsamp failed to open output file %s.\n", outpath);
-        PyMem_RawFree(tmp);
-
-        for (i = 0; i < snd_chnls; i++)
-        {
-            PyMem_RawFree(samples[i]);
-            PyMem_RawFree(upsamples[i]);
-        }
-
-        PyMem_RawFree(samples);
-        PyMem_RawFree(upsamples);
-        return PyLong_FromLong(-1);
+        return NULL;
     }
-
-    SF_WRITE(sf, tmp, num_items * up);
-    sf_close(sf);
-
-    /* clean-up */
-    PyMem_RawFree(tmp);
-
-    for (i = 0; i < snd_chnls; i++)
-    {
-        PyMem_RawFree(samples[i]);
-        PyMem_RawFree(upsamples[i]);
-    }
-
-    PyMem_RawFree(samples);
-    PyMem_RawFree(upsamples);
 
     Py_RETURN_NONE;
 }
 
-static PyObject *
-p_downsamp(PyObject *self, PyObject *args, PyObject *kwds)
+static PyObject *p_upsamp(PyObject *self, PyObject *args, PyObject *kwds)
 {
-    unsigned int i, j;
-    char *inpath;
-    char *outpath;
-    SNDFILE *sf;
-    SF_INFO info;
-    Py_ssize_t psize, psize2;
-    unsigned int snd_size, snd_sr, snd_chnls, num_items, samples_per_channels;
-    MYFLT *sincfunc;
-    MYFLT *tmp;
-    MYFLT **samples;
-    MYFLT **downsamples;
-    int down = 4;
-    int order = 128;
-    static char *kwlist[] = {"path", "outfile", "down", "order", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "s#s#|ii", kwlist, &inpath, &psize, &outpath, &psize2, &down, &order))
-        return PyLong_FromLong(-1);
-
-    /* opening input soundfile */
-    info.format = 0;
-    sf = sf_open(inpath, SFM_READ, &info);
-
-    if (sf == NULL)
-    {
-        PySys_WriteStdout("Pyo error: downsamp failed to open the input file %s.\n", inpath);
-        return PyLong_FromLong(-1);
-    }
-
-    snd_size = info.frames;
-    snd_sr = info.samplerate;
-    snd_chnls = info.channels;
-    num_items = snd_size * snd_chnls;
-    tmp = (MYFLT *)PyMem_RawMalloc(num_items * sizeof(MYFLT));
-    sf_seek(sf, 0, SEEK_SET);
-    SF_READ(sf, tmp, num_items);
-    sf_close(sf);
-    samples = (MYFLT **)PyMem_RawMalloc(snd_chnls * sizeof(MYFLT *));
-
-    for (i = 0; i < snd_chnls; i++)
-        samples[i] = (MYFLT *)PyMem_RawMalloc(snd_size * sizeof(MYFLT));
-
-    for (i = 0; i < num_items; i++)
-        samples[i % snd_chnls][(int)(i / snd_chnls)] = tmp[i];
-
-    PyMem_RawFree(tmp);
-
-    if (order > 2)
-    {
-        /* apply lowpass filter */
-        sincfunc = (MYFLT *)PyMem_RawMalloc(order * sizeof(MYFLT));
-        gen_lp_impulse(sincfunc, order, PI / down);
-
-        for (i = 0; i < snd_chnls; i++)
-        {
-            lp_conv(samples[i], sincfunc, snd_size, order, 1);
-        }
-
-        PyMem_RawFree(sincfunc);
-    }
-
-    /* downsampling */
-    samples_per_channels = (snd_size / down) + (snd_size % down);
-    downsamples = (MYFLT **)PyMem_RawMalloc(snd_chnls * sizeof(MYFLT *));
-
-    for (i = 0; i < snd_chnls; i++)
-    {
-        downsamples[i] = (MYFLT *)PyMem_RawMalloc(samples_per_channels * sizeof(MYFLT));
-
-        for (j = 0; j < samples_per_channels; j++)
-        {
-            downsamples[i][j] = 0.0;
-        }
-    }
-
-    for (i = 0; i < samples_per_channels; i++)
-    {
-        for (j = 0; j < snd_chnls; j++)
-        {
-            if (i * down < snd_size)
-                downsamples[j][i] = samples[j][i * down];
-            else
-                downsamples[j][i] = 0.0;
-        }
-    }
-
-    /* save downsampled file */
-    info.samplerate = snd_sr / down;
-    tmp = (MYFLT *)PyMem_RawMalloc(snd_chnls * samples_per_channels * sizeof(MYFLT));
-
-    for (i = 0; i < samples_per_channels; i++)
-    {
-        for (j = 0; j < snd_chnls; j++)
-        {
-            tmp[i * snd_chnls + j] = downsamples[j][i];
-        }
-    }
-
-    if (! (sf = sf_open(outpath, SFM_WRITE, &info)))
-    {
-        PySys_WriteStdout("Pyo error: downsamp failed to open the output file %s.\n", outpath);
-        PyMem_RawFree(tmp);
-
-        for (i = 0; i < snd_chnls; i++)
-        {
-            PyMem_RawFree(samples[i]);
-            PyMem_RawFree(downsamples[i]);
-        }
-
-        PyMem_RawFree(samples);
-        PyMem_RawFree(downsamples);
-        return PyLong_FromLong(-1);
-    }
-
-    SF_WRITE(sf, tmp, snd_chnls * samples_per_channels);
-    sf_close(sf);
-
-    /* clean-up */
-    PyMem_RawFree(tmp);
-
-    for (i = 0; i < snd_chnls; i++)
-    {
-        PyMem_RawFree(samples[i]);
-        PyMem_RawFree(downsamples[i]);
-    }
-
-    PyMem_RawFree(samples);
-    PyMem_RawFree(downsamples);
-
-    Py_RETURN_NONE;
+    return p_resample_file(args, kwds, 1);
 }
+
+static PyObject *p_downsamp(PyObject *self, PyObject *args, PyObject *kwds)
+{
+    return p_resample_file(args, kwds, 0);
+}
+
 
 /****** Algorithm utilities ******/
 #define reducePoints_info \
@@ -2075,6 +2097,15 @@ serverBooted(PyObject *self)
     }
 }
 
+/* True only for extended libsndfile formats; WAV I/O remains available when false. */
+static PyObject *with_sndfile(PyObject *self, PyObject *args)
+{
+    (void)self;
+    (void)args;
+
+    return PyBool_FromLong(asig_soundfile_has_sndfile());
+}
+
 static PyMethodDef pyo_functions[] =
 {
     {"pa_get_version", (PyCFunction)portaudio_get_version, METH_NOARGS, portaudio_get_version_info},
@@ -2116,8 +2147,10 @@ static PyMethodDef pyo_functions[] =
     {"serverBooted", (PyCFunction)serverBooted, METH_NOARGS, serverBooted_info},
     {"withPortaudio", (PyCFunction)with_portaudio, METH_NOARGS, "Returns True if pyo is built with portaudio support."},
     {"withPortmidi", (PyCFunction)with_portmidi, METH_NOARGS, "Returns True if pyo is built with portmidi support."},
+    {"withPulseAudio", with_pulseaudio, METH_NOARGS, "Reports native PulseAudio backend availability."},
     {"withJack", (PyCFunction)with_jack, METH_NOARGS, "Returns True if pyo is built with jack support."},
     {"withCoreaudio", (PyCFunction)with_coreaudio, METH_NOARGS, "Returns True if pyo is built with coreaudio support."},
+    {"withSndfile", with_sndfile, METH_NOARGS, "Reports extended libsndfile support; WAV is always available."},
     {"withOSC", (PyCFunction)with_osc, METH_NOARGS, "Returns True if pyo is built with OSC (Open Sound Control) support."},
     {NULL, NULL, 0, NULL},
 };
@@ -2720,6 +2753,16 @@ pyo_exec(PyObject *m)
         return -1;
     if (module_add_heap_object(m, "IFFTMatrix_base", PyoCreateIFFTMatrixType, PYO_RUNTIME_TYPE_IFFTMATRIX) < 0)
         return -1;
+    if (module_add_heap_object(m, "CarToPolMain_base", PyoCreateCarToPolMainType, PYO_RUNTIME_TYPE_CARTOPOLMAIN) < 0)
+    {
+        return -1;
+    }
+
+    if (module_add_heap_object(m, "PolToCarMain_base", PyoCreatePolToCarMainType, PYO_RUNTIME_TYPE_POLTOCARMAIN) < 0)
+    {
+        return -1;
+    }
+
     if (module_add_heap_object(m, "CarToPol_base", PyoCreateCarToPolType, PYO_RUNTIME_TYPE_CARTOPOL) < 0)
         return -1;
     if (module_add_heap_object(m, "PolToCar_base", PyoCreatePolToCarType, PYO_RUNTIME_TYPE_POLTOCAR) < 0)

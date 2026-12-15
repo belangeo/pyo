@@ -29,6 +29,12 @@ from ._core import *
 from ._maps import *
 
 
+def _validate_oscillator_interpolation(value):
+    values = value if isinstance(value, list) else [value]
+    if not values or any(not isinstance(mode, int) or mode < 0 or mode > 4 for mode in values):
+        raise ValueError("Oscillator interpolation must be between zero and four.")
+
+
 class Osc(PyoObject):
     """
     A simple oscillator reading a waveform table.
@@ -64,6 +70,7 @@ class Osc(PyoObject):
 
     def __init__(self, table, freq=1000, phase=0, interp=2, mul=1, add=0):
         pyoArgsAssert(self, "tOOiOO", table, freq, phase, interp, mul, add)
+        _validate_oscillator_interpolation(interp)
         PyoObject.__init__(self, mul, add)
         self._table = table
         self._freq = freq
@@ -141,6 +148,7 @@ class Osc(PyoObject):
 
         """
         pyoArgsAssert(self, "i", x)
+        _validate_oscillator_interpolation(x)
         self._interp = x
         x, lmax = convertArgsToLists(x)
         [obj.setInterp(wrap(x, i)) for i, obj in enumerate(self._base_objs)]
@@ -367,6 +375,7 @@ class OscTrig(PyoObject):
 
     def __init__(self, table, trig, freq=1000, phase=0, interp=2, mul=1, add=0):
         pyoArgsAssert(self, "toOOiOO", table, trig, freq, phase, interp, mul, add)
+        _validate_oscillator_interpolation(interp)
         PyoObject.__init__(self, mul, add)
         self._table = table
         self._trig = trig
@@ -461,6 +470,7 @@ class OscTrig(PyoObject):
 
         """
         pyoArgsAssert(self, "i", x)
+        _validate_oscillator_interpolation(x)
         self._interp = x
         x, lmax = convertArgsToLists(x)
         [obj.setInterp(wrap(x, i)) for i, obj in enumerate(self._base_objs)]
@@ -635,6 +645,9 @@ class OscBank(PyoObject):
             mul,
             add,
         )
+        counts = num if isinstance(num, list) else [num]
+        if not counts or any(not isinstance(count, int) or count <= 0 for count in counts):
+            raise ValueError("OscBank num must contain positive integers.")
         PyoObject.__init__(self, mul, add)
         self._table = table
         self._freq = freq
@@ -1150,6 +1163,7 @@ class Pulsar(PyoObject):
 
     def __init__(self, table, env, freq=100, frac=0.5, phase=0, interp=2, mul=1, add=0):
         pyoArgsAssert(self, "ttOOOiOO", table, env, freq, frac, phase, interp, mul, add)
+        _validate_oscillator_interpolation(interp)
         PyoObject.__init__(self, mul, add)
         self._table = table
         self._env = env
@@ -1265,6 +1279,7 @@ class Pulsar(PyoObject):
 
         """
         pyoArgsAssert(self, "i", x)
+        _validate_oscillator_interpolation(x)
         self._interp = x
         x, lmax = convertArgsToLists(x)
         [obj.setInterp(wrap(x, i)) for i, obj in enumerate(self._base_objs)]
@@ -1457,6 +1472,7 @@ class Pointer2(PyoObject):
 
     def __init__(self, table, index, interp=4, autosmooth=True, mul=1, add=0):
         pyoArgsAssert(self, "toibOO", table, index, interp, autosmooth, mul, add)
+        _validate_oscillator_interpolation(interp)
         PyoObject.__init__(self, mul, add)
         self._table = table
         self._index = index
@@ -1523,6 +1539,7 @@ class Pointer2(PyoObject):
 
         """
         pyoArgsAssert(self, "i", x)
+        _validate_oscillator_interpolation(x)
         self._interp = x
         x, lmax = convertArgsToLists(x)
         [obj.setInterp(wrap(x, i)) for i, obj in enumerate(self._base_objs)]

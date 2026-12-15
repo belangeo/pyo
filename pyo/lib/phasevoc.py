@@ -32,6 +32,23 @@ from ._widgets import createSpectrumWindow
 from .pattern import Pattern
 
 
+def _pv_dimension(value):
+    if value <= 0 or value > 2147483647 // 8:
+        raise ValueError("Unsupported phase-vocoder dimension.")
+    return 1 << (value - 1).bit_length()
+
+
+def _pv_analysis_dimensions(size, overlaps):
+    size = _pv_dimension(size)
+    if size < 8 or overlaps <= 0 or overlaps > size or overlaps & (overlaps - 1):
+        raise ValueError("PV analysis requires size >= 8 and power-of-two overlaps in [1, size].")
+
+
+def _pv_window(value):
+    if value < -2147483648 or value > 2147483647:
+        raise ValueError("Window selector must fit in a C int.")
+
+
 class PVAnal(PyoPVObject):
     """
     Phase Vocoder analysis object.
@@ -96,6 +113,10 @@ class PVAnal(PyoPVObject):
 
     def __init__(self, input, size=1024, overlaps=4, wintype=2, callback=None):
         pyoArgsAssert(self, "oiiic", input, size, overlaps, wintype, callback)
+        sizes, overlap_counts, windows, count = convertArgsToLists(size, overlaps, wintype)
+        for i in range(count):
+            _pv_analysis_dimensions(wrap(sizes, i), wrap(overlap_counts, i))
+            _pv_window(wrap(windows, i))
         PyoPVObject.__init__(self)
         self._input = input
         self._size = size
@@ -131,8 +152,8 @@ class PVAnal(PyoPVObject):
 
         """
         pyoArgsAssert(self, "oN", x, fadetime)
-        self._input = x
         self._in_fader.setInput(x, fadetime)
+        self._input = x
 
     def setSize(self, x):
         """
@@ -145,9 +166,12 @@ class PVAnal(PyoPVObject):
 
         """
         pyoArgsAssert(self, "i", x)
-        self._size = x
+        requested = x
         x, lmax = convertArgsToLists(x)
+        for i, obj in enumerate(self._base_objs):
+            _pv_analysis_dimensions(wrap(x, i), obj._pending_overlaps or obj.overlaps)
         [obj.setSize(wrap(x, i)) for i, obj in enumerate(self._base_objs)]
+        self._size = requested
 
     def setOverlaps(self, x):
         """
@@ -160,9 +184,12 @@ class PVAnal(PyoPVObject):
 
         """
         pyoArgsAssert(self, "i", x)
-        self._overlaps = x
+        requested = x
         x, lmax = convertArgsToLists(x)
+        for i, obj in enumerate(self._base_objs):
+            _pv_analysis_dimensions(obj._pending_size or obj.size, _pv_dimension(wrap(x, i)))
         [obj.setOverlaps(wrap(x, i)) for i, obj in enumerate(self._base_objs)]
+        self._overlaps = requested
 
     def setWinType(self, x):
         """
@@ -175,9 +202,12 @@ class PVAnal(PyoPVObject):
 
         """
         pyoArgsAssert(self, "i", x)
-        self._wintype = x
+        requested = x
         x, lmax = convertArgsToLists(x)
+        for value in x:
+            _pv_window(value)
         [obj.setWinType(wrap(x, i)) for i, obj in enumerate(self._base_objs)]
+        self._wintype = requested
 
     def setCallback(self, x):
         """
@@ -190,9 +220,12 @@ class PVAnal(PyoPVObject):
 
         """
         pyoArgsAssert(self, "c", x)
-        self._callback = x
+        requested = x
         x, lmax = convertArgsToLists(x)
+        if any(callback is not None and not callable(callback) for callback in x):
+            raise TypeError("Expected a callable or None.")
         [obj.setCallback(wrap(x, i)) for i, obj in enumerate(self._base_objs)]
+        self._callback = requested
 
     @property
     def input(self):
@@ -206,7 +239,9 @@ class PVAnal(PyoPVObject):
     @property
     def size(self):
         """int. FFT size."""
-        return self._size
+        if isinstance(self._size, list):
+            return [self._base_objs[i].size for i in range(len(self._size))]
+        return self._base_objs[0].size
 
     @size.setter
     def size(self, x):
@@ -215,7 +250,9 @@ class PVAnal(PyoPVObject):
     @property
     def overlaps(self):
         """int. FFT overlap factor."""
-        return self._overlaps
+        if isinstance(self._overlaps, list):
+            return [self._base_objs[i].overlaps for i in range(len(self._overlaps))]
+        return self._base_objs[0].overlaps
 
     @overlaps.setter
     def overlaps(self, x):
@@ -291,9 +328,10 @@ class PVSynth(PyoObject):
 
         """
         pyoArgsAssert(self, "p", x)
-        self._input = x
+        requested = x
         x, lmax = convertArgsToLists(x)
         [obj.setInput(wrap(x, i)) for i, obj in enumerate(self._base_objs)]
+        self._input = requested
 
     def setWinType(self, x):
         """
@@ -306,9 +344,12 @@ class PVSynth(PyoObject):
 
         """
         pyoArgsAssert(self, "i", x)
-        self._wintype = x
+        requested = x
         x, lmax = convertArgsToLists(x)
+        for value in x:
+            _pv_window(value)
         [obj.setWinType(wrap(x, i)) for i, obj in enumerate(self._base_objs)]
+        self._wintype = requested
 
     def ctrl(self, map_list=None, title=None, wxnoserver=False):
         self._map_list = [SLMapMul(self._mul)]
@@ -656,9 +697,10 @@ class PVVerb(PyoPVObject):
 
         """
         pyoArgsAssert(self, "p", x)
-        self._input = x
+        requested = x
         x, lmax = convertArgsToLists(x)
         [obj.setInput(wrap(x, i)) for i, obj in enumerate(self._base_objs)]
+        self._input = requested
 
     def setRevtime(self, x):
         """
@@ -671,9 +713,10 @@ class PVVerb(PyoPVObject):
 
         """
         pyoArgsAssert(self, "O", x)
-        self._revtime = x
+        requested = x
         x, lmax = convertArgsToLists(x)
         [obj.setRevtime(wrap(x, i)) for i, obj in enumerate(self._base_objs)]
+        self._revtime = requested
 
     def setDamp(self, x):
         """
@@ -686,9 +729,10 @@ class PVVerb(PyoPVObject):
 
         """
         pyoArgsAssert(self, "O", x)
-        self._damp = x
+        requested = x
         x, lmax = convertArgsToLists(x)
         [obj.setDamp(wrap(x, i)) for i, obj in enumerate(self._base_objs)]
+        self._damp = requested
 
     def ctrl(self, map_list=None, title=None, wxnoserver=False):
         self._map_list = [

@@ -18,244 +18,247 @@
  * License along with pyo.  If not, see <http://www.gnu.org/licenses/>.   *
  *************************************************************************/
 
-#include <Python.h>
-#include "structmember.h"
-#include <math.h>
+#include "asigmodule.h"
 #include "pyomodule.h"
 #include "streammodule.h"
 #include "servermodule.h"
 #include "dummymodule.h"
+#include "structmember.h"
 
+#include <stdint.h>
+
+/* Python source/server ownership and concrete native crossfader. */
 typedef struct
 {
-    pyo_audio_HEAD
-    PyObject *input1;
-    PyObject *input2;
-    Stream *input1_stream;
-    Stream *input2_stream;
-    MYFLT fadetime;
-    int switcher;
-    double currentTime;
-    double sampleToSec;
+    PyObject_HEAD
+    PyObject *server;
+    Stream *stream;
+    PyObject *inputs[2];
+    Stream *input_streams[2];
+    asig_input_fader dsp;
 } InputFader;
 
-static void InputFader_setProcMode(InputFader *self) {};
-
-static void InputFader_process_only_first(InputFader *self)
+static void InputFader_compute_next_data_frame(InputFader *self)
 {
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input1_stream);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        self->data[i] = in[i];
-    }
+    asig_input_fader_process(&self->dsp);
 }
 
-static void InputFader_process_only_second(InputFader *self)
+static int InputFader_traverse(InputFader *self, visitproc visit, void *arg)
 {
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input2_stream);
-
-    for (i = 0; i < self->bufsize; i++)
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    for (int slot = 0; slot < 2; slot++)
     {
-        self->data[i] = in[i];
-    }
-}
-
-static void InputFader_process_one(InputFader *self)
-{
-    int i;
-    MYFLT sclfade, val;
-    MYFLT *in1 = Stream_getData((Stream *)self->input1_stream);
-    MYFLT *in2 = Stream_getData((Stream *)self->input2_stream);
-
-    val = 0.0;
-    sclfade = 1. / self->fadetime;
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        if (self->currentTime < self->fadetime)
-        {
-            val = MYSQRT(self->currentTime * sclfade);
-            self->currentTime += self->sampleToSec;
-        }
-        else
-            val = 1.;
-
-        self->data[i] = in1[i] * val + in2[i] * (1 - val);
+        Py_VISIT(self->inputs[slot]);
+        Py_VISIT(self->input_streams[slot]);
     }
 
-    if (val == 1.)
-        self->proc_func_ptr = PYO_AUDIO_CALLBACK(InputFader_process_only_first);
-
-}
-
-static void InputFader_process_two(InputFader *self)
-{
-    int i;
-    MYFLT sclfade, val;
-    MYFLT *in1 = Stream_getData((Stream *)self->input1_stream);
-    MYFLT *in2 = Stream_getData((Stream *)self->input2_stream);
-
-    val = 0.0;
-    sclfade = 1. / self->fadetime;
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        if (self->currentTime < self->fadetime)
-        {
-            val = MYSQRT(self->currentTime * sclfade);
-            self->currentTime += self->sampleToSec;
-        }
-        else
-            val = 1.;
-
-        self->data[i] = in2[i] * val + in1[i] * (1 - val);
-    }
-
-    if (val == 1.)
-        self->proc_func_ptr = PYO_AUDIO_CALLBACK(InputFader_process_only_second);
-}
-
-static void
-InputFader_compute_next_data_frame(InputFader *self)
-{
-    (*self->proc_func_ptr)(self);
-}
-
-static int
-InputFader_traverse(InputFader *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->input1);
-    Py_VISIT(self->input2);
     return 0;
 }
 
-static int
-InputFader_clear(InputFader *self)
+static int InputFader_clear(InputFader *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->input1);
-    Py_CLEAR(self->input2);
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_input_fader_destroy(&self->dsp);
+    for (int slot = 0; slot < 2; slot++)
+    {
+        Py_CLEAR(self->input_streams[slot]);
+        Py_CLEAR(self->inputs[slot]);
+    }
+
+    Py_CLEAR(self->server);
+
     return 0;
 }
 
-static void
-InputFader_dealloc(InputFader* self)
+static void InputFader_dealloc(InputFader *self)
 {
-    pyo_DEALLOC
+    pyo_GC_UNTRACK(self);
     InputFader_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-InputFader_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+/* Publish both new references before releasing providers that may run Python finalizers. */
+static void InputFader_commit_source(InputFader *self, int slot, PyObject *input, Stream *stream)
 {
-    int i;
-    PyObject *inputtmp = NULL;
-    InputFader *self;
-    self = (InputFader *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    PyObject *previous_input = self->inputs[slot];
+    Stream *previous_stream = self->input_streams[slot];
+    self->inputs[slot] = Py_NewRef(input);
+    self->input_streams[slot] = stream;
+    Py_XDECREF(previous_stream);
+    Py_XDECREF(previous_input);
+}
+
+static PyObject *InputFader_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+{
+    PyObject *input;
+    /* Supported constructor keywords. */
+    static char *keywords[] = {"input", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "O", keywords, &input))
+    {
         return NULL;
+    }
 
-    self->switcher = 0;
-    self->fadetime = 0.05;
-    self->currentTime = 0.0;
-    self->input1 = PyFloat_FromDouble(0.0);
-    self->input2 = PyFloat_FromDouble(0.0);
+    InputFader *self = (InputFader *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        return NULL;
+    }
 
-    INIT_OBJECT_COMMON
+    INIT_OBJECT_COMMON_DSP
+    asig_server *server = &((Server *)self->server)->dsp;
+    self->input_streams[0] = Asig_GetStream(input, asig_server_get_buffer_size(server));
+    if (!self->input_streams[0])
+    {
+        Py_DECREF(self);
 
-    self->sampleToSec = 1. / self->sr;
+        return NULL;
+    }
+
+    self->inputs[0] = Py_NewRef(input);
+    asig_status status = asig_input_fader_init_from_server(&self->dsp, server, self->input_streams[0]->core, NULL);
+    if (status != ASIG_OK)
+    {
+        if (status == ASIG_OUT_OF_MEMORY)
+        {
+            PyErr_NoMemory();
+        }
+        else
+        {
+            PyErr_SetString(PyExc_ValueError, "Invalid InputFader configuration.");
+        }
+
+        Py_DECREF(self);
+
+        return NULL;
+    }
 
     Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(InputFader_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(InputFader_setProcMode);
-    self->proc_func_ptr = PYO_AUDIO_CALLBACK(InputFader_process_only_first);
-
-    static char *kwlist[] = {"input", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "O", kwlist, &inputtmp)) {
-        Py_DECREF(self);
-        return NULL;
-    }
-
-    if ( PyObject_HasAttrString((PyObject *)inputtmp, "server") == 0 )
-    {
-        PyErr_SetString(PyExc_TypeError, "\"input\" argument must be a PyoObject.\n");
-        Py_RETURN_NONE;
-    }
-
-    Py_DECREF(self->input1);
-    self->input1 = inputtmp;
-    Py_INCREF(self->input1);
-    PyObject *streamtmp = PYO_CALL_METHOD_RET((PyObject *)self->input1, "_getStream", NULL);
-    self->input1_stream = (Stream *)streamtmp;
-    Py_INCREF(self->input1_stream);
-
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
 
     return (PyObject *)self;
 }
 
-static PyObject *
-InputFader_setInput(InputFader *self, PyObject *args, PyObject *kwds)
+static PyObject *InputFader_setInput(InputFader *self, PyObject *args, PyObject *kwds)
 {
-    PyObject *tmp, *streamtmp;
-
-    static char *kwlist[] = {"input", "fadetime", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, TYPE_O_F, kwlist, &tmp, &self->fadetime))
-        Py_RETURN_NONE;
-
-    self->switcher = (self->switcher + 1) % 2;
-    self->currentTime = 0.0;
-
-    if (self->fadetime == 0)
-        self->fadetime = 0.0001;
-
-    if (self->switcher == 0)
+    PyObject *input;
+    MYFLT fade_time = self->dsp.fade_time;
+    /* Omitted duration reuses the effective native duration, including the zero-time fallback. */
+    static char *keywords[] = {"input", "fadetime", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, TYPE_O_F, keywords, &input, &fade_time))
     {
-        Py_DECREF(self->input1);
-        self->input1 = tmp;
-        Py_INCREF(self->input1);
-        streamtmp = PYO_CALL_METHOD_RET((PyObject *)self->input1, "_getStream", NULL);
-        self->input1_stream = (Stream *)streamtmp;
-        Py_INCREF(self->input1_stream);
-        self->proc_func_ptr = PYO_AUDIO_CALLBACK(InputFader_process_one);
-    }
-    else
-    {
-        Py_DECREF(self->input2);
-        self->input2 = tmp;
-        Py_INCREF(self->input2);
-        streamtmp = PYO_CALL_METHOD_RET((PyObject *)self->input2, "_getStream", NULL);
-        self->input2_stream = (Stream *)streamtmp;
-        Py_INCREF(self->input2_stream);
-        self->proc_func_ptr = PYO_AUDIO_CALLBACK(InputFader_process_two);
+        return NULL;
     }
 
+    Stream *source = Asig_GetStream(input, self->dsp.base.bufsize);
+    if (!source)
+    {
+        return NULL;
+    }
+
+    if (asig_input_fader_set_input(&self->dsp, source->core, fade_time) != ASIG_OK)
+    {
+        Py_DECREF(source);
+        PyErr_SetString(PyExc_ValueError, "Invalid InputFader source.");
+
+        return NULL;
+    }
+
+    InputFader_commit_source(self, self->dsp.switcher, input, source);
     Py_RETURN_NONE;
 }
 
-static PyObject * InputFader_getServer(InputFader* self) { GET_SERVER };
-static PyObject * InputFader_getStream(InputFader* self) { GET_STREAM };
-
-static PyObject * InputFader_play(InputFader *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * InputFader_out(InputFader *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * InputFader_stop(InputFader *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyMemberDef InputFader_members[] =
+static PyObject *InputFader_get_source(InputFader *self, void *closure)
 {
-    {"server", T_OBJECT_EX, offsetof(InputFader, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(InputFader, stream), 0, "Stream object."},
-    {"input1", T_OBJECT_EX, offsetof(InputFader, input1), 0, "First input."},
-    {"input2", T_OBJECT_EX, offsetof(InputFader, input2), 0, "Second input."},
-    {NULL}  /* Sentinel */
+    int slot = (int)(intptr_t)closure;
+    if (!self->inputs[slot])
+    {
+        return PyFloat_FromDouble(0);
+    }
+
+    return Py_NewRef(self->inputs[slot]);
+}
+
+static int InputFader_set_source(InputFader *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete an InputFader source.");
+
+        return -1;
+    }
+
+    int slot = (int)(intptr_t)closure;
+    Stream *source = Asig_GetStream(value, self->dsp.base.bufsize);
+    if (!source)
+    {
+        return -1;
+    }
+
+    if (asig_input_fader_set_source(&self->dsp, slot, source->core) != ASIG_OK)
+    {
+        Py_DECREF(source);
+        PyErr_SetString(PyExc_ValueError, "Invalid InputFader source.");
+
+        return -1;
+    }
+
+    InputFader_commit_source(self, slot, value, source);
+
+    return 0;
+}
+
+static PyObject *InputFader_getServer(InputFader *self)
+{
+    GET_SERVER
+}
+
+static PyObject *InputFader_getStream(InputFader *self)
+{
+    GET_STREAM
+}
+
+static PyObject *InputFader_play(InputFader *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 0);
+}
+
+static PyObject *InputFader_out(InputFader *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 1);
+}
+
+static PyObject *InputFader_stop(InputFader *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Stop(&self->dsp.base, args, kwds);
+}
+
+/* Immutable stream/server identities; source slots are checked native-backed properties. */
+static PyMemberDef InputFader_members[] = {
+    {"server", T_OBJECT_EX, offsetof(InputFader, server), READONLY, "Pyo server."},
+    {"stream", T_OBJECT_EX, offsetof(InputFader, stream), READONLY, "Stream object."},
+    {NULL}
 };
 
+/* Explicit slot assignment preserves fade direction and progress. */
+static PyGetSetDef InputFader_getset[] = {
+    {"input1", (getter)InputFader_get_source, (setter)InputFader_set_source, "First source.", (void *)0},
+    {"input2", (getter)InputFader_get_source, (setter)InputFader_set_source, "Second source.", (void *)1},
+    {NULL}
+};
+
+/* Crossfade control and native scheduling methods. */
 static PyMethodDef InputFader_methods[] =
 {
     {"getServer", (PyCFunction)InputFader_getServer, METH_NOARGS, "Returns server object."},
@@ -267,6 +270,7 @@ static PyMethodDef InputFader_methods[] =
     {NULL}  /* Sentinel */
 };
 
+/* Python crossfader lifecycle and metadata. */
 static PyType_Slot InputFaderType_slots[] =
 {
     {Py_tp_dealloc, InputFader_dealloc},
@@ -275,10 +279,12 @@ static PyType_Slot InputFaderType_slots[] =
     {Py_tp_clear, InputFader_clear},
     {Py_tp_methods, InputFader_methods},
     {Py_tp_members, InputFader_members},
+    {Py_tp_getset, InputFader_getset},
     {Py_tp_new, InputFader_new},
     {0, NULL}
 };
 
+/* Public extension type identity. */
 static PyType_Spec InputFaderType_spec =
 {
     "_pyo.InputFader_base",
@@ -288,8 +294,7 @@ static PyType_Spec InputFaderType_spec =
     InputFaderType_slots
 };
 
-PyTypeObject *
-PyoCreateInputFaderType(PyObject *module)
+PyTypeObject *PyoCreateInputFaderType(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &InputFaderType_spec, NULL);
 }

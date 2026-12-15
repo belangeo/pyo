@@ -58,8 +58,14 @@ class Server(object):
         duplex: int {0, 1}, optional
             Input - output mode. 0 is output only and 1 is both ways.
             Defaults to 1.
-        audio: string {'portaudio', 'pa', 'jack', 'coreaudio', 'offline', 'offline_nb', 'embedded', 'manual'}, optional
-            Audio backend to use. 'pa' is equivalent to 'portaudio'. Default is 'portaudio'.
+        audio: string {'portaudio', 'pa', 'jack', 'pulseaudio', 'coreaudio', 'offline', 'offline_nb', 'embedded', 'manual'}, optional
+            Audio backend to use. 'pa' is equivalent to 'portaudio'. Default is
+            'pulseaudio' on Linux and 'portaudio' on other platforms.
+
+            'pulseaudio' uses asig's native PulseAudio playback/capture backend on Linux.
+            Build pyo with --use-pulseaudio. PULSE_SERVER, PULSE_SINK, and PULSE_SOURCE select
+            the server and named devices; numeric PortAudio device IDs do not apply.
+            MIDI uses the separate PortMidi backend; PulseAudio does not provide JACK MIDI.
 
             'offline' save the audio output in a soundfile as fast as possible in blocking mode,
 
@@ -141,7 +147,7 @@ class Server(object):
         nchnls=2,
         buffersize=256,
         duplex=1,
-        audio="portaudio",
+        audio="pulseaudio" if sys.platform.startswith("linux") else "portaudio",
         jackname="pyo",
         ichnls=None,
         winhost="directsound",
@@ -176,14 +182,13 @@ class Server(object):
         self._fileformat = 0
         self._sampletype = 0
         self._globalseed = 0
-        self._resampling = 1
         self._isJackTransportSlave = False
         self._server = Server_base(
             sr, nchnls, buffersize, duplex, audio, jackname, self._ichnls, midi, self._verbosity
         )
         self._server._setDefaultRecPath(os.path.join(os.path.expanduser("~"), "pyo_rec.wav"))
 
-        if sys.platform.startswith("win"):
+        if sys.platform.startswith("win") and self._audio in ("portaudio", "pa") and withPortaudio():
             host_default_in, host_default_out = pa_get_default_devices_from_host(winhost)
             self._server.setInputDevice(host_default_in)
             self._server.setOutputDevice(host_default_out)
@@ -213,7 +218,7 @@ class Server(object):
         nchnls=2,
         buffersize=256,
         duplex=1,
-        audio="portaudio",
+        audio="pulseaudio" if sys.platform.startswith("linux") else "portaudio",
         jackname="pyo",
         ichnls=None,
         winhost="directsound",
@@ -255,11 +260,10 @@ class Server(object):
         self._fileformat = 0
         self._sampletype = 0
         self._globalseed = 0
-        self._resampling = 1
         self._isJackTransportSlave = False
         self._server.__init__(sr, nchnls, buffersize, duplex, audio, jackname, self._ichnls, midi)
 
-        if sys.platform.startswith("win"):
+        if sys.platform.startswith("win") and self._audio in ("portaudio", "pa") and withPortaudio():
             host_default_in, host_default_out = pa_get_default_devices_from_host(winhost)
             self._server.setInputDevice(host_default_in)
             self._server.setOutputDevice(host_default_out)
@@ -828,16 +832,12 @@ class Server(object):
             x: int, power-of-two
                 Resampling factor. Must be a power-of-two. A positive
                 value starts an upsampling block while a negative value
-                starts a downsampling block.
+                starts a downsampling block. Invalid factors, overflow, or an
+                empty effective buffer raise ValueError. Non-integer factors
+                raise TypeError.
 
         """
-        realx = x
-        x = abs(x)
-        if ((x & (x - 1)) == 0) and x != 0:
-            self._resampling = realx
-            self._server.beginResamplingBlock(realx)
-        else:
-            print("Resampling factor must be a power-of-two (positive or negative).")
+        self._server.beginResamplingBlock(x)
 
     def endResamplingBlock(self):
         """
@@ -851,7 +851,6 @@ class Server(object):
         block.
 
         """
-        self._resampling = 1
         self._server.endResamplingBlock()
 
     def shutdown(self):

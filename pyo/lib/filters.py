@@ -39,6 +39,18 @@ from ._core import *
 from ._maps import *
 
 
+def _validate_filter_integer(value, minimum, maximum, label):
+    values = value if isinstance(value, list) else [value]
+    if not values or any(number < minimum or number > maximum for number in values):
+        raise ValueError(f"{label} must be between {minimum} and {maximum}.")
+
+
+def _reject_filter_nan(value, label):
+    values = value if isinstance(value, list) else [value]
+    if any(isinstance(number, (int, float)) and number != number for number in values):
+        raise ValueError(f"{label} must not be NaN.")
+
+
 class Biquad(PyoObject):
     """
     A sweepable general purpose biquadratic digital filter.
@@ -72,6 +84,7 @@ class Biquad(PyoObject):
 
     def __init__(self, input, freq=1000, q=1, type=0, mul=1, add=0):
         pyoArgsAssert(self, "oOOiOO", input, freq, q, type, mul, add)
+        _validate_filter_integer(type, 0, 4, "type")
         PyoObject.__init__(self, mul, add)
         self._input = input
         self._freq = freq
@@ -156,9 +169,11 @@ class Biquad(PyoObject):
 
         """
         pyoArgsAssert(self, "i", x)
-        self._type = x
+        _validate_filter_integer(x, 0, 4, "type")
+        value = x
         x, lmax = convertArgsToLists(x)
         [obj.setType(wrap(x, i)) for i, obj in enumerate(self._base_objs)]
+        self._type = value
 
     def ctrl(self, map_list=None, title=None, wxnoserver=False):
         self._map_list = [
@@ -246,6 +261,8 @@ class Biquadx(PyoObject):
 
     def __init__(self, input, freq=1000, q=1, type=0, stages=4, mul=1, add=0):
         pyoArgsAssert(self, "oOOiiOO", input, freq, q, type, stages, mul, add)
+        _validate_filter_integer(type, 0, 4, "type")
+        _validate_filter_integer(stages, 1, 536870911, "stages")
         PyoObject.__init__(self, mul, add)
         self._input = input
         self._freq = freq
@@ -332,9 +349,11 @@ class Biquadx(PyoObject):
 
         """
         pyoArgsAssert(self, "i", x)
-        self._type = x
+        _validate_filter_integer(x, 0, 4, "type")
+        value = x
         x, lmax = convertArgsToLists(x)
         [obj.setType(wrap(x, i)) for i, obj in enumerate(self._base_objs)]
+        self._type = value
 
     def setStages(self, x):
         """
@@ -347,9 +366,11 @@ class Biquadx(PyoObject):
 
         """
         pyoArgsAssert(self, "i", x)
-        self._stages = x
+        _validate_filter_integer(x, 1, 536870911, "stages")
+        value = x
         x, lmax = convertArgsToLists(x)
         [obj.setStages(wrap(x, i)) for i, obj in enumerate(self._base_objs)]
+        self._stages = value
 
     def ctrl(self, map_list=None, title=None, wxnoserver=False):
         self._map_list = [
@@ -721,6 +742,7 @@ class EQ(PyoObject):
 
     def __init__(self, input, freq=1000, q=1, boost=-3.0, type=0, mul=1, add=0):
         pyoArgsAssert(self, "oOOOiOO", input, freq, q, boost, type, mul, add)
+        _validate_filter_integer(type, 0, 2, "type")
         PyoObject.__init__(self, mul, add)
         self._input = input
         self._freq = freq
@@ -820,9 +842,11 @@ class EQ(PyoObject):
 
         """
         pyoArgsAssert(self, "i", x)
-        self._type = x
+        _validate_filter_integer(x, 0, 2, "type")
+        value = x
         x, lmax = convertArgsToLists(x)
         [obj.setType(wrap(x, i)) for i, obj in enumerate(self._base_objs)]
+        self._type = value
 
     def ctrl(self, map_list=None, title=None, wxnoserver=False):
         self._map_list = [
@@ -1809,6 +1833,7 @@ class Allpass(PyoObject):
 
     def __init__(self, input, delay=0.01, feedback=0, maxdelay=1, mul=1, add=0):
         pyoArgsAssert(self, "oOOnOO", input, delay, feedback, maxdelay, mul, add)
+        _reject_filter_nan(delay, "delay")
         PyoObject.__init__(self, mul, add)
         self._input = input
         self._delay = delay
@@ -1858,9 +1883,11 @@ class Allpass(PyoObject):
 
         """
         pyoArgsAssert(self, "O", x)
-        self._delay = x
+        _reject_filter_nan(x, "delay")
+        value = x
         x, lmax = convertArgsToLists(x)
         [obj.setDelay(wrap(x, i)) for i, obj in enumerate(self._base_objs)]
+        self._delay = value
 
     def setFeedback(self, x):
         """
@@ -2080,6 +2107,7 @@ class Phaser(PyoObject):
 
     def __init__(self, input, freq=1000, spread=1.1, q=10, feedback=0, num=8, mul=1, add=0):
         pyoArgsAssert(self, "oOOOOiOO", input, freq, spread, q, feedback, num, mul, add)
+        _validate_filter_integer(num, 1, 512, "num")
         PyoObject.__init__(self, mul, add)
         self._input = input
         self._freq = freq
@@ -2296,6 +2324,7 @@ class Vocoder(PyoObject):
         self, input, input2, freq=60, spread=1.25, q=20, slope=0.5, stages=24, mul=1, add=0
     ):
         pyoArgsAssert(self, "ooOOOOiOO", input, input2, freq, spread, q, slope, stages, mul, add)
+        _validate_filter_integer(stages, 1, 153391689, "stages")
         PyoObject.__init__(self, mul, add)
         self._input = input
         self._input2 = input2
@@ -2428,9 +2457,11 @@ class Vocoder(PyoObject):
 
         """
         pyoArgsAssert(self, "i", x)
-        self._stages = x
+        _validate_filter_integer(x, 1, 153391689, "stages")
+        value = x
         x, lmax = convertArgsToLists(x)
         [obj.setStages(wrap(x, i)) for i, obj in enumerate(self._base_objs)]
+        self._stages = value
 
     def ctrl(self, map_list=None, title=None, wxnoserver=False):
         self._map_list = [
@@ -3387,6 +3418,7 @@ class SVF2(PyoObject):
 
     def __init__(self, input, freq=1000, q=1, shelf=-3, type=0, mul=1, add=0):
         pyoArgsAssert(self, "oOOOOOO", input, freq, q, shelf, type, mul, add)
+        _reject_filter_nan(type, "type")
         PyoObject.__init__(self, mul, add)
         self._input = input
         self._freq = freq
@@ -3486,9 +3518,11 @@ class SVF2(PyoObject):
 
         """
         pyoArgsAssert(self, "O", x)
-        self._type = x
+        _reject_filter_nan(x, "type")
+        value = x
         x, lmax = convertArgsToLists(x)
         [obj.setType(wrap(x, i)) for i, obj in enumerate(self._base_objs)]
+        self._type = value
 
     def setOrder(self, x):
         """
@@ -3516,8 +3550,9 @@ class SVF2(PyoObject):
 
         """
         pyoArgsAssert(self, "l", x)
-        self._order = x
+        _validate_filter_integer(x[:10], 0, 9, "Order entries")
         [obj.setOrder(x) for i, obj in enumerate(self._base_objs)]
+        self._order = list(x)
 
     def ctrl(self, map_list=None, title=None, wxnoserver=False):
         self._map_list = [
@@ -3613,6 +3648,7 @@ class Average(PyoObject):
 
     def __init__(self, input, size=10, mul=1, add=0):
         pyoArgsAssert(self, "oiOO", input, size, mul, add)
+        _validate_filter_integer(size, 1, 1073741823, "size")
         PyoObject.__init__(self, mul, add)
         self._input = input
         self._size = size
@@ -3651,9 +3687,11 @@ class Average(PyoObject):
 
         """
         pyoArgsAssert(self, "i", x)
-        self._size = x
+        _validate_filter_integer(x, 1, 1073741823, "size")
+        value = x
         x, lmax = convertArgsToLists(x)
         [obj.setSize(wrap(x, i)) for i, obj in enumerate(self._base_objs)]
+        self._size = value
 
     def ctrl(self, map_list=None, title=None, wxnoserver=False):
         self._map_list = [
@@ -3840,6 +3878,7 @@ class Resonx(PyoObject):
 
     def __init__(self, input, freq=1000, q=1, stages=4, mul=1, add=0):
         pyoArgsAssert(self, "oOOiOO", input, freq, q, stages, mul, add)
+        _validate_filter_integer(stages, 1, 536870911, "stages")
         PyoObject.__init__(self, mul, add)
         self._input = input
         self._freq = freq
@@ -3919,9 +3958,11 @@ class Resonx(PyoObject):
 
         """
         pyoArgsAssert(self, "i", x)
-        self._stages = x
+        _validate_filter_integer(x, 1, 536870911, "stages")
+        value = x
         x, lmax = convertArgsToLists(x)
         [obj.setStages(wrap(x, i)) for i, obj in enumerate(self._base_objs)]
+        self._stages = value
 
     def ctrl(self, map_list=None, title=None, wxnoserver=False):
         self._map_list = [SLMapFreq(self._freq), SLMapQ(self._q), SLMapMul(self._mul)]

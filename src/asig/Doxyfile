@@ -1,0 +1,67 @@
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Olivier Belanger
+#
+# Permission to use, copy, modify, and/or distribute this software for any
+# purpose with or without fee is hereby granted, provided that the above
+# copyright notice and this permission notice appear in all copies.
+#
+# THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+# WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+# MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+# ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+# WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+# ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+# OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+# Identify the standalone library in the generated reference.
+PROJECT_NAME = asig
+PROJECT_BRIEF = "C99 digital signal processing library"
+
+# Read public headers and the categorized API glossary.
+INPUT = src docs
+FILE_PATTERNS = *.h *.dox
+RECURSIVE = NO
+OPTIMIZE_OUTPUT_FOR_C = YES
+EXTRACT_ALL = NO
+EXTRACT_STATIC = NO
+INTERNAL_DOCS = NO
+
+# Generate HTML without requiring Graphviz or a LaTeX installation.
+OUTPUT_DIRECTORY = build-docs
+GENERATE_HTML = YES
+GENERATE_LATEX = NO
+HAVE_DOT = NO
+
+# Show warnings while suppressing routine generator progress.
+QUIET = YES
+
+# Private backend dispatch is not an installed API.
+EXCLUDE += src/soundfile_internal.h src/wav_file.h src/sndfile_file.h
+
+# Backend threading helpers are private implementation details.
+EXCLUDE += src/backend_thread.h
+
+# Private oscillator wrapping/conversion helpers.
+EXCLUDE += src/oscillator_internal.h
+
+# Private OSC transport helpers.
+EXCLUDE += src/osc_network_internal.h
+
+# Private phase-vocoder bounds and precision helpers.
+EXCLUDE += src/pv_internal.h
+
+# Private random-generator precision and conversion helpers.
+EXCLUDE += src/random_internal.h
+
+# Private recording capacity and sampling-period helpers.
+EXCLUDE += src/record_internal.h
+
+# Private file-marker read-window and cue-validation helpers.
+EXCLUDE += src/sf_marker_internal.h
+
+# Private checked signal-duration conversion.
+EXCLUDE += src/sig_internal.h
+
+# Private physical state-plane layout selection.
+EXCLUDE += src/cache_layout_internal.h

@@ -6,7 +6,7 @@
         {
             "label": "Compile linux minimal (single)",
             "type": "shell",
-            "command": "${config:activate_venv}; ${config:build_linux_minimal}; ${config:build_linux_wheel}; ${config:install_linux}",
+            "command": "${config:activate_venv} && ${config:build_linux_wheel_minimal} && ${config:install_linux}",
             "problemMatcher": [],
             "options": {
                 "cwd": "${workspaceFolder}"
@@ -23,7 +23,7 @@
         {
             "label": "Compile linux debug (single, jack)",
             "type": "shell",
-            "command": "${config:activate_venv}; ${config:build_linux_debug}; ${config:build_linux_wheel}; ${config:install_linux}",
+            "command": "${config:activate_venv} && ${config:build_linux_wheel_debug} && ${config:install_linux}",
             "problemMatcher": [],
             "options": {
                 "cwd": "${workspaceFolder}"
@@ -40,7 +40,7 @@
         {
             "label": "Compile linux (single, jack)",
             "type": "shell",
-            "command": "${config:activate_venv}; ${config:build_linux_single}; ${config:build_linux_wheel}; ${config:install_linux}",
+            "command": "${config:activate_venv} && ${config:build_linux_wheel_single} && ${config:install_linux}",
             "problemMatcher": [],
             "options": {
                 "cwd": "${workspaceFolder}"
@@ -57,7 +57,7 @@
         {
             "label": "Compile linux (double, jack)",
             "type": "shell",
-            "command": "${config:activate_venv}; ${config:build_linux_double}; ${config:build_linux_wheel}; ${config:install_linux}",
+            "command": "${config:activate_venv} && ${config:build_linux_wheel_double} && ${config:install_linux}",
             "problemMatcher": [],
             "options": {
                 "cwd": "${workspaceFolder}"
@@ -74,7 +74,7 @@
         {
             "label": "Compile linux minimal (single) (python-dbg)",
             "type": "shell",
-            "command": "${config:activate_venv_d}; ${config:build_linux_minimal_d}; ${config:build_linux_wheel_d}; ${config:install_linux_d}",
+            "command": "${config:activate_venv_d} && ${config:build_linux_wheel_minimal_d} && ${config:install_linux_d}",
             "problemMatcher": [],
             "options": {
                 "cwd": "${workspaceFolder}"
@@ -91,7 +91,7 @@
         {
             "label": "Compile linux debug (single, jack) (python-dbg)",
             "type": "shell",
-            "command": "${config:activate_venv_d}; ${config:build_linux_debug_d}; ${config:build_linux_wheel_d}; ${config:install_linux_d}",
+            "command": "${config:activate_venv_d} && ${config:build_linux_wheel_debug_d} && ${config:install_linux_d}",
             "problemMatcher": [],
             "options": {
                 "cwd": "${workspaceFolder}"
@@ -108,7 +108,7 @@
         {
             "label": "Compile linux (single, jack) (python-dbg)",
             "type": "shell",
-            "command": "${config:activate_venv_d}; ${config:build_linux_single_d}; ${config:build_linux_wheel_d}; ${config:install_linux_d}",
+            "command": "${config:activate_venv_d} && ${config:build_linux_wheel_single_d} && ${config:install_linux_d}",
             "problemMatcher": [],
             "options": {
                 "cwd": "${workspaceFolder}"
@@ -125,7 +125,7 @@
         {
             "label": "Compile linux (double, jack) (python-dbg)",
             "type": "shell",
-            "command": "${config:activate_venv_d}; ${config:build_linux_double_d}; ${config:build_linux_wheel_d}; ${config:install_linux_d}",
+            "command": "${config:activate_venv_d} && ${config:build_linux_wheel_double_d} && ${config:install_linux_d}",
             "problemMatcher": [],
             "options": {
                 "cwd": "${workspaceFolder}"
@@ -295,7 +295,7 @@
         {
             "label": "Run unit tests linux",
             "type": "shell",
-            "command": "${config:activate_venv_d}; jack_control stop; export -n PYO_SERVER_AUDIO; cd tests/pytests; python3d -m pytest -vv",
+            "command": "${config:activate_venv}; jack_control stop; export -n PYO_SERVER_AUDIO; cd tests/pytests; python3 -m pytest -vv",
             "problemMatcher": [],
             "options": {
                 "cwd": "${workspaceFolder}"

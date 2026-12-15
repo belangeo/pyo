@@ -28,6 +28,7 @@ You should have received a copy of the GNU Lesser General Public
 License along with pyo.  If not, see <http://www.gnu.org/licenses/>.
 """
 import sys
+import math
 from ._core import *
 from ._maps import *
 from ._widgets import createGraphWindow
@@ -526,6 +527,8 @@ class Notein(PyoObject):
 
     def __init__(self, poly=10, scale=0, first=0, last=127, channel=0, mul=1, add=0):
         pyoArgsAssert(self, "IIIIIOO", poly, scale, first, last, channel, mul, add)
+        if poly < 1 or scale not in (0, 1, 2) or not 0 <= first <= 127 or not 0 <= last <= 127 or not 0 <= channel <= 16:
+            raise ValueError("Invalid Notein polyphony, scale, pitch range or channel.")
         PyoObject.__init__(self, mul, add)
         self._pitch_dummy = []
         self._velocity_dummy = []
@@ -546,12 +549,12 @@ class Notein(PyoObject):
         self._base_objs = []
         self._trig_objs = []
         for i in range(lmax * poly):
-            self._base_objs.append(Notein_base(self._base_handler, i, 0, 1, 0))
+            self._base_objs.append(Notein_base(self._base_handler, i % poly, 0, 1, 0))
             self._base_objs.append(
-                Notein_base(self._base_handler, i, 1, wrap(mul, i), wrap(add, i))
+                Notein_base(self._base_handler, i % poly, 1, wrap(mul, i), wrap(add, i))
             )
-            self._trig_objs.append(NoteinTrig_base(self._base_handler, i, 0, 1, 0))
-            self._trig_objs.append(NoteinTrig_base(self._base_handler, i, 1, 1, 0))
+            self._trig_objs.append(NoteinTrig_base(self._base_handler, i % poly, 0, 1, 0))
+            self._trig_objs.append(NoteinTrig_base(self._base_handler, i % poly, 1, 1, 0))
         self._init_play()
 
     def __getitem__(self, str):
@@ -1800,6 +1803,23 @@ class RawMidi(PyoObject):
         self.setFunction(x)
 
 
+def _prepare_midi_points(points):
+    """Validate and copy breakpoint values before creating or updating MIDI envelope voices."""
+    if not isinstance(points, list) or not points:
+        raise ValueError("MidiLinseg requires a nonempty list of points.")
+    prepared = []
+    for point in tuple(points):
+        if not isinstance(point, tuple) or len(point) < 2:
+            raise TypeError("MidiLinseg points must be (time, value) tuples.")
+        if isinstance(point[0], (str, bytes, bytearray)) or isinstance(point[1], (str, bytes, bytearray)):
+            raise TypeError("MidiLinseg point values must be numbers.")
+        time, value = float(point[0]), float(point[1])
+        if not math.isfinite(time) or not math.isfinite(value):
+            raise ValueError("MidiLinseg point values must be finite.")
+        prepared.append((time, value))
+    return prepared
+
+
 class MidiLinseg(PyoObject):
     """
     Line segments trigger.
@@ -1847,6 +1867,7 @@ class MidiLinseg(PyoObject):
 
     def __init__(self, input, list, hold=1, mul=1, add=0):
         pyoArgsAssert(self, "oliOO", input, list, hold, mul, add)
+        prepared = _prepare_midi_points(list)
         PyoObject.__init__(self, mul, add)
         self._input = input
         self._list = list
@@ -1854,7 +1875,7 @@ class MidiLinseg(PyoObject):
         self._in_fader = InputFader(input)
         in_fader, hold, mul, add, lmax = convertArgsToLists(self._in_fader, hold, mul, add)
         self._base_objs = [
-            MidiLinseg_base(wrap(in_fader, i), list, wrap(hold, i), wrap(mul, i), wrap(add, i))
+            MidiLinseg_base(wrap(in_fader, i), prepared, wrap(hold, i), wrap(mul, i), wrap(add, i))
             for i in range(lmax)
         ]
         self._trig_objs = Dummy([TriggerDummy_base(obj) for obj in self._base_objs])
@@ -1886,12 +1907,14 @@ class MidiLinseg(PyoObject):
         :Args:
 
             x: list of tuples
-                new `list` attribute.
+                New points, copied when setList is called and adopted on the next
+                note-on. Call setList again after editing the source list.
 
         """
         pyoArgsAssert(self, "l", x)
+        prepared = _prepare_midi_points(x)
+        [obj.setList(prepared) for obj in self._base_objs]
         self._list = x
-        [obj.setList(x) for i, obj in enumerate(self._base_objs)]
 
     def replace(self, x):
         """

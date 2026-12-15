@@ -21,16 +21,8 @@
 #ifndef _MD_PORTMIDI_H
 #define _MD_PORTMIDI_H
 
-#include <Python.h>
-#include "portmidi.h"
-#include "porttime.h"
 #include "servermodule.h"
-
-typedef struct
-{
-    PmStream *midiin[PYO_MIDI_DEVICE_CAPACITY];
-    PmStream *midiout[PYO_MIDI_DEVICE_CAPACITY];
-} PyoPmBackendData;
+#include "portmidi_backend.h"
 
 void portmidiGetEvents(Server *self);
 int Server_pm_init(Server *self);
@@ -41,16 +33,16 @@ void pm_ctlout(Server *self, int ctlnum, int value, int chan, long timestamp);
 void pm_programout(Server *self, int value, int chan, long timestamp);
 void pm_pressout(Server *self, int value, int chan, long timestamp);
 void pm_bendout(Server *self, int value, int chan, long timestamp);
-void pm_sysexout(Server *self, unsigned char *msg, long timestamp);
+void pm_sysexout(Server *self, const unsigned char *msg, size_t size, long timestamp);
 void pm_makenote(Server *self, int pit, int vel, int dur, int chan);
 long pm_get_current_time();
 
 /* Queries. */
-PyObject * portmidi_count_devices();
-PyObject * portmidi_list_devices();
-PyObject * portmidi_get_input_devices();
-PyObject * portmidi_get_output_devices();
-PyObject * portmidi_get_default_input();
-PyObject * portmidi_get_default_output();
+PyObject *portmidi_count_devices(PyObject *self, PyObject *unused);
+PyObject *portmidi_list_devices(PyObject *self, PyObject *unused);
+PyObject *portmidi_get_input_devices(PyObject *self, PyObject *unused);
+PyObject *portmidi_get_output_devices(PyObject *self, PyObject *unused);
+PyObject *portmidi_get_default_input(PyObject *self, PyObject *unused);
+PyObject *portmidi_get_default_output(PyObject *self, PyObject *unused);
 
-#endif /* _MD_PORTMIDI_H */
+#endif // _MD_PORTMIDI_H

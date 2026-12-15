@@ -1,0 +1,396 @@
+name: asig
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+jobs:
+  standalone:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        double: ["OFF", "ON"]
+        sndfile: ["OFF", "ON"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - if: runner.os == 'Linux' && matrix.sndfile == 'ON'
+        run: sudo apt-get update && sudo apt-get install -y libsndfile1-dev
+      - if: runner.os == 'macOS' && matrix.sndfile == 'ON'
+        run: brew install libsndfile
+      - if: runner.os == 'Windows' && matrix.sndfile == 'ON'
+        run: vcpkg install libsndfile:x64-windows
+      - if: runner.os != 'Windows'
+        run: cmake -S src/asig -B asig-build -DCMAKE_BUILD_TYPE=Release -DASIG_USE_DOUBLE=${{ matrix.double }} -DASIG_WITH_SNDFILE=${{ matrix.sndfile }}
+      - if: runner.os == 'Windows'
+        run: cmake -S src/asig -B asig-build -DCMAKE_BUILD_TYPE=Release -DASIG_USE_DOUBLE=${{ matrix.double }} -DASIG_WITH_SNDFILE=${{ matrix.sndfile }} -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake"
+      - run: cmake --build asig-build --config Release --parallel
+      - run: ctest --test-dir asig-build -C Release --output-on-failure
+      - run: cmake --install asig-build --config Release --prefix asig-install
+  sanitizers:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        double: ["OFF", "ON"]
+    steps:
+      - uses: actions/checkout@v7
+      - run: cmake -S src/asig -B asig-build -DCMAKE_BUILD_TYPE=Debug -DASIG_SANITIZE=ON -DASIG_USE_DOUBLE=${{ matrix.double }}
+      - run: cmake --build asig-build --parallel
+      - run: ctest --test-dir asig-build --output-on-failure
+  coverage:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        double: ["OFF", "ON"]
+    steps:
+      - uses: actions/checkout@v7
+      - run: cmake -S src/asig -B asig-build -DASIG_COVERAGE=ON -DASIG_BUILD_EXAMPLES=OFF -DASIG_USE_DOUBLE=${{ matrix.double }}
+      - run: cmake --build asig-build --parallel
+      - run: ctest --test-dir asig-build --output-on-failure
+      - name: Report core line and branch coverage
+        run: |
+          mkdir -p coverage
+          cd coverage
+          gcov -b -c ../asig-build/CMakeFiles/asig_static.dir/src/*.c.gcno
+  osc:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        double: ["OFF", "ON"]
+        enabled: ["OFF", "ON"]
+    steps:
+      - uses: actions/checkout@v7
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y liblo-dev
+      - if: runner.os == 'macOS'
+        run: brew install liblo
+      - if: runner.os == 'Windows'
+        run: vcpkg install liblo:x64-windows
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          "$env:GITHUB_WORKSPACE/osc-install/bin" >> $env:GITHUB_PATH
+          "$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows/bin" >> $env:GITHUB_PATH
+          "CMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" >> $env:GITHUB_ENV
+      - run: cmake -S src/asig -B osc-build -DASIG_USE_DOUBLE=${{ matrix.double }} -DASIG_WITH_OSC=${{ matrix.enabled }}
+      - run: cmake --build osc-build --config Release --parallel
+      - run: ctest --test-dir osc-build -C Release --output-on-failure
+      - run: cmake --install osc-build --config Release --prefix "${{ github.workspace }}/osc-install"
+      - run: cmake -S src/asig/tests/installed -B core-consumer -DCMAKE_PREFIX_PATH="${{ github.workspace }}/osc-install" -DCMAKE_DISABLE_FIND_PACKAGE_Liblo=TRUE
+      - run: cmake --build core-consumer --config Release
+      - run: ctest --test-dir core-consumer -C Release --output-on-failure
+      - if: matrix.enabled == 'ON'
+        run: cmake -S src/asig/tests/installed -B osc-consumer -DCMAKE_PREFIX_PATH="${{ github.workspace }}/osc-install" -DTEST_OSC=ON -DTEST_STATIC=ON
+      - if: matrix.enabled == 'ON'
+        run: cmake --build osc-consumer --config Release
+      - if: matrix.enabled == 'ON'
+        run: ctest --test-dir osc-consumer -C Release --output-on-failure
+      - run: cmake -S src/asig/tests/installed -B pan-consumer -DCMAKE_PREFIX_PATH="${{ github.workspace }}/osc-install" -DTEST_PAN=ON
+      - run: cmake --build pan-consumer --config Release
+      - run: ctest --test-dir pan-consumer -C Release --output-on-failure
+      - run: cmake -S src/asig/tests/installed -B pattern-consumer -DCMAKE_PREFIX_PATH="${{ github.workspace }}/osc-install" -DTEST_PATTERN=ON
+      - run: cmake --build pattern-consumer --config Release
+      - run: ctest --test-dir pattern-consumer -C Release --output-on-failure
+      - run: cmake -S src/asig/tests/installed -B pv-remaining-consumer -DCMAKE_PREFIX_PATH="${{ github.workspace }}/osc-install" -DTEST_PV_REMAINING=ON
+      - run: cmake --build pv-remaining-consumer --config Release
+      - run: ctest --test-dir pv-remaining-consumer -C Release --output-on-failure
+      - run: cmake -S src/asig/tests/installed -B random-consumer -DCMAKE_PREFIX_PATH="${{ github.workspace }}/osc-install" -DTEST_RANDOM=ON
+      - run: cmake --build random-consumer --config Release
+      - run: ctest --test-dir random-consumer -C Release --output-on-failure
+      - run: cmake -S src/asig/tests/installed -B record-consumer -DCMAKE_PREFIX_PATH="${{ github.workspace }}/osc-install" -DTEST_RECORD=ON
+      - run: cmake --build record-consumer --config Release
+      - run: ctest --test-dir record-consumer -C Release --output-on-failure
+      - run: cmake -S src/asig/tests/installed -B select-consumer -DCMAKE_PREFIX_PATH="${{ github.workspace }}/osc-install" -DTEST_SELECT=ON
+      - run: cmake --build select-consumer --config Release
+      - run: ctest --test-dir select-consumer -C Release --output-on-failure
+      - run: cmake -S src/asig/tests/installed -B sig-consumer -DCMAKE_PREFIX_PATH="${{ github.workspace }}/osc-install" -DTEST_SIG=ON
+      - run: cmake --build sig-consumer --config Release
+      - run: ctest --test-dir sig-consumer -C Release --output-on-failure
+      - run: cmake -S src/asig/tests/installed -B table-consumer -DCMAKE_PREFIX_PATH="${{ github.workspace }}/osc-install" -DTEST_TABLE_REMAINING=ON
+      - run: cmake --build table-consumer --config Release
+      - run: ctest --test-dir table-consumer -C Release --output-on-failure
+      - run: cmake -S src/asig/tests/installed -B trig-consumer -DCMAKE_PREFIX_PATH="${{ github.workspace }}/osc-install" -DTEST_TRIG_REMAINING=ON
+      - run: cmake --build trig-consumer --config Release
+      - run: ctest --test-dir trig-consumer -C Release --output-on-failure
+      - run: cmake -S src/asig/tests/installed -B utils-consumer -DCMAKE_PREFIX_PATH="${{ github.workspace }}/osc-install" -DTEST_UTILS=ON
+      - run: cmake --build utils-consumer --config Release
+      - run: ctest --test-dir utils-consumer -C Release --output-on-failure
+      - run: cmake -S src/asig/tests/installed -B wgverb-consumer -DCMAKE_PREFIX_PATH="${{ github.workspace }}/osc-install" -DTEST_WGVERB=ON
+      - run: cmake --build wgverb-consumer --config Release
+      - run: ctest --test-dir wgverb-consumer -C Release --output-on-failure
+      - run: cmake -S src/asig/tests/installed -B vbap-consumer -DCMAKE_PREFIX_PATH="${{ github.workspace }}/osc-install" -DTEST_VBAP=ON
+      - run: cmake --build vbap-consumer --config Release
+      - run: ctest --test-dir vbap-consumer -C Release --output-on-failure
+      - run: cmake -S src/asig -B missing-lo -DASIG_USE_DOUBLE=${{ matrix.double }} -DASIG_WITH_OSC=ON -DCMAKE_DISABLE_FIND_PACKAGE_Liblo=TRUE
+      - run: cmake --build missing-lo --config Release --parallel
+      - run: ctest --test-dir missing-lo -C Release --output-on-failure
+  soundfile:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        double: ["OFF", "ON"]
+        backend: ["library", "wav", "missing"]
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update && sudo apt-get install -y libsndfile1-dev
+      - name: Configure selected backend
+        shell: bash
+        run: |
+          case "${{ matrix.backend }}" in
+            library) options="-DASIG_WITH_SNDFILE=ON" ;;
+            wav) options="-DASIG_WITH_SNDFILE=OFF" ;;
+            missing) options="-DASIG_WITH_SNDFILE=ON -DCMAKE_DISABLE_FIND_PACKAGE_SndFile=TRUE" ;;
+          esac
+          cmake -S src/asig -B soundfile-build -DASIG_WITH_OSC=OFF -DASIG_USE_DOUBLE=${{ matrix.double }} $options
+          if [ "${{ matrix.backend }}" = library ]; then
+            grep -q '#define ASIG_HAS_SNDFILE 1' soundfile-build/asig_config.h
+          else
+            grep -q '#define ASIG_HAS_SNDFILE 0' soundfile-build/asig_config.h
+          fi
+      - run: cmake --build soundfile-build --parallel
+      - run: ctest --test-dir soundfile-build --output-on-failure
+      - run: cmake --install soundfile-build --prefix "${{ github.workspace }}/soundfile-install"
+      - name: Installed core and soundfile consumers
+        shell: bash
+        run: |
+          for static in OFF ON; do
+            cmake -S src/asig/tests/installed -B core-$static -DCMAKE_PREFIX_PATH="${{ github.workspace }}/soundfile-install" -DTEST_STATIC=$static -DCMAKE_DISABLE_FIND_PACKAGE_SndFile=TRUE
+            cmake --build core-$static
+            ctest --test-dir core-$static --output-on-failure
+            options=""
+            if [ "${{ matrix.backend }}" != library ]; then
+              options="-DCMAKE_DISABLE_FIND_PACKAGE_SndFile=TRUE"
+            fi
+            cmake -S src/asig/tests/installed -B soundfile-$static -DCMAKE_PREFIX_PATH="${{ github.workspace }}/soundfile-install" -DTEST_SOUNDFILE=ON -DTEST_STATIC=$static $options
+            cmake --build soundfile-$static
+            ctest --test-dir soundfile-$static --output-on-failure
+            cmake -S src/asig/tests/installed -B markers-$static -DCMAKE_PREFIX_PATH="${{ github.workspace }}/soundfile-install" -DTEST_SF_MARKERS=ON -DTEST_STATIC=$static $options
+            cmake --build markers-$static
+            ctest --test-dir markers-$static --output-on-failure
+            cmake -S src/asig/tests/installed -B snd-table-$static -DCMAKE_PREFIX_PATH="${{ github.workspace }}/soundfile-install" -DTEST_SND_TABLE=ON -DTEST_STATIC=$static $options
+            cmake --build snd-table-$static
+            ctest --test-dir snd-table-$static --output-on-failure
+          done
+  soundfile-python:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        sndfile: ["OFF", "ON"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - run: sudo apt-get update && sudo apt-get install -y portaudio19-dev libportmidi-dev liblo-dev libsndfile1-dev
+      - run: python -m pip install setuptools wheel pytest numpy
+      - run: python setup.py --use-double build_ext --inplace -j2
+        env:
+          ASIG_WITH_SNDFILE: ${{ matrix.sndfile }}
+      - name: Check effective backend and run adapter regressions
+        env:
+          ASIG_WITH_SNDFILE: ${{ matrix.sndfile }}
+          PYTHONMALLOC: debug
+          PYTHONPATH: ${{ github.workspace }}
+          PYO_TEST_PACKAGE_ROOT: ${{ github.workspace }}
+        run: |
+          python -c "import os, pyo, pyo64; expected = os.environ['ASIG_WITH_SNDFILE'] == 'ON'; assert pyo.withSndfile() == expected; assert pyo64.withSndfile() == expected"
+          python -m pytest -q tests/pytests/test_processor_contracts.py tests/pytests/test_fader_dsp.py tests/pytests/test_disto_dsp.py tests/pytests/test_delay_dsp.py tests/pytests/test_convolve_dsp.py tests/pytests/test_compress_dsp.py tests/pytests/test_bandsplit_dsp.py tests/pytests/test_math_dsp.py tests/pytests/test_analysis_dsp.py tests/pytests/test_scope_dsp.py tests/pytests/test_attack_detector_dsp.py tests/pytests/test_pitch_spectral_dsp.py tests/pytests/test_soundfile_dsp.py tests/pytests/test_soundfile_native_bindings.py tests/pytests/test_osc_dsp.py tests/pytests/test_osc_remaining_dsp.py tests/pytests/test_pan_dsp.py tests/pytests/test_pattern_dsp.py tests/pytests/test_trigger_dsp.py tests/pytests/test_trig_remaining_dsp.py tests/pytests/test_utils_dsp.py tests/pytests/test_wgverb_dsp.py tests/pytests/test_dummy_dsp.py tests/pytests/test_expr_mml_dsp.py tests/pytests/test_stream_binding.py tests/pytests/test_metro_remaining_dsp.py tests/pytests/test_midi_dsp.py tests/pytests/test_pv_dsp.py tests/pytests/test_pv_remaining_dsp.py tests/pytests/test_spectral_dsp.py tests/pytests/test_fft_remaining_dsp.py tests/pytests/test_filter_dsp.py tests/pytests/test_freeverb_dsp.py tests/pytests/test_granular_dsp.py tests/pytests/test_harmonizer_dsp.py tests/pytests/test_hilbert_dsp.py tests/pytests/test_hrtf_dsp.py tests/pytests/test_input_dsp.py tests/pytests/test_input_fader_dsp.py tests/pytests/test_mix_dsp.py tests/pytests/test_lfo_dsp.py tests/pytests/test_oscillators_dsp.py tests/pytests/test_osc_bank_dsp.py tests/pytests/test_noise_dsp.py tests/pytests/test_random_dsp.py tests/pytests/test_record_dsp.py tests/pytests/test_select_dsp.py tests/pytests/test_sig_dsp.py tests/pytests/test_sf_marker_dsp.py tests/pytests/test_matrix_dsp.py tests/pytests/test_matrix_remaining_dsp.py tests/pytests/test_table_dsp.py tests/pytests/test_table_remaining_dsp.py tests/pytests/test_engine_dsp.py tests/pytests/test_chorus_dsp.py tests/pytests/test_baseObjects.py tests/pytests/test_pulse_dsp.py
+  jack:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        double: ["OFF", "ON"]
+    env:
+      JACK_DEFAULT_SERVER: asig-ci
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update && sudo apt-get install -y libjack-jackd2-dev jackd2
+      - run: cmake -S src/asig -B jack-build -DASIG_USE_DOUBLE=${{ matrix.double }} -DASIG_TEST_JACK=ON -DASIG_SANITIZE=ON -DASIG_WITH_OSC=OFF
+      - run: cmake --build jack-build --parallel
+      - name: Validate against an isolated dummy JACK server
+        run: |
+          jackd --no-realtime --name asig-ci -d dummy -r 48000 -p 128 > jack.log 2>&1 &
+          asig_jack_pid=$!
+          trap 'kill "$asig_jack_pid"; wait "$asig_jack_pid" || true' EXIT
+          sleep 2
+          ctest --test-dir jack-build --output-on-failure
+          ./jack-build/jack_sine --seconds 1
+      - run: cmake --install jack-build --prefix "${{ github.workspace }}/jack-install"
+      - name: Validate installed JACK consumers
+        run: |
+          for static in OFF ON; do
+            cmake -S src/asig/tests/installed -B jack-consumer-$static -DCMAKE_PREFIX_PATH="${{ github.workspace }}/jack-install" -DTEST_JACK=ON -DTEST_STATIC=$static
+            cmake --build jack-consumer-$static
+            ctest --test-dir jack-consumer-$static --output-on-failure
+          done
+      - name: Validate disabled and unavailable JACK builds
+        run: |
+          for mode in disabled missing; do
+            if [ "$mode" = disabled ]; then
+              options="-DASIG_WITH_JACK=OFF"
+            else
+              options="-DASIG_WITH_JACK=ON -DCMAKE_DISABLE_FIND_PACKAGE_Jack=TRUE"
+            fi
+            cmake -S src/asig -B jack-$mode $options -DASIG_WITH_OSC=OFF -DASIG_BUILD_EXAMPLES=OFF
+            cmake --build jack-$mode --parallel
+            ctest --test-dir jack-$mode --output-on-failure
+          done
+  jack-python:
+    runs-on: ubuntu-latest
+    env:
+      JACK_DEFAULT_SERVER: asig-python-ci
+      ASIG_TEST_JACK: "1"
+      PYTHONPATH: ${{ github.workspace }}
+      PYO_TEST_PACKAGE_ROOT: ${{ github.workspace }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - run: sudo apt-get update && sudo apt-get install -y libjack-jackd2-dev jackd2 portaudio19-dev libportmidi-dev liblo-dev libsndfile1-dev
+      - run: python -m pip install setuptools wheel pytest numpy
+      - run: python setup.py --use-jack --use-double build_ext --inplace -j2
+      - name: Validate Python JACK adapters in both precisions
+        run: |
+          jackd --no-realtime --name asig-python-ci -d dummy -r 48000 -p 128 > jack.log 2>&1 &
+          asig_jack_pid=$!
+          trap 'kill "$asig_jack_pid"; wait "$asig_jack_pid" || true' EXIT
+          sleep 2
+          python -m pytest -q tests/pytests/test_jack_dsp.py tests/pytests/test_engine_dsp.py
+  pulseaudio:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        double: ["OFF", "ON"]
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update && sudo apt-get install -y libpulse-dev pulseaudio pulseaudio-utils
+      - run: cmake -S src/asig -B pulse-build -DASIG_USE_DOUBLE=${{ matrix.double }} -DASIG_TEST_PULSEAUDIO=ON -DASIG_SANITIZE=ON -DASIG_WITH_OSC=OFF
+      - run: cmake --build pulse-build --parallel
+      - run: python3 tests/pytests/pulse_test_server.py ctest --test-dir pulse-build --output-on-failure
+      - run: python3 tests/pytests/pulse_test_server.py ./pulse-build/pulse_sine --seconds 1
+      - run: cmake --install pulse-build --prefix "${{ github.workspace }}/pulse-install"
+      - name: Installed PulseAudio and core consumers
+        run: |
+          for static in OFF ON; do
+            cmake -S src/asig/tests/installed -B pulse-consumer-$static -DCMAKE_PREFIX_PATH="${{ github.workspace }}/pulse-install" -DTEST_PULSEAUDIO=ON -DTEST_STATIC=$static
+            cmake --build pulse-consumer-$static
+            ctest --test-dir pulse-consumer-$static --output-on-failure
+            cmake -S src/asig/tests/installed -B pulse-core-$static -DCMAKE_PREFIX_PATH="${{ github.workspace }}/pulse-install" -DTEST_STATIC=$static -DCMAKE_DISABLE_FIND_PACKAGE_PulseAudio=TRUE
+            cmake --build pulse-core-$static
+            ctest --test-dir pulse-core-$static --output-on-failure
+          done
+      - name: Disabled and unavailable PulseAudio builds
+        run: |
+          for mode in disabled missing; do
+            if [ "$mode" = disabled ]; then
+              options="-DASIG_WITH_PULSEAUDIO=OFF"
+            else
+              options="-DASIG_WITH_PULSEAUDIO=ON -DCMAKE_DISABLE_FIND_PACKAGE_PulseAudio=TRUE"
+            fi
+            cmake -S src/asig -B pulse-$mode $options -DASIG_WITH_OSC=OFF -DASIG_BUILD_EXAMPLES=OFF
+            cmake --build pulse-$mode --parallel
+            ctest --test-dir pulse-$mode --output-on-failure
+          done
+  pulseaudio-python:
+    runs-on: ubuntu-latest
+    env:
+      ASIG_TEST_PULSEAUDIO: "1"
+      PYTHONPATH: ${{ github.workspace }}
+      PYO_TEST_PACKAGE_ROOT: ${{ github.workspace }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - run: sudo apt-get update && sudo apt-get install -y libpulse-dev pulseaudio pulseaudio-utils portaudio19-dev libportmidi-dev liblo-dev libsndfile1-dev libjack-jackd2-dev
+      - run: python -m pip install setuptools wheel pytest numpy
+      - run: python setup.py --use-pulseaudio --use-jack --use-double build_ext --inplace -j2
+      - run: python -m pytest -q tests/pytests/test_pulse_dsp.py tests/pytests/test_engine_dsp.py
+  portable-devices:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        double: ["OFF", "ON"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y portaudio19-dev libportmidi-dev
+      - if: runner.os == 'macOS'
+        run: brew install portaudio portmidi
+      - if: runner.os == 'Windows'
+        run: vcpkg install portaudio:x64-windows portmidi:x64-windows
+      - if: runner.os != 'Windows'
+        run: cmake -S src/asig -B ports-build -DCMAKE_BUILD_TYPE=Release -DASIG_USE_DOUBLE=${{ matrix.double }} -DASIG_WITH_OSC=OFF -DASIG_WITH_PULSEAUDIO=OFF -DASIG_WITH_JACK=OFF
+      - if: runner.os == 'Windows'
+        run: cmake -S src/asig -B ports-build -DCMAKE_BUILD_TYPE=Release -DASIG_USE_DOUBLE=${{ matrix.double }} -DASIG_WITH_OSC=OFF -DASIG_WITH_PULSEAUDIO=OFF -DASIG_WITH_JACK=OFF -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake"
+      - name: Verify both SDKs were discovered
+        shell: bash
+        run: |
+          grep -q '#define ASIG_HAS_PORTAUDIO 1' ports-build/asig_config.h
+          grep -q '#define ASIG_HAS_PORTMIDI 1' ports-build/asig_config.h
+      - run: cmake --build ports-build --config Release --parallel
+      - run: ctest --test-dir ports-build -C Release --output-on-failure
+      - run: cmake --install ports-build --config Release --prefix ports-install
+      - name: Installed device and core consumers
+        shell: bash
+        run: |
+          toolchain=()
+          if [ "$RUNNER_OS" = Windows ]; then
+            toolchain=("-DCMAKE_TOOLCHAIN_FILE=$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake")
+          fi
+          for static in OFF ON; do
+            for component in PORTAUDIO PORTMIDI; do
+              cmake "${toolchain[@]}" -S src/asig/tests/installed -B consumer-$component-$static -DCMAKE_PREFIX_PATH="$PWD/ports-install" -DTEST_$component=ON -DTEST_STATIC=$static
+              cmake --build consumer-$component-$static --config Release
+              ctest --test-dir consumer-$component-$static -C Release --output-on-failure
+            done
+            cmake "${toolchain[@]}" -S src/asig/tests/installed -B ports-core-$static -DCMAKE_PREFIX_PATH="$PWD/ports-install" -DTEST_STATIC=$static -DCMAKE_DISABLE_FIND_PACKAGE_PortAudio=TRUE -DCMAKE_DISABLE_FIND_PACKAGE_PortMidi=TRUE
+            cmake --build ports-core-$static --config Release
+            ctest --test-dir ports-core-$static -C Release --output-on-failure
+          done
+  portable-devices-linux:
+    runs-on: ubuntu-latest
+    env:
+      PYTHONPATH: ${{ github.workspace }}
+      PYO_TEST_PACKAGE_ROOT: ${{ github.workspace }}
+      ASIG_TEST_PORTAUDIO: "1"
+      ASIG_TEST_PORTMIDI: "1"
+      ASIG_PORTMIDI_FIXTURE: ${{ github.workspace }}/ports-build/portmidi_loopback
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - run: sudo apt-get update && sudo apt-get install -y portaudio19-dev libportmidi-dev libasound2-dev libasound2-plugins pulseaudio pulseaudio-utils liblo-dev libsndfile1-dev
+      - run: python -m pip install setuptools wheel pytest numpy
+      - run: cmake -S src/asig -B ports-build -DASIG_USE_DOUBLE=ON -DASIG_SANITIZE=ON -DASIG_TEST_PORTMIDI=ON -DASIG_WITH_OSC=OFF -DASIG_WITH_PULSEAUDIO=OFF -DASIG_WITH_JACK=OFF
+      - run: cmake --build ports-build --parallel
+      - run: ctest --test-dir ports-build --output-on-failure
+      - run: python tests/pytests/portaudio_test_server.py ./ports-build/portaudio_sine --seconds 1
+      - run: python setup.py --use-double build_ext --inplace -j2
+      - run: python -m pytest -q tests/pytests/test_port_backends.py tests/pytests/test_port_build_detection.py tests/pytests/test_engine_dsp.py
+      - name: Disabled and unavailable portable device libraries
+        shell: bash
+        run: |
+          for mode in disabled missing; do
+            if [ "$mode" = disabled ]; then
+              options="-DASIG_WITH_PORTAUDIO=OFF -DASIG_WITH_PORTMIDI=OFF"
+            else
+              options="-DCMAKE_DISABLE_FIND_PACKAGE_PortAudio=TRUE -DCMAKE_DISABLE_FIND_PACKAGE_PortMidi=TRUE"
+            fi
+            cmake -S src/asig -B ports-$mode $options -DASIG_WITH_OSC=OFF -DASIG_WITH_PULSEAUDIO=OFF -DASIG_WITH_JACK=OFF -DASIG_BUILD_EXAMPLES=OFF
+            cmake --build ports-$mode --parallel
+            ctest --test-dir ports-$mode --output-on-failure
+          done
+      - name: Python build with both device backends disabled
+        env:
+          ASIG_WITH_PORTAUDIO: "OFF"
+          ASIG_WITH_PORTMIDI: "OFF"
+        run: |
+          python setup.py --use-double build_ext --inplace -j2
+          python -c "import pyo; assert not pyo.withPortaudio(); assert not pyo.withPortmidi()"
+          python -m pytest -q tests/pytests/test_engine_dsp.py

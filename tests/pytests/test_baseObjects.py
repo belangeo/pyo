@@ -1033,13 +1033,13 @@ class TestPyoTableObject:
         assert t1.getTable() == t2.getTable()
 
     def test_copy_sndtable_mono(self):
-        t1 = SndTable(SNDS_PATH + "/transparent.aif")
+        t1 = SndTable(SNDS_PATH + ("/transparent.aif" if withSndfile() else "/transparent.wav"))
         t2 = t1.copy()
         assert t1 != t2
         assert t1.getTable(all=True) == t2.getTable(all=True)
 
     def test_copy_sndtable_stereo(self):
-        t1 = SndTable([SNDS_PATH + "/transparent.aif", SNDS_PATH + "/transparent.aif"])
+        t1 = SndTable([SNDS_PATH + ("/transparent.aif" if withSndfile() else "/transparent.wav"), SNDS_PATH + ("/transparent.aif" if withSndfile() else "/transparent.wav")])
         t2 = t1.copy()
         assert t1 != t2
         assert t1.getTable(all=True) == t2.getTable(all=True)

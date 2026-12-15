@@ -19,14 +19,17 @@
  *************************************************************************/
 
 #include <Python.h>
+
 #include "structmember.h"
 #include <math.h>
 #include <errno.h>
 #include <stdlib.h>
+
 #include "pyomodule.h"
 #include "streammodule.h"
 #include "servermodule.h"
 #include "dummymodule.h"
+#include "asigmodule.h"
 
 #define EXPR_NODE_CAPACITY 2048
 
@@ -123,14 +126,40 @@ typedef struct t_expr
     MYFLT result2;
 } expr;
 
+/* Translate native infrastructure failures into binding exceptions. */
+static int host_error(asig_status status)
+{
+    if (status == ASIG_OK)
+    {
+        return 0;
+    }
+
+    if (status == ASIG_OUT_OF_MEMORY)
+    {
+        PyErr_NoMemory();
+    }
+    else
+    {
+        PyErr_SetString(PyExc_ValueError, "Invalid interpreter dimensions, channel or stream connection.");
+    }
+
+    return -1;
+}
+
+/* Python evaluator/sequencer with native scheduling and stable component storage. */
 typedef struct
 {
-    pyo_audio_HEAD
+    PyObject_HEAD
+    PyObject *server;
+    Stream *stream;
+    asig_multi_output dsp;
     PyObject *input;
+    AsigParameter *input_refs;
+    Py_ssize_t input_count;
     PyObject *variables;
     int count;
     int chnls;
-    MYFLT oneOverSr;
+    MYFLT one_over_sr;
     MYFLT *input_buffer;
     MYFLT *output_buffer;
     expr lexp[EXPR_NODE_CAPACITY];
@@ -290,27 +319,22 @@ Exprer_process(Exprer *self)
     int i, j, k, l, pos = 0, chnl = 0, outpos = 0;
     MYFLT tmp = 0.0, result = 0.0;
     MYFLT nextre = 0.0, lastre = 0.0, nextim = 0.0, lastim = 0.0, coefre = 0.0, coefim = 0.0;
-    PyObject *stream;
-    MYFLT *in;
+    const MYFLT *in;
 
-    int inputsize = PyList_Size(self->input);
+    int inputsize = (int)self->input_count;
 
     if (self->count == 0)
     {
-        for (i = 0; i < self->bufsize; i++)
-        {
-            self->data[i] = 0.0;
-        }
+        return;
     }
     else
     {
-        for (i = 0; i < self->bufsize; i++)
+        for (i = 0; i < self->dsp.bufsize; i++)
         {
             for (l = 0; l < inputsize; l++)
             {
-                stream = PYO_CALL_METHOD_RET((PyObject *)PyList_GET_ITEM(self->input, l), "_getStream", NULL);
-                in = Stream_getData((Stream *)stream);
-                self->input_buffer[l * self->bufsize + i] = in[i];
+                in = self->input_refs[l].stream->core->data;
+                self->input_buffer[l * self->dsp.bufsize + i] = in[i];
             }
 
             for (j = 0; j < self->count; j++)
@@ -358,9 +382,9 @@ Exprer_process(Exprer *self)
                         pos = i + self->lexp[j].input[k];
 
                         if (pos < 0)
-                            pos += self->bufsize;
+                            pos += self->dsp.bufsize;
 
-                        self->lexp[j].values[k] = self->input_buffer[chnl * self->bufsize + pos];
+                        self->lexp[j].values[k] = self->input_buffer[chnl * self->dsp.bufsize + pos];
                     }
                     else if (self->lexp[j].output[k] < 0)
                     {
@@ -368,9 +392,9 @@ Exprer_process(Exprer *self)
                         pos = i + self->lexp[j].output[k];
 
                         if (pos < 0)
-                            pos += self->bufsize;
+                            pos += self->dsp.bufsize;
 
-                        self->lexp[j].values[k] = self->output_buffer[chnl * self->bufsize + pos];
+                        self->lexp[j].values[k] = self->output_buffer[chnl * self->dsp.bufsize + pos];
                     }
                 }
 
@@ -422,7 +446,7 @@ Exprer_process(Exprer *self)
                         if (tmp >= 1) { tmp -= 1.0; }
 
                         self->lexp[j].result = tmp;
-                        self->lexp[j].previous[0] += (self->lexp[j].values[0] * self->oneOverSr);
+                        self->lexp[j].previous[0] += (self->lexp[j].values[0] * self->one_over_sr);
 
                         if (self->lexp[j].previous[0] >= 1) { self->lexp[j].previous[0] -= 1.0; }
 
@@ -690,7 +714,7 @@ Exprer_process(Exprer *self)
                         break;
 
                     case OP_SR:
-                        self->lexp[j].result = self->sr;
+                        self->lexp[j].result = self->dsp.sr;
                         break;
 
                     case OP_OUT:
@@ -702,7 +726,7 @@ Exprer_process(Exprer *self)
                         }
                         else
                         {
-                            outpos = (int)self->lexp[j].values[0] * self->bufsize + i;
+                            outpos = (int)self->lexp[j].values[0] * self->dsp.bufsize + i;
                         }
 
                         self->output_buffer[outpos] = self->lexp[j].values[1];
@@ -720,122 +744,316 @@ Exprer_process(Exprer *self)
     }
 }
 
-MYFLT *
-Exprer_getSamplesBuffer(Exprer *self)
+
+
+static void Exprer_compute_next_data_frame(Exprer *self)
 {
-    return (MYFLT *)self->output_buffer;
+    Exprer_process(self);
 }
 
-static void
-Exprer_setProcMode(Exprer *self)
+/* Detach scheduling before freeing interpreter-owned resources. */
+static int Exprer_traverse(Exprer *self, visitproc visit, void *arg)
 {
-    self->proc_func_ptr = PYO_AUDIO_CALLBACK(Exprer_process);
-}
-
-static void
-Exprer_compute_next_data_frame(Exprer *self)
-{
-    (*self->proc_func_ptr)(self);
-}
-
-static int
-Exprer_traverse(Exprer *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
     Py_VISIT(self->input);
     Py_VISIT(self->variables);
-    return 0;
-}
-
-static int
-Exprer_clear(Exprer *self)
-{
-    pyo_CLEAR
-    Py_CLEAR(self->input);
-    Py_CLEAR(self->variables);
-    return 0;
-}
-
-static void
-Exprer_dealloc(Exprer* self)
-{
-    int i;
-    pyo_DEALLOC
-
-    for (i = 0; i < self->count; i++)
+    for (Py_ssize_t i = 0; i < self->input_count; i++)
     {
-        clearexpr(self->lexp[i]);
+        Py_VISIT(self->input_refs[i].object);
+        Py_VISIT(self->input_refs[i].stream);
     }
 
-    PyMem_RawFree(self->input_buffer);
-    PyMem_RawFree(self->output_buffer);
-    Exprer_clear(self);
-    Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    return 0;
 }
 
-static PyObject *
-Exprer_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static int Exprer_clear(Exprer *self)
 {
-    int i;
-    MYFLT initout = 0.0;
-    PyObject *inputtmp, *exprtmp = NULL;
-    Exprer *self;
-    self = (Exprer *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    for (int i = 0; i < self->count; i++)
+    {
+        clearexpr(self->lexp[i]);
+        memset(&self->lexp[i], 0, sizeof(self->lexp[i]));
+    }
+
+    self->count = 0;
+    AsigParameter *previous = self->input_refs;
+    Py_ssize_t count = self->input_count;
+    self->input_refs = NULL;
+    self->input_count = 0;
+    PyMem_Free(self->input_buffer);
+    self->input_buffer = NULL;
+    self->output_buffer = NULL;
+    asig_multi_output_destroy(&self->dsp);
+    for (Py_ssize_t i = 0; i < count; i++)
+    {
+        Asig_ClearParameter(&previous[i]);
+    }
+
+    PyMem_Free(previous);
+    Py_CLEAR(self->input);
+    Py_CLEAR(self->variables);
+    Py_CLEAR(self->server);
+
+    return 0;
+}
+
+static void Exprer_dealloc(Exprer *self)
+{
+    pyo_GC_UNTRACK(self);
+    Exprer_clear(self);
+    Py_CLEAR(self->stream);
+    Py_TYPE(self)->tp_free((PyObject *)self);
+}
+
+static PyObject * Exprer_getServer(Exprer *self)
+{
+    GET_SERVER
+}
+
+static PyObject * Exprer_getStream(Exprer *self)
+{
+    GET_STREAM
+}
+
+static PyObject * Exprer_play(Exprer *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_PlayStream(
+        (PyObject *)self,
+        self->server,
+        &self->dsp.stream,
+        self->dsp.sr,
+        self->dsp.bufsize,
+        args,
+        kwds,
+        0
+    );
+}
+
+static PyObject * Exprer_stop(Exprer *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_StopStream(&self->dsp.stream, self->dsp.sr, self->dsp.bufsize, args, kwds);
+}
+
+
+
+/* Prepare and atomically replace a same-width input bank outside evaluation. */
+static PyObject * Exprer_setInput(Exprer *self, PyObject *arg)
+{
+    if (!self->dsp.samples)
+    {
+        PyErr_SetString(PyExc_RuntimeError, "Cannot edit a detached Expr producer.");
         return NULL;
+    }
 
-    INIT_OBJECT_COMMON
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Exprer_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(Exprer_setProcMode);
+    PyObject *snapshot = PySequence_List(arg);
+    if (!snapshot)
+    {
+        return NULL;
+    }
 
-    self->oneOverSr = 1.0 / self->sr;
+    Py_ssize_t count = PyList_GET_SIZE(snapshot);
+    if (count != self->input_count)
+    {
+        Py_DECREF(snapshot);
+        PyErr_SetString(PyExc_ValueError, "Expr replacement input must preserve the compiled channel count.");
+        return NULL;
+    }
 
-    self->variables = PyDict_New();
+    AsigParameter *next = PyMem_Calloc((size_t)count, sizeof(*next));
+    if (!next)
+    {
+        Py_DECREF(snapshot);
+        return PyErr_NoMemory();
+    }
 
-    static char *kwlist[] = {"input", "expr", "outs", "initout", NULL};
+    for (Py_ssize_t i = 0; i < count; i++)
+    {
+        PyObject *provider = PyList_GET_ITEM(snapshot, i);
+        next[i].stream = Asig_GetStream(provider, self->dsp.bufsize);
+        if (!next[i].stream)
+        {
+            for (Py_ssize_t j = 0; j < count; j++)
+            {
+                Asig_ClearParameter(&next[j]);
+            }
 
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, TYPE_O_OIF, kwlist, &inputtmp, &exprtmp, &self->chnls, &initout)) {
+            PyMem_Free(next);
+            Py_DECREF(snapshot);
+            return NULL;
+        }
+
+        next[i].object = Py_NewRef(provider);
+    }
+
+    AsigParameter *previous = self->input_refs;
+    PyObject *old_input = self->input;
+    self->input_refs = next;
+    self->input = snapshot;
+    for (Py_ssize_t i = 0; i < count; i++)
+    {
+        Asig_ClearParameter(&previous[i]);
+    }
+
+    PyMem_Free(previous);
+    Py_DECREF(old_input);
+    Py_RETURN_NONE;
+}
+
+static PyObject * Exprer_get_input(Exprer *self, void *closure)
+{
+    (void)closure;
+
+    return self->input ? PyList_GetSlice(self->input, 0, self->input_count) : Py_NewRef(Py_None);
+}
+
+static int Exprer_set_input(Exprer *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete Expr input.");
+        return -1;
+    }
+
+    PyObject *result = Exprer_setInput(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject * Exprer_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+{
+    PyObject *input, *expression = NULL;
+    int channels = 1;
+    MYFLT initial = 0;
+    /* Existing interpreter constructor keyword order. */
+    static char *keywords[] = {"input", "expr", "outs", "initout", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, TYPE_O_OIF, keywords, &input, &expression, &channels, &initial))
+    {
+        return NULL;
+    }
+
+    if (channels < 1)
+    {
+        channels = 1;
+    }
+
+    PyObject *snapshot = PySequence_List(input);
+    if (!snapshot)
+    {
+        return NULL;
+    }
+
+    Py_ssize_t count = PyList_GET_SIZE(snapshot);
+    if (count < 1 || count > INT_MAX)
+    {
+        Py_DECREF(snapshot);
+        PyErr_SetString(PyExc_ValueError, "Expr requires a nonempty input source list.");
+        return NULL;
+    }
+
+    Exprer *self = (Exprer *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        Py_DECREF(snapshot);
+        return NULL;
+    }
+
+    self->input = snapshot;
+    self->chnls = channels;
+    INIT_OBJECT_COMMON_DSP
+    asig_server *server = &((Server *)self->server)->dsp;
+    int frames = asig_server_get_buffer_size(server);
+    if (frames < 1 || channels > INT_MAX / frames || count > INT_MAX / frames ||
+        (size_t)count > SIZE_MAX / ((size_t)frames * sizeof(MYFLT)))
+    {
+        PyErr_SetString(PyExc_ValueError, "Expr dimensions are not representable.");
         Py_DECREF(self);
         return NULL;
     }
 
-    self->input = inputtmp;
-    Py_INCREF(self->input);
-
-    if (exprtmp)
+    if (host_error(
+        asig_multi_output_init(
+            &self->dsp,
+            asig_server_get_sample_rate(server),
+            frames,
+            (size_t)channels,
+            NULL,
+            NULL,
+            NULL
+        )
+    ) < 0)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setExpr", exprtmp);
+        Py_DECREF(self);
+        return NULL;
     }
 
+    self->variables = PyDict_New();
+    self->input_refs = PyMem_Calloc((size_t)count, sizeof(*self->input_refs));
+    self->input_buffer = PyMem_Calloc((size_t)count * frames, sizeof(MYFLT));
+    if (!self->variables || !self->input_refs || !self->input_buffer)
+    {
+        PyErr_NoMemory();
+        Py_DECREF(self);
+        return NULL;
+    }
+
+    self->input_count = count;
+    for (Py_ssize_t i = 0; i < count; i++)
+    {
+        PyObject *provider = PyList_GET_ITEM(snapshot, i);
+        Stream *stream = Asig_GetStream(provider, frames);
+        if (!stream)
+        {
+            Py_DECREF(self);
+            return NULL;
+        }
+
+        self->input_refs[i].object = Py_NewRef(provider);
+        self->input_refs[i].stream = stream;
+    }
+
+    self->one_over_sr = 1.0 / self->dsp.sr;
+    self->output_buffer = self->dsp.samples;
+    for (size_t i = 0; i < (size_t)channels * frames; i++)
+    {
+        self->output_buffer[i] = initial;
+    }
+
+    if (expression)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setExpr", expression);
+    }
+
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Exprer_compute_next_data_frame));
+    Stream_bindCore(self->stream, &self->dsp.stream);
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
-
-    if (self->chnls < 1)
-        self->chnls = 1;
-
-    self->input_buffer = (MYFLT *)PyMem_RawRealloc(self->input_buffer, PyList_Size(self->input) * self->bufsize * sizeof(MYFLT));
-    self->output_buffer = (MYFLT *)PyMem_RawRealloc(self->output_buffer, self->chnls * self->bufsize * sizeof(MYFLT));
-
-    for (i = 0; i < (PyList_Size(self->input) * self->bufsize); i++)
-    {
-        self->input_buffer[i] = 0.0;
-    }
-
-    for (i = 0; i < (self->chnls * self->bufsize); i++)
-    {
-        self->output_buffer[i] = initout;
-    }
-
-    (*self->mode_func_ptr)(self);
 
     return (PyObject *)self;
 }
 
-static PyObject * Exprer_getServer(Exprer* self) { GET_SERVER };
-static PyObject * Exprer_getStream(Exprer* self) { GET_STREAM };
 
-static PyObject * Exprer_play(Exprer *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * Exprer_stop(Exprer *self, PyObject *args, PyObject *kwds) { STOP };
+;
+;
+
+;
+;
 
 static int
 Exprer_validateReferences(Exprer *self, PyObject *sentence, Py_ssize_t node_count)
@@ -906,7 +1124,7 @@ Exprer_validateReferences(Exprer *self, PyObject *sentence, Py_ssize_t node_coun
             errno = 0;
             offset = strtol(cursor, &end, 0);
             if (end == cursor || errno == ERANGE || *end != ']' || end[1] != '\0' ||
-                    offset < -self->bufsize ||
+                    offset < -self->dsp.bufsize ||
                     (token[1] == 'x' && offset > 0) ||
                     (token[1] == 'y' && offset >= 0))
                 goto invalid_reference;
@@ -1310,16 +1528,23 @@ Exprer_printNodes(Exprer *self)
     Py_RETURN_NONE;
 };
 
+/* Checked prepared input-bank access. */
+static PyGetSetDef Exprer_getset[] =
+{
+    {"input", (getter)Exprer_get_input, (setter)Exprer_set_input, NULL, NULL},
+    {NULL}
+};
+
 static PyMemberDef Exprer_members[] =
 {
-    {"server", T_OBJECT_EX, offsetof(Exprer, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(Exprer, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(Exprer, input), 0, "Input sound object."},
+    {"server", T_OBJECT_EX, offsetof(Exprer, server), READONLY, "Pyo server."},
+    {"stream", T_OBJECT_EX, offsetof(Exprer, stream), READONLY, "Stream object."},
     {NULL}  /* Sentinel */
 };
 
 static PyMethodDef Exprer_methods[] =
 {
+    {"setInput", (PyCFunction)Exprer_setInput, METH_O, "Replace the prepared input bank."},
     {"getServer", (PyCFunction)Exprer_getServer, METH_NOARGS, "Returns server object."},
     {"_getStream", (PyCFunction)Exprer_getStream, METH_NOARGS, "Returns stream object."},
     {"play", (PyCFunction)Exprer_play, METH_VARARGS | METH_KEYWORDS, "Starts computing without sending sound to soundcard."},
@@ -1337,6 +1562,7 @@ static PyType_Slot ExprerType_slots[] = {
     {Py_tp_clear, Exprer_clear},
     {Py_tp_methods, Exprer_methods},
     {Py_tp_members, Exprer_members},
+    {Py_tp_getset, Exprer_getset},
     {Py_tp_new, Exprer_new},
     {0, NULL}
 };
@@ -1359,184 +1585,290 @@ PyoCreateExprerType(PyObject *module)
 /************************************************************************************************/
 /* Expr streamer object */
 /************************************************************************************************/
+/* Retained producer plus independently scheduled native component view. */
 typedef struct
 {
-    pyo_audio_HEAD
-    Exprer *mainSplitter;
-    int modebuffer[2];
-    int chnl; // Exprning order
+    asig_audio_HEAD
+    PyObject *producer;
+    asig_output dsp;
 } Expr;
 
-static void Expr_postprocessing_ii(Expr *self) { POST_PROCESSING_II };
-static void Expr_postprocessing_ai(Expr *self) { POST_PROCESSING_AI };
-static void Expr_postprocessing_ia(Expr *self) { POST_PROCESSING_IA };
-static void Expr_postprocessing_aa(Expr *self) { POST_PROCESSING_AA };
-static void Expr_postprocessing_ireva(Expr *self) { POST_PROCESSING_IREVA };
-static void Expr_postprocessing_areva(Expr *self) { POST_PROCESSING_AREVA };
-static void Expr_postprocessing_revai(Expr *self) { POST_PROCESSING_REVAI };
-static void Expr_postprocessing_revaa(Expr *self) { POST_PROCESSING_REVAA };
-static void Expr_postprocessing_revareva(Expr *self) { POST_PROCESSING_REVAREVA };
-
-static void
-Expr_setProcMode(Expr *self)
+static void Expr_compute_next_data_frame(Expr *self)
 {
-    int muladdmode;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Expr_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Expr_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Expr_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Expr_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Expr_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Expr_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Expr_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Expr_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Expr_postprocessing_revareva);
-            break;
-    }
+    asig_output_process(&self->dsp);
 }
 
-static void
-Expr_compute_next_data_frame(Expr *self)
+static int Expr_traverse(Expr *self, visitproc visit, void *arg)
 {
-    int i;
-    MYFLT *tmp;
-    int offset = self->chnl * self->bufsize;
-    tmp = Exprer_getSamplesBuffer((Exprer *)self->mainSplitter);
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->producer);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
 
-    for (i = 0; i < self->bufsize; i++)
-    {
-        self->data[i] = tmp[i + offset];
-    }
-
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-Expr_traverse(Expr *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->mainSplitter);
     return 0;
 }
 
-static int
-Expr_clear(Expr *self)
+static int Expr_clear(Expr *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->mainSplitter);
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_output_destroy(&self->dsp);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Py_CLEAR(self->producer);
+    Py_CLEAR(self->server);
+
     return 0;
 }
 
-static void
-Expr_dealloc(Expr* self)
+static void Expr_dealloc(Expr *self)
 {
-    pyo_DEALLOC
+    pyo_GC_UNTRACK(self);
     Expr_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-Expr_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject * Expr_getServer(Expr *self)
 {
-    int i;
-    PyObject *maintmp = NULL, *multmp = NULL, *addtmp = NULL;
-    Expr *self;
-    self = (Expr *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    GET_SERVER
+}
+
+static PyObject * Expr_getStream(Expr *self)
+{
+    GET_STREAM
+}
+
+static PyObject * Expr_play(Expr *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Play((PyObject *)self,self->server,&self->dsp.base,args,kwds,0);
+}
+
+static PyObject * Expr_out(Expr *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Play((PyObject *)self,self->server,&self->dsp.base,args,kwds,1);
+}
+
+static PyObject * Expr_stop(Expr *self, PyObject *args, PyObject *kwds)
+{
+
+    return Asig_Stop(&self->dsp.base,args,kwds);
+}
+
+static PyObject * Expr_setMul(Expr *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject * Expr_setAdd(Expr *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject * Expr_setSub(Expr *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject * Expr_setDiv(Expr *self, PyObject *arg)
+{
+
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject * Expr_multiply(Expr *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject * Expr_add(Expr *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject * Expr_sub(Expr *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject * Expr_div(Expr *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject * Expr_inplace_multiply(Expr *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject * Expr_inplace_add(Expr *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject * Expr_inplace_sub(Expr *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject * Expr_inplace_div(Expr *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject * Expr_get_mul(Expr *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int Expr_set_mul(Expr *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = Expr_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject * Expr_get_add(Expr *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int Expr_set_add(Expr *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = Expr_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject * Expr_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+{
+    PyObject *producer;
+    int channel = 0;
+    PyObject *mul = NULL, *add = NULL;
+    /* Existing component constructor keyword order. */
+    static char *keywords[] = {"mainSplitter", "chnl", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "Oi|OO", keywords, &producer, &channel, &mul, &add))
+    {
         return NULL;
+    }
 
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
+    if (!PyObject_TypeCheck(producer, PyoType_GetCurrent(PYO_RUNTIME_TYPE_EXPRER)))
+    {
+        PyErr_SetString(PyExc_TypeError, "Expected an initialized Exprer producer.");
+        return NULL;
+    }
 
-    INIT_OBJECT_COMMON
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Expr_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(Expr_setProcMode);
+    Exprer *source = (Exprer *)producer;
+    if (channel < 0 || channel >= source->chnls)
+    {
+        PyErr_SetString(PyExc_ValueError, "Interpreter component channel is out of range.");
+        return NULL;
+    }
 
-    static char *kwlist[] = {"mainSplitter", "chnl", "mul", "add", NULL};
+    const asig_stream *raw = asig_multi_output_get_output(&source->dsp, (size_t)channel);
+    Expr *self = (Expr *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        return NULL;
+    }
 
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "Oi|OO", kwlist, &maintmp, &self->chnl, &multmp, &addtmp)) {
+    INIT_OBJECT_COMMON_DSP
+    asig_server *server = &((Server *)self->server)->dsp;
+    if (host_error(
+        asig_output_init(
+            &self->dsp,
+            asig_server_get_sample_rate(server),
+            asig_server_get_buffer_size(server),
+            raw,
+            NULL
+        )
+    ) < 0)
+    {
         Py_DECREF(self);
         return NULL;
     }
 
-    self->mainSplitter = (Exprer *)maintmp;
-    Py_INCREF(self->mainSplitter);
-
-    if (multmp)
+    self->producer = Py_NewRef(producer);
+    if (mul)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", mul);
     }
 
-    if (addtmp)
+    if (add)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", add);
     }
 
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Expr_compute_next_data_frame));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
-
-    (*self->mode_func_ptr)(self);
 
     return (PyObject *)self;
 }
 
-static PyObject * Expr_getServer(Expr* self) { GET_SERVER };
-static PyObject * Expr_getStream(Expr* self) { GET_STREAM };
-static PyObject * Expr_setMul(Expr *self, PyObject *arg) { SET_MUL };
-static PyObject * Expr_setAdd(Expr *self, PyObject *arg) { SET_ADD };
-static PyObject * Expr_setSub(Expr *self, PyObject *arg) { SET_SUB };
-static PyObject * Expr_setDiv(Expr *self, PyObject *arg) { SET_DIV };
-
-static PyObject * Expr_play(Expr *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * Expr_out(Expr *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * Expr_stop(Expr *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * Expr_multiply(Expr *self, PyObject *arg) { MULTIPLY };
-static PyObject * Expr_inplace_multiply(Expr *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * Expr_add(Expr *self, PyObject *arg) { ADD };
-static PyObject * Expr_inplace_add(Expr *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * Expr_sub(Expr *self, PyObject *arg) { SUB };
-static PyObject * Expr_inplace_sub(Expr *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * Expr_div(Expr *self, PyObject *arg) { DIV };
-static PyObject * Expr_inplace_div(Expr *self, PyObject *arg) { INPLACE_DIV };
-
-static PyMemberDef Expr_members[] =
+/* Checked native arithmetic properties. */
+static PyGetSetDef Expr_getset[] =
 {
-    {"server", T_OBJECT_EX, offsetof(Expr, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(Expr, stream), 0, "Stream object."},
-    {"mul", T_OBJECT_EX, offsetof(Expr, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(Expr, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
+    {"mul", (getter)Expr_get_mul, (setter)Expr_set_mul, NULL, NULL},
+    {"add", (getter)Expr_get_add, (setter)Expr_set_add, NULL, NULL},
+    {NULL}
 };
 
+/* Python type metadata for Expr_members. */
+static PyMemberDef Expr_members[] =
+{
+    {"server", T_OBJECT_EX, offsetof(Expr, server), READONLY, "Pyo server."},
+    {"stream", T_OBJECT_EX, offsetof(Expr, stream), READONLY, "Stream object."},
+    {NULL}  /*Sentinel */
+};
+
+/* Python type metadata for Expr_methods. */
 static PyMethodDef Expr_methods[] =
 {
     {"getServer", (PyCFunction)Expr_getServer, METH_NOARGS, "Returns server object."},
@@ -1548,9 +1880,10 @@ static PyMethodDef Expr_methods[] =
     {"setAdd", (PyCFunction)Expr_setAdd, METH_O, "Sets Expr add factor."},
     {"setSub", (PyCFunction)Expr_setSub, METH_O, "Sets inverse add factor."},
     {"setDiv", (PyCFunction)Expr_setDiv, METH_O, "Sets inverse mul factor."},
-    {NULL}  /* Sentinel */
+    {NULL}  /*Sentinel */
 };
 
+/* Python type metadata for ExprType_slots. */
 static PyType_Slot ExprType_slots[] = {
     {Py_tp_dealloc, Expr_dealloc},
     {Py_tp_doc, "Expr objects. Reads one channel from a Exprer."},
@@ -1558,6 +1891,7 @@ static PyType_Slot ExprType_slots[] = {
     {Py_tp_clear, Expr_clear},
     {Py_tp_methods, Expr_methods},
     {Py_tp_members, Expr_members},
+    {Py_tp_getset, Expr_getset},
     {Py_nb_add, Expr_add},
     {Py_nb_subtract, Expr_sub},
     {Py_nb_multiply, Expr_multiply},
@@ -1570,6 +1904,7 @@ static PyType_Slot ExprType_slots[] = {
     {0, NULL}
 };
 
+/* Python type metadata for ExprType_spec. */
 static PyType_Spec ExprType_spec =
 {
     "_pyo.Expr_base",
@@ -1579,8 +1914,8 @@ static PyType_Spec ExprType_spec =
     ExprType_slots
 };
 
-PyTypeObject *
-PyoCreateExprType(PyObject *module)
+PyTypeObject * PyoCreateExprType(PyObject *module)
 {
+
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &ExprType_spec, NULL);
 }

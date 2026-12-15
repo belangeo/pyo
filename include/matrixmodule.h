@@ -23,22 +23,15 @@
 
 #include "Python.h"
 #include "pyomodule.h"
+#include "matrix.h"
 
+/* Owner-retaining Python bridge to a stable native matrix descriptor. */
 typedef struct
 {
     PyObject_HEAD
-    int width;
-    int height;
-    MYFLT **data;
+    asig_matrix *core;
+    PyObject *owner;
 } MatrixStream;
-
-
-#define MAKE_NEW_MATRIXSTREAM(self, type, rt_error) \
-(self) = (MatrixStream *)(type)->tp_alloc((type), 0);   \
-if ((self) == rt_error) { return rt_error; }    \
-\
-(self)->width = (self)->height = 0
-
 
 extern int MatrixStream_getWidth(MatrixStream *self);
 extern int MatrixStream_getHeight(MatrixStream *self);

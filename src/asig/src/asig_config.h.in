@@ -1,0 +1,41 @@
+/*
+ * SPDX-License-Identifier: ISC
+ *
+ * Copyright (c) 2026 Olivier Belanger
+ *
+ * Permission to use, copy, modify, and/or distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/* Build-time availability of optional asig components. */
+#ifndef ASIG_CONFIG_H
+#define ASIG_CONFIG_H
+
+/* One when OSC targets can be built with the discovered liblo development files. */
+#cmakedefine01 ASIG_HAS_OSC
+
+/* One for extended formats through libsndfile; zero still provides WAV I/O. */
+#cmakedefine01 ASIG_HAS_SNDFILE
+
+/* One when the standalone JACK driver can be built with libjack. */
+#cmakedefine01 ASIG_HAS_JACK
+
+/* One when the native PulseAudio driver can be built with libpulse on Linux. */
+#cmakedefine01 ASIG_HAS_PULSEAUDIO
+
+/* One when the portable PortAudio backend can be built. */
+#cmakedefine01 ASIG_HAS_PORTAUDIO
+
+/* One when the portable PortMidi/PortTime backend can be built. */
+#cmakedefine01 ASIG_HAS_PORTMIDI
+
+#endif // ASIG_CONFIG_H

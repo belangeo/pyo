@@ -31,6 +31,17 @@ from ._core import *
 from ._maps import *
 from ._widgets import createGraphWindow
 import weakref
+import math
+import sys
+
+
+def _validate_trigger_seconds(value, positive=False):
+    """Validate scalar controls before constructing any expanded trigger voices."""
+    values = value if isinstance(value, list) else [value]
+    for item in values:
+        if isinstance(item, (int, float)):
+            if not math.isfinite(item) or (positive and item <= 0):
+                raise ValueError("Trigger time must be finite" + (" and positive." if positive else "."))
 
 
 class Trig(PyoObject):
@@ -118,10 +129,15 @@ class Metro(PyoObject):
 
     def __init__(self, time=1, poly=1):
         pyoArgsAssert(self, "OI", time, poly)
+        if poly <= 0:
+            raise ValueError("Metro polyphony must be positive.")
+        _validate_trigger_seconds(time, positive=True)
         PyoObject.__init__(self)
         self._time = time
         self._poly = poly
         time, lmax = convertArgsToLists(time)
+        if lmax > min(sys.maxsize, 2147483647) // poly:
+            raise OverflowError("Metro voice count exceeds the supported range.")
         self._base_objs = [
             Metro_base(wrap(time, i) * poly, (float(j) / poly))
             for i in range(lmax)
@@ -139,9 +155,11 @@ class Metro(PyoObject):
 
         """
         pyoArgsAssert(self, "O", x)
-        self._time = x
+        _validate_trigger_seconds(x, positive=True)
+        original = x
         x, lmax = convertArgsToLists(x)
         [obj.setTime(wrap(x, i) * self._poly) for i, obj in enumerate(self._base_objs)]
+        self._time = original
 
     def out(self, chnl=0, inc=1, dur=0, delay=0):
         return self.play(dur, delay)
@@ -170,6 +188,27 @@ class Metro(PyoObject):
     @time.setter
     def time(self, x):
         self.setTime(x)
+
+
+def _prepare_duration_sequences(sequence):
+    """Copy and validate all duration groups before connecting expanded Seq players."""
+    if not isinstance(sequence, list) or not sequence:
+        raise ValueError("Seq requires a nonempty duration list.")
+    groups = sequence if isinstance(sequence[0], list) else [sequence]
+    prepared = []
+    for group in groups:
+        if not isinstance(group, list) or not group:
+            raise ValueError("Seq requires nonempty duration groups.")
+        values = []
+        for value in group:
+            if isinstance(value, (str, bytes, bytearray)):
+                raise TypeError("Sequence durations must be numbers.")
+            number = float(value)
+            if not math.isfinite(number) or number < 0:
+                raise ValueError("Sequence durations must be finite and nonnegative.")
+            values.append(number)
+        prepared.append(values)
+    return prepared
 
 
 class Seq(PyoObject):
@@ -220,6 +259,11 @@ class Seq(PyoObject):
 
     def __init__(self, time=1, seq=[1], poly=1, onlyonce=False, speed=1):
         pyoArgsAssert(self, "OlIBO", time, seq, poly, onlyonce, speed)
+        if poly < 1:
+            raise ValueError("Seq polyphony must be positive.")
+        prepared = _prepare_duration_sequences(seq)
+        _validate_trigger_seconds(time, positive=True)
+        _validate_trigger_seconds(speed)
         PyoObject.__init__(self)
         self._time = time
         self._seq = seq
@@ -229,13 +273,13 @@ class Seq(PyoObject):
         time, speed, lmax = convertArgsToLists(time, speed)
         if type(seq[0]) != list:
             self._base_players = [
-                Seqer_base(wrap(time, i), seq, poly, onlyonce, wrap(speed, i)) for i in range(lmax)
+                Seqer_base(wrap(time, i), prepared[0], poly, onlyonce, wrap(speed, i)) for i in range(lmax)
             ]
         else:
             seqlen = len(seq)
             lmax = max(seqlen, lmax)
             self._base_players = [
-                Seqer_base(wrap(time, i), wrap(seq, i), poly, onlyonce, wrap(speed, i))
+                Seqer_base(wrap(time, i), wrap(prepared, i), poly, onlyonce, wrap(speed, i))
                 for i in range(lmax)
             ]
         self._base_objs = [
@@ -253,9 +297,11 @@ class Seq(PyoObject):
 
         """
         pyoArgsAssert(self, "O", x)
-        self._time = x
+        requested = x
+        _validate_trigger_seconds(x, positive=True)
         x, lmax = convertArgsToLists(x)
         [obj.setTime(wrap(x, i)) for i, obj in enumerate(self._base_players)]
+        self._time = requested
 
     def setSpeed(self, x):
         """
@@ -268,9 +314,11 @@ class Seq(PyoObject):
 
         """
         pyoArgsAssert(self, "O", x)
-        self._speed = x
+        requested = x
+        _validate_trigger_seconds(x)
         x, lmax = convertArgsToLists(x)
         [obj.setSpeed(wrap(x, i)) for i, obj in enumerate(self._base_players)]
+        self._speed = requested
 
     def setSeq(self, x):
         """
@@ -279,15 +327,14 @@ class Seq(PyoObject):
         :Args:
 
             x: list of floats
-                New `seq` attribute.
+                New `seq` attribute, copied when setSeq is called and applied at a
+                cycle boundary. Call setSeq again after editing the source list.
 
         """
         pyoArgsAssert(self, "l", x)
+        prepared = _prepare_duration_sequences(x)
+        [obj.setSeq(wrap(prepared, i)) for i, obj in enumerate(self._base_players)]
         self._seq = x
-        if type(x[0]) != list:
-            [obj.setSeq(x) for i, obj in enumerate(self._base_players)]
-        else:
-            [obj.setSeq(wrap(x, i)) for i, obj in enumerate(self._base_players)]
 
     def setOnlyonce(self, x):
         """
@@ -400,6 +447,8 @@ class Cloud(PyoObject):
 
     def __init__(self, density=10, poly=1):
         pyoArgsAssert(self, "OI", density, poly)
+        if poly < 1:
+            raise ValueError("Cloud polyphony must be positive.")
         PyoObject.__init__(self)
         self._density = density
         self._poly = poly
@@ -420,9 +469,10 @@ class Cloud(PyoObject):
 
         """
         pyoArgsAssert(self, "O", x)
-        self._density = x
+        requested = x
         x, lmax = convertArgsToLists(x)
         [obj.setDensity(wrap(x, i)) for i, obj in enumerate(self._base_players)]
+        self._density = requested
 
     def out(self, chnl=0, inc=1, dur=0, delay=0):
         return self.play(dur, delay)
@@ -525,6 +575,12 @@ class Beat(PyoObject):
 
     def __init__(self, time=0.125, taps=16, w1=80, w2=50, w3=30, poly=1, onlyonce=False):
         pyoArgsAssert(self, "OinnnIB", time, taps, w1, w2, w3, poly, onlyonce)
+        if poly < 1:
+            raise ValueError("Beat polyphony must be positive.")
+        _validate_trigger_seconds(time, positive=True)
+        tap_values = taps if isinstance(taps, list) else [taps]
+        if any(value < 1 or value > 64 for value in tap_values):
+            raise ValueError("Beat taps must be between 1 and 64.")
         PyoObject.__init__(self)
         self._tap_dummy = []
         self._amp_dummy = []
@@ -708,9 +764,11 @@ class Beat(PyoObject):
 
         """
         pyoArgsAssert(self, "O", x)
-        self._time = x
+        requested = x
+        _validate_trigger_seconds(x, positive=True)
         x, lmax = convertArgsToLists(x)
         [obj.setTime(wrap(x, i)) for i, obj in enumerate(self._base_players)]
+        self._time = requested
 
     def setTaps(self, x):
         """
@@ -723,9 +781,10 @@ class Beat(PyoObject):
 
         """
         pyoArgsAssert(self, "I", x)
-        self._taps = x
+        requested = x
         x, lmax = convertArgsToLists(x)
         [obj.setTaps(wrap(x, i)) for i, obj in enumerate(self._base_players)]
+        self._taps = requested
 
     def setW1(self, x):
         """
@@ -1505,6 +1564,7 @@ class TrigEnv(PyoObject):
 
     def __init__(self, input, table, dur=1, interp=2, mul=1, add=0):
         pyoArgsAssert(self, "otOiOO", input, table, dur, interp, mul, add)
+        _validate_trigger_seconds(dur)
         PyoObject.__init__(self, mul, add)
         self._input = input
         self._table = table
@@ -1541,8 +1601,8 @@ class TrigEnv(PyoObject):
 
         """
         pyoArgsAssert(self, "oN", x, fadetime)
-        self._input = x
         self._in_fader.setInput(x, fadetime)
+        self._input = x
 
     def setTable(self, x):
         """
@@ -1555,9 +1615,10 @@ class TrigEnv(PyoObject):
 
         """
         pyoArgsAssert(self, "t", x)
-        self._table = x
+        original = x
         x, lmax = convertArgsToLists(x)
         [obj.setTable(wrap(x, i)) for i, obj in enumerate(self._base_objs)]
+        self._table = original
 
     def setDur(self, x):
         """
@@ -1570,9 +1631,11 @@ class TrigEnv(PyoObject):
 
         """
         pyoArgsAssert(self, "O", x)
-        self._dur = x
+        _validate_trigger_seconds(x)
+        original = x
         x, lmax = convertArgsToLists(x)
         [obj.setDur(wrap(x, i)) for i, obj in enumerate(self._base_objs)]
+        self._dur = original
 
     def setInterp(self, x):
         """
@@ -1585,9 +1648,10 @@ class TrigEnv(PyoObject):
 
         """
         pyoArgsAssert(self, "i", x)
-        self._interp = x
+        original = x
         x, lmax = convertArgsToLists(x)
         [obj.setInterp(wrap(x, i)) for i, obj in enumerate(self._base_objs)]
+        self._interp = original
 
     def ctrl(self, map_list=None, title=None, wxnoserver=False):
         self._map_list = [SLMap(0.01, 10.0, "lin", "dur", self._dur), SLMapMul(self._mul)]
@@ -2733,6 +2797,18 @@ class Counter(PyoObject):
         self.setDir(x)
 
 
+def _select_validate_value(value):
+    """Validate every target before constructing or changing any channel."""
+    values = value if type(value) is list else [value]
+    if not values:
+        raise ValueError("Select value list must not be empty.")
+    for item in values:
+        if type(item) is not int:
+            raise TypeError("Select targets must be integers.")
+        if not -(1 << 63) <= item < (1 << 63):
+            raise OverflowError("Select targets must fit a signed 64-bit integer.")
+
+
 class Select(PyoObject):
     """
     Sends trigger on matching integer values.
@@ -2773,6 +2849,7 @@ class Select(PyoObject):
 
     def __init__(self, input, value=0, mul=1, add=0):
         pyoArgsAssert(self, "oiOO", input, value, mul, add)
+        _select_validate_value(value)
         PyoObject.__init__(self, mul, add)
         self._input = input
         self._value = value
@@ -2814,6 +2891,7 @@ class Select(PyoObject):
 
         """
         pyoArgsAssert(self, "i", x)
+        _select_validate_value(x)
         self._value = x
         x, lmax = convertArgsToLists(x)
         [obj.setValue(wrap(x, i)) for i, obj in enumerate(self._base_objs)]
@@ -4109,6 +4187,14 @@ class TrigBurst(PyoObject):
 
     def __init__(self, input, time=0.25, count=10, expand=1.0, ampfade=1.0, poly=1):
         pyoArgsAssert(self, "oOinnI", input, time, count, expand, ampfade, poly)
+        if poly < 1:
+            raise ValueError("TrigBurst polyphony must be positive.")
+        count_values = count if isinstance(count, list) else [count]
+        if any(value < 1 for value in count_values):
+            raise ValueError("TrigBurst count must be positive at construction.")
+        _validate_trigger_seconds(time)
+        _validate_trigger_seconds(expand)
+        _validate_trigger_seconds(ampfade)
         PyoObject.__init__(self)
         self._tap_dummy = []
         self._amp_dummy = []

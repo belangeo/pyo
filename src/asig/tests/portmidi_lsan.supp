@@ -1,0 +1,5 @@
+# Some PortMidi SDKs leak device-name copies even after Pm_Initialize()/Pm_Terminate().
+# Limit suppression to these vendor allocations in the optional real-device integration test.
+# Backend lifecycle tests use simulated vendor calls and retain full leak checking.
+leak:pm_add_device
+leak:pm_strdup

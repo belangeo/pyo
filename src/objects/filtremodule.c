@@ -18,11482 +18,11044 @@
  * License along with pyo.  If not, see <http://www.gnu.org/licenses/>.   *
  *************************************************************************/
 
-#include <Python.h>
-#include "structmember.h"
-#include <math.h>
+#include "asigmodule.h"
 #include "pyomodule.h"
-#include "streammodule.h"
 #include "servermodule.h"
 #include "dummymodule.h"
+#include "structmember.h"
 
-static const MYFLT HALF_COS_ARRAY[513] = {1.0, 0.99998110153278696, 0.99992440684545181, 0.99982991808087995, 0.99969763881045715, 0.99952757403393411, 0.99931973017923825, 0.99907411510222999, 0.99879073808640628, 0.99846960984254973, 0.99811074250832332, 0.99771414964781235, 0.99727984625101107, 0.99680784873325645, 0.99629817493460782, 0.99575084411917214, 0.99516587697437664, 0.99454329561018584, 0.99388312355826691, 0.9931853857710996, 0.99245010862103322, 0.99167731989928998, 0.99086704881491472, 0.99001932599367026, 0.98913418347688054, 0.98821165472021921, 0.9872517745924454, 0.98625457937408512, 0.98522010675606064, 0.98414839583826585, 0.98303948712808786, 0.98189342253887657, 0.98071024538836005, 0.97949000039700762, 0.97823273368633901, 0.9769384927771817, 0.97560732658787452, 0.97423928543241856, 0.97283442101857576, 0.97139278644591409, 0.96991443620380113, 0.96839942616934394, 0.96684781360527761, 0.96525965715780015, 0.96363501685435693, 0.96197395410137099, 0.96027653168192206, 0.95854281375337425, 0.95677286584495025, 0.95496675485525528, 0.95312454904974775, 0.95124631805815985, 0.94933213287186513, 0.94738206584119555, 0.94539619067270686, 0.9433745824263926, 0.94131731751284708, 0.9392244736903772, 0.93709613006206383, 0.9349323670727715, 0.93273326650610799, 0.93049891148133324, 0.92822938645021758, 0.92592477719384991, 0.92358517081939495, 0.92121065575680161, 0.91880132175545981, 0.91635725988080907, 0.91387856251089561, 0.91136532333288145, 0.90881763733950294, 0.9062356008254806, 0.90361931138387919, 0.90096886790241915, 0.89828437055973898, 0.89556592082160869, 0.89281362143709486, 0.89002757643467667, 0.88720789111831455, 0.8843546720634694, 0.88146802711307481, 0.87854806537346075, 0.87559489721022943, 0.8726086342440843, 0.86958938934661101, 0.86653727663601088, 0.86345241147278784, 0.86033491045538835, 0.85718489141579368, 0.85400247341506719, 0.8507877767388532, 0.84754092289283123, 0.8442620345981231, 0.84095123578665476, 0.8376086515964718, 0.83423440836700968, 0.83082863363431847, 0.82739145612624232, 0.82392300575755428, 0.82042341362504534, 0.81689281200256991, 0.81333133433604599, 0.80973911523841147, 0.80611629048453592, 0.80246299700608914, 0.79877937288636502, 0.7950655573550629, 0.79132169078302494, 0.78754791467693042, 0.78374437167394739, 0.77991120553634141, 0.77604856114604148, 0.77215658449916424, 0.76823542270049605, 0.76428522395793219, 0.7603061375768756, 0.75629831395459302, 0.75226190457453135, 0.74819706200059122, 0.7441039398713607, 0.73998269289430851, 0.73583347683993672, 0.73165644853589207, 0.72745176586103977, 0.72321958773949491, 0.71896007413461649, 0.71467338604296105, 0.71035968548819706, 0.70601913551498185, 0.70165190018279788, 0.69725814455975277, 0.69283803471633953, 0.68839173771916018, 0.68391942162461061, 0.6794212554725293, 0.67489740927980701, 0.67034805403396192, 0.66577336168667567, 0.66117350514729512, 0.65654865827629605, 0.65189899587871258, 0.64722469369752944, 0.6425259284070397, 0.63780287760616672, 0.63305571981175202, 0.62828463445180749, 0.62348980185873359, 0.61867140326250347, 0.61382962078381298, 0.60896463742719675, 0.60407663707411186, 0.59916580447598711, 0.59423232524724023, 0.58927638585826192, 0.58429817362836856, 0.57929787671872113, 0.57427568412521424, 0.56923178567133192, 0.56416637200097319, 0.55907963457124654, 0.55397176564523298, 0.5488429582847193, 0.5436934063429012, 0.53852330445705543, 0.53333284804118442, 0.52812223327862839, 0.52289165711465235, 0.51764131724900009, 0.51237141212842374, 0.50708214093918114, 0.50177370359950879, 0.49644630075206486, 0.49110013375634509, 0.48573540468107329, 0.48035231629656205, 0.47495107206705045, 0.46953187614301212, 0.46409493335344021, 0.45864044919810504, 0.45316862983978612, 0.44767968209648135, 0.44217381343358825, 0.43665123195606403, 0.43111214640055828, 0.42555676612752463, 0.41998530111330729, 0.41439796194220363, 0.40879495979850627, 0.40317650645851943, 0.39754281428255606, 0.3918940962069094, 0.38623056573580644, 0.38055243693333718, 0.3748599244153632, 0.36915324334140731, 0.36343260940651945, 0.35769823883312568, 0.35195034836285416, 0.34618915524834432, 0.34041487724503472, 0.33462773260293199, 0.32882794005836308, 0.32301571882570607, 0.31719128858910622, 0.31135486949417079, 0.30550668213964982, 0.29964694756909749, 0.29377588726251663, 0.28789372312798917, 0.28200067749328667, 0.27609697309746906, 0.27018283308246382, 0.26425848098463345, 0.25832414072632598, 0.25238003660741054, 0.24642639329680122, 0.24046343582396335, 0.23449138957040974, 0.22851048026118126, 0.22252093395631445, 0.21652297704229864, 0.21051683622351761, 0.20450273851368242, 0.19848091122724945, 0.19245158197082995, 0.18641497863458675, 0.1803713293836198, 0.17432086264934399, 0.16826380712085329, 0.16220039173627876, 0.15613084567413366, 0.1500553983446527, 0.14397427938112045, 0.13788771863119115, 0.13179594614820278, 0.12569919218247999, 0.11959768717263308, 0.11349166173684638, 0.10738134666416307, 0.10126697290576155, 0.095148771566225324, 0.089026973894809708, 0.082901811276699419, 0.076773515224264705, 0.070642317368309157, 0.064508449449316344, 0.058372143308689985, 0.052233630879990445, 0.046093144180169916, 0.039950915300801082, 0.033807176399306589, 0.027662159690182372, 0.021516097436222258, 0.01536922193973846, 0.0092217655337806046, 0.0030739605733557966, -0.0030739605733554522, -0.0092217655337804832, -0.015369221939738116, -0.021516097436222133, -0.027662159690182025, -0.033807176399306464, -0.039950915300800735, -0.046093144180169791, -0.052233630879990098, -0.05837214330868986, -0.064508449449316232, -0.07064231736830906, -0.076773515224264371, -0.082901811276699308, -0.089026973894809375, -0.095148771566225213, -0.10126697290576121, -0.10738134666416296, -0.11349166173684605, -0.11959768717263299, -0.12569919218247966, -0.13179594614820267, -0.13788771863119104, -0.14397427938112034, -0.15005539834465259, -0.15613084567413354, -0.16220039173627843, -0.16826380712085318, -0.17432086264934366, -0.18037132938361969, -0.18641497863458642, -0.19245158197082984, -0.19848091122724912, -0.20450273851368231, -0.21051683622351727, -0.21652297704229853, -0.22252093395631434, -0.22851048026118118, -0.23449138957040966, -0.24046343582396323, -0.24642639329680088, -0.25238003660741043, -0.25832414072632565, -0.26425848098463334, -0.27018283308246349, -0.27609697309746895, -0.28200067749328633, -0.28789372312798905, -0.2937758872625163, -0.29964694756909738, -0.30550668213964971, -0.31135486949417068, -0.31719128858910589, -0.32301571882570601, -0.32882794005836274, -0.33462773260293188, -0.34041487724503444, -0.3461891552483442, -0.35195034836285388, -0.35769823883312557, -0.36343260940651911, -0.3691532433414072, -0.37485992441536287, -0.38055243693333707, -0.38623056573580633, -0.39189409620690935, -0.39754281428255578, -0.40317650645851938, -0.408794959798506, -0.41439796194220352, -0.41998530111330723, -0.42555676612752458, -0.43111214640055795, -0.43665123195606392, -0.44217381343358819, -0.44767968209648107, -0.45316862983978584, -0.45864044919810493, -0.46409493335344015, -0.46953187614301223, -0.47495107206704995, -0.48035231629656183, -0.4857354046810729, -0.49110013375634509, -0.4964463007520647, -0.50177370359950857, -0.5070821409391808, -0.51237141212842352, -0.51764131724899998, -0.52289165711465191, -0.52812223327862795, -0.53333284804118419, -0.53852330445705532, -0.5436934063429012, -0.54884295828471885, -0.55397176564523276, -0.55907963457124621, -0.56416637200097308, -0.5692317856713317, -0.57427568412521401, -0.57929787671872079, -0.58429817362836844, -0.5892763858582617, -0.5942323252472399, -0.59916580447598666, -0.60407663707411174, -0.60896463742719653, -0.61382962078381298, -0.61867140326250303, -0.62348980185873337, -0.62828463445180716, -0.6330557198117519, -0.6378028776061665, -0.64252592840703937, -0.64722469369752911, -0.65189899587871247, -0.65654865827629583, -0.66117350514729478, -0.66577336168667522, -0.67034805403396169, -0.67489740927980679, -0.6794212554725293, -0.68391942162461028, -0.68839173771915996, -0.6928380347163392, -0.69725814455975266, -0.70165190018279777, -0.70601913551498163, -0.71035968548819683, -0.71467338604296105, -0.71896007413461638, -0.72321958773949468, -0.72745176586103955, -0.73165644853589207, -0.73583347683993661, -0.73998269289430874, -0.74410393987136036, -0.74819706200059111, -0.75226190457453113, -0.75629831395459302, -0.76030613757687548, -0.76428522395793208, -0.76823542270049594, -0.77215658449916424, -0.77604856114604126, -0.77991120553634119, -0.78374437167394717, -0.78754791467693031, -0.79132169078302472, -0.7950655573550629, -0.79877937288636469, -0.80246299700608903, -0.80611629048453581, -0.80973911523841147, -0.81333133433604599, -0.8168928120025698, -0.82042341362504512, -0.82392300575755417, -0.82739145612624221, -0.83082863363431825, -0.83423440836700946, -0.8376086515964718, -0.84095123578665465, -0.8442620345981231, -0.84754092289283089, -0.85078777673885309, -0.85400247341506696, -0.85718489141579368, -0.86033491045538824, -0.86345241147278773, -0.86653727663601066, -0.86958938934661101, -0.87260863424408419, -0.87559489721022921, -0.87854806537346053, -0.88146802711307481, -0.88435467206346929, -0.88720789111831455, -0.89002757643467667, -0.89281362143709475, -0.89556592082160857, -0.89828437055973898, -0.90096886790241903, -0.90361931138387908, -0.90623560082548038, -0.90881763733950294, -0.91136532333288134, -0.9138785625108955, -0.91635725988080885, -0.91880132175545981, -0.92121065575680139, -0.92358517081939495, -0.9259247771938498, -0.92822938645021758, -0.93049891148133312, -0.93273326650610799, -0.9349323670727715, -0.93709613006206383, -0.93922447369037709, -0.94131731751284708, -0.9433745824263926, -0.94539619067270697, -0.94738206584119544, -0.94933213287186502, -0.95124631805815973, -0.95312454904974775, -0.95496675485525517, -0.95677286584495025, -0.95854281375337413, -0.96027653168192206, -0.96197395410137099, -0.96363501685435693, -0.96525965715780004, -0.9668478136052775, -0.96839942616934394, -0.96991443620380113, -0.97139278644591398, -0.97283442101857565, -0.97423928543241844, -0.97560732658787452, -0.9769384927771817, -0.9782327336863389, -0.97949000039700751, -0.98071024538836005, -0.98189342253887657, -0.98303948712808775, -0.98414839583826574, -0.98522010675606064, -0.98625457937408501, -0.9872517745924454, -0.98821165472021921, -0.98913418347688054, -0.99001932599367015, -0.99086704881491472, -0.99167731989928998, -0.99245010862103311, -0.99318538577109949, -0.99388312355826691, -0.99454329561018584, -0.99516587697437653, -0.99575084411917214, -0.99629817493460782, -0.99680784873325645, -0.99727984625101107, -0.99771414964781235, -0.99811074250832332, -0.99846960984254973, -0.99879073808640628, -0.99907411510222999, -0.99931973017923825, -0.99952757403393411, -0.99969763881045715, -0.99982991808087995, -0.99992440684545181, -0.99998110153278685, -1.0, -1.0};
+#include <limits.h>
 
+/* Translate native configuration/connection failures into binding exceptions. */
+static int filter_error(asig_status status)
+{
+    if (status == ASIG_OK)
+    {
+        return 0;
+    }
+
+    if (status == ASIG_OUT_OF_MEMORY)
+    {
+        PyErr_NoMemory();
+    }
+    else
+    {
+        PyErr_SetString(PyExc_ValueError, "Invalid filter configuration or connection.");
+    }
+
+    return -1;
+}
+
+/* Convert integer configuration without silently narrowing Python integers. */
+static int filter_int(PyObject *value, int *result)
+{
+    long long number = PyLong_AsLongLong(value);
+    if (PyErr_Occurred())
+    {
+        return -1;
+    }
+
+    if (number < INT_MIN || number > INT_MAX)
+    {
+        PyErr_SetString(PyExc_ValueError, "Filter integer is outside the native range.");
+
+        return -1;
+    }
+
+    *result = (int)number;
+
+    return 0;
+}
+
+/* Prepare a retained audio source without changing the receiving native connection. */
+static int filter_input(AsigParameter *reference, PyObject *object, int frames)
+{
+    reference->stream = Asig_GetStream(object, frames);
+    if (!reference->stream)
+    {
+        return -1;
+    }
+
+    reference->object = Py_NewRef(object);
+
+    return 0;
+}
+
+/* Python source owners and concrete native Biquad state. */
 typedef struct
 {
-    pyo_audio_HEAD
-    PyObject *input;
-    Stream *input_stream;
-    PyObject *freq;
-    Stream *freq_stream;
-    PyObject *q;
-    Stream *q_stream;
-    void (*coeffs_func_ptr)(void *);
-    int init;
-    int modebuffer[4]; // need at least 2 slots for mul & add
-    int filtertype;
-    MYFLT nyquist;
-    MYFLT twoPiOverSr;
-    // sample memories
-    MYFLT x1;
-    MYFLT x2;
-    MYFLT y1;
-    MYFLT y2;
-    // variables
-    MYFLT c;
-    MYFLT w0;
-    MYFLT alpha;
-    // coefficients
-    MYFLT b0;
-    MYFLT b1;
-    MYFLT b2;
-    MYFLT a0;
-    MYFLT a1;
-    MYFLT a2;
+    asig_audio_HEAD
+    AsigParameter input;
+    AsigParameter freq;
+    AsigParameter q;
+    asig_biquad dsp;
 } Biquad;
 
-static void
-Biquad_compute_coeffs_lp(Biquad *self)
+static void Biquad_compute(Biquad *self)
 {
-    self->b0 = self->b2 = (1 - self->c) / 2;
-    self->b1 = 1 - self->c;
-    self->a0 = 1.0 / (1 + self->alpha);
-    self->a1 = -2 * self->c;
-    self->a2 = 1 - self->alpha;
+    asig_biquad_process(&self->dsp);
 }
 
-static void
-Biquad_compute_coeffs_hp(Biquad *self)
+static int Biquad_traverse(Biquad *self, visitproc visit, void *arg)
 {
-    self->b0 = (1 + self->c) / 2;
-    self->b1 = -(1 + self->c);
-    self->b2 = self->b0;
-    self->a0 = 1.0 / (1 + self->alpha);
-    self->a1 = -2 * self->c;
-    self->a2 = 1 - self->alpha;
-}
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
+    Py_VISIT(self->input.object);
+    Py_VISIT(self->input.stream);
+    Py_VISIT(self->freq.object);
+    Py_VISIT(self->freq.stream);
+    Py_VISIT(self->q.object);
+    Py_VISIT(self->q.stream);
 
-static void
-Biquad_compute_coeffs_bp(Biquad *self)
-{
-    self->b0 = self->alpha;
-    self->b1 = 0;
-    self->b2 = -self->alpha;
-    self->a0 = 1.0 / (1 + self->alpha);
-    self->a1 = -2 * self->c;
-    self->a2 = 1 - self->alpha;
-}
-
-static void
-Biquad_compute_coeffs_bs(Biquad *self)
-{
-    self->b0 = 1;
-    self->b1 = self->a1 = -2 * self->c;
-    self->b2 = 1;
-    self->a0 = 1.0 / (1 + self->alpha);
-    self->a2 = 1 - self->alpha;
-}
-
-static void
-Biquad_compute_coeffs_ap(Biquad *self)
-{
-    self->b0 = self->a2 = 1 - self->alpha;
-    self->b1 = self->a1 = -2 * self->c;
-    self->b2 = 1 + self->alpha;
-    self->a0 = 1.0 / (1 + self->alpha);
-}
-
-static void
-Biquad_compute_variables(Biquad *self, MYFLT freq, MYFLT q)
-{
-    if (freq <= 1)
-        freq = 1;
-    else if (freq >= self->nyquist)
-        freq = self->nyquist;
-
-    if (q < 0.1)
-        q = 0.1;
-
-    self->w0 = freq * self->twoPiOverSr;
-    self->c = MYCOS(self->w0);
-    self->alpha = MYSIN(self->w0) / (2 * q);
-    (*self->coeffs_func_ptr)(self);
-}
-
-static void
-Biquad_filters_ii(Biquad *self)
-{
-    MYFLT val;
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    if (self->init == 1)
-    {
-        self->x1 = self->x2 = self->y1 = self->y2 = in[0];
-        self->init = 0;
-    }
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        val = ( (self->b0 * in[i]) + (self->b1 * self->x1) + (self->b2 * self->x2) - (self->a1 * self->y1) - (self->a2 * self->y2) ) * self->a0;
-        self->y2 = self->y1;
-        self->data[i] = self->y1 = val;
-        self->x2 = self->x1;
-        self->x1 = in[i];
-    }
-}
-
-static void
-Biquad_filters_ai(Biquad *self)
-{
-    MYFLT val, q;
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    if (self->init == 1)
-    {
-        self->x1 = self->x2 = self->y1 = self->y2 = in[0];
-        self->init = 0;
-    }
-
-    MYFLT *fr = Stream_getData((Stream *)self->freq_stream);
-    q = PyFloat_AS_DOUBLE(self->q);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        Biquad_compute_variables(self, fr[i], q);
-        val = ( (self->b0 * in[i]) + (self->b1 * self->x1) + (self->b2 * self->x2) - (self->a1 * self->y1) - (self->a2 * self->y2) ) * self->a0;
-        self->y2 = self->y1;
-        self->data[i] = self->y1 = val;
-        self->x2 = self->x1;
-        self->x1 = in[i];
-    }
-}
-
-static void
-Biquad_filters_ia(Biquad *self)
-{
-    MYFLT val, fr;
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    if (self->init == 1)
-    {
-        self->x1 = self->x2 = self->y1 = self->y2 = in[0];
-        self->init = 0;
-    }
-
-    fr = PyFloat_AS_DOUBLE(self->freq);
-    MYFLT *q = Stream_getData((Stream *)self->q_stream);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        Biquad_compute_variables(self, fr, q[i]);
-        val = ( (self->b0 * in[i]) + (self->b1 * self->x1) + (self->b2 * self->x2) - (self->a1 * self->y1) - (self->a2 * self->y2) ) * self->a0;
-        self->y2 = self->y1;
-        self->data[i] = self->y1 = val;
-        self->x2 = self->x1;
-        self->x1 = in[i];
-    }
-}
-
-static void
-Biquad_filters_aa(Biquad *self)
-{
-    MYFLT val;
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    if (self->init == 1)
-    {
-        self->x1 = self->x2 = self->y1 = self->y2 = in[0];
-        self->init = 0;
-    }
-
-    MYFLT *fr = Stream_getData((Stream *)self->freq_stream);
-    MYFLT *q = Stream_getData((Stream *)self->q_stream);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        Biquad_compute_variables(self, fr[i], q[i]);
-        val = ( (self->b0 * in[i]) + (self->b1 * self->x1) + (self->b2 * self->x2) - (self->a1 * self->y1) - (self->a2 * self->y2) ) * self->a0;
-        self->y2 = self->y1;
-        self->data[i] = self->y1 = val;
-        self->x2 = self->x1;
-        self->x1 = in[i];
-    }
-}
-
-static void Biquad_postprocessing_ii(Biquad *self) { POST_PROCESSING_II };
-static void Biquad_postprocessing_ai(Biquad *self) { POST_PROCESSING_AI };
-static void Biquad_postprocessing_ia(Biquad *self) { POST_PROCESSING_IA };
-static void Biquad_postprocessing_aa(Biquad *self) { POST_PROCESSING_AA };
-static void Biquad_postprocessing_ireva(Biquad *self) { POST_PROCESSING_IREVA };
-static void Biquad_postprocessing_areva(Biquad *self) { POST_PROCESSING_AREVA };
-static void Biquad_postprocessing_revai(Biquad *self) { POST_PROCESSING_REVAI };
-static void Biquad_postprocessing_revaa(Biquad *self) { POST_PROCESSING_REVAA };
-static void Biquad_postprocessing_revareva(Biquad *self) { POST_PROCESSING_REVAREVA };
-
-static void
-Biquad_setProcMode(Biquad *self)
-{
-    int procmode, muladdmode;
-    procmode = self->modebuffer[2] + self->modebuffer[3] * 10;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
-
-    switch (self->filtertype)
-    {
-        case 0:
-            self->coeffs_func_ptr = PYO_AUDIO_CALLBACK(Biquad_compute_coeffs_lp);
-            break;
-
-        case 1:
-            self->coeffs_func_ptr = PYO_AUDIO_CALLBACK(Biquad_compute_coeffs_hp);
-            break;
-
-        case 2:
-            self->coeffs_func_ptr = PYO_AUDIO_CALLBACK(Biquad_compute_coeffs_bp);
-            break;
-
-        case 3:
-            self->coeffs_func_ptr = PYO_AUDIO_CALLBACK(Biquad_compute_coeffs_bs);
-            break;
-
-        case 4:
-            self->coeffs_func_ptr = PYO_AUDIO_CALLBACK(Biquad_compute_coeffs_ap);
-            break;
-    }
-
-    switch (procmode)
-    {
-        case 0:
-            Biquad_compute_variables(self, PyFloat_AS_DOUBLE(self->freq), PyFloat_AS_DOUBLE(self->q));
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Biquad_filters_ii);
-            break;
-
-        case 1:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Biquad_filters_ai);
-            break;
-
-        case 10:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Biquad_filters_ia);
-            break;
-
-        case 11:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Biquad_filters_aa);
-            break;
-    }
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Biquad_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Biquad_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Biquad_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Biquad_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Biquad_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Biquad_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Biquad_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Biquad_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Biquad_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-Biquad_compute_next_data_frame(Biquad *self)
-{
-    (*self->proc_func_ptr)(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-Biquad_traverse(Biquad *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->input);
-    Py_VISIT(self->freq);
-    Py_VISIT(self->q);
     return 0;
 }
 
-static int
-Biquad_clear(Biquad *self)
+static int Biquad_clear(Biquad *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->input);
-    Py_CLEAR(self->freq);
-    Py_CLEAR(self->q);
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_biquad_destroy(&self->dsp);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Asig_ClearParameter(&self->input);
+    Asig_ClearParameter(&self->freq);
+    Asig_ClearParameter(&self->q);
+    Py_CLEAR(self->server);
+
     return 0;
 }
 
-static void
-Biquad_dealloc(Biquad* self)
+static void Biquad_dealloc(Biquad *self)
 {
-    pyo_DEALLOC
+    pyo_GC_UNTRACK(self);
     Biquad_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-Biquad_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject *Biquad_getServer(Biquad *self)
 {
-    int i;
-    PyObject *inputtmp, *input_streamtmp, *freqtmp = NULL, *qtmp = NULL, *multmp = NULL, *addtmp = NULL;
-    Biquad *self;
-    self = (Biquad *)type->tp_alloc(type, 0);
-    if (self == NULL)
-        return NULL;
-
-    self->freq = PyFloat_FromDouble(1000);
-    self->q = PyFloat_FromDouble(1);
-    self->filtertype = 0;
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
-    self->modebuffer[2] = 0;
-    self->modebuffer[3] = 0;
-    self->init = 1;
-
-    INIT_OBJECT_COMMON
-
-    self->nyquist = (MYFLT)self->sr * 0.49;
-    self->twoPiOverSr = TWOPI / (MYFLT)self->sr;
-
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Biquad_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(Biquad_setProcMode);
-
-    static char *kwlist[] = {"input", "freq", "q", "type", "mul", "add", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "O|OOiOO", kwlist, &inputtmp, &freqtmp, &qtmp, &self->filtertype, &multmp, &addtmp)) {
-        Py_DECREF(self);
-        return NULL;
-    }
-
-    INIT_INPUT_STREAM
-
-    if (freqtmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFreq", freqtmp);
-    }
-
-    if (qtmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setQ", qtmp);
-    }
-
-    if (multmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
-    }
-
-    if (addtmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
-    }
-
-    PYO_ADD_STREAM_OR_RETURN_NULL(self);
-
-    (*self->mode_func_ptr)(self);
-
-    return (PyObject *)self;
+    GET_SERVER
 }
 
-static PyObject * Biquad_getServer(Biquad* self) { GET_SERVER };
-static PyObject * Biquad_getStream(Biquad* self) { GET_STREAM };
-static PyObject * Biquad_setMul(Biquad *self, PyObject *arg) { SET_MUL };
-static PyObject * Biquad_setAdd(Biquad *self, PyObject *arg) { SET_ADD };
-static PyObject * Biquad_setSub(Biquad *self, PyObject *arg) { SET_SUB };
-static PyObject * Biquad_setDiv(Biquad *self, PyObject *arg) { SET_DIV };
-
-static PyObject * Biquad_play(Biquad *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * Biquad_out(Biquad *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * Biquad_stop(Biquad *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * Biquad_multiply(Biquad *self, PyObject *arg) { MULTIPLY };
-static PyObject * Biquad_inplace_multiply(Biquad *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * Biquad_add(Biquad *self, PyObject *arg) { ADD };
-static PyObject * Biquad_inplace_add(Biquad *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * Biquad_sub(Biquad *self, PyObject *arg) { SUB };
-static PyObject * Biquad_inplace_sub(Biquad *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * Biquad_div(Biquad *self, PyObject *arg) { DIV };
-static PyObject * Biquad_inplace_div(Biquad *self, PyObject *arg) { INPLACE_DIV };
-
-static PyObject * Biquad_setFreq(Biquad *self, PyObject *arg) { SET_PARAM(self->freq, self->freq_stream, 2); }
-static PyObject * Biquad_setQ(Biquad *self, PyObject *arg) { SET_PARAM(self->q, self->q_stream, 3); }
-
-static PyObject *
-Biquad_setType(Biquad *self, PyObject *arg)
+static PyObject *Biquad_getStream(Biquad *self)
 {
-    ASSERT_ARG_NOT_NULL
+    GET_STREAM
+}
 
-    if (PyLong_Check(arg))
+static PyObject *Biquad_play(Biquad *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 0);
+}
+
+static PyObject *Biquad_stop(Biquad *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Stop(&self->dsp.base, args, kwds);
+}
+
+static PyObject *Biquad_setMul(Biquad *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *Biquad_setAdd(Biquad *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *Biquad_setDiv(Biquad *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *Biquad_setSub(Biquad *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *Biquad_multiply(Biquad *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject *Biquad_add(Biquad *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject *Biquad_sub(Biquad *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject *Biquad_div(Biquad *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject *Biquad_inplace_multiply(Biquad *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject *Biquad_inplace_add(Biquad *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject *Biquad_inplace_sub(Biquad *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject *Biquad_inplace_div(Biquad *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject *Biquad_get_mul(Biquad *self, void *closure)
+{
+    (void)closure;
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int Biquad_set_mul(Biquad *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
     {
-        self->filtertype = PyLong_AsLong(arg);
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
     }
 
-    (*self->mode_func_ptr)(self);
+    PyObject *result = Biquad_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+    return 0;
+}
+
+static PyObject *Biquad_get_add(Biquad *self, void *closure)
+{
+    (void)closure;
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int Biquad_set_add(Biquad *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = Biquad_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+    return 0;
+}
+
+static PyObject *Biquad_out(Biquad *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 1);
+}
+
+static void Biquad_apply_freq(void *object, double value, const asig_stream *source)
+{
+    filter_error(asig_biquad_set_freq(object, value, source));
+}
+
+static PyObject *Biquad_setFreq(Biquad *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->freq, Biquad_apply_freq, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *Biquad_get_freq(Biquad *self, void *closure)
+{
+    return Asig_GetParameter(&self->freq, self->dsp.freq);
+}
+
+static int Biquad_set_freq(Biquad *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete freq.");
+
+        return -1;
+    }
+
+    PyObject *result = Biquad_setFreq(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void Biquad_apply_q(void *object, double value, const asig_stream *source)
+{
+    filter_error(asig_biquad_set_q(object, value, source));
+}
+
+static PyObject *Biquad_setQ(Biquad *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->q, Biquad_apply_q, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *Biquad_get_q(Biquad *self, void *closure)
+{
+    return Asig_GetParameter(&self->q, self->dsp.q);
+}
+
+static int Biquad_set_q(Biquad *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete q.");
+
+        return -1;
+    }
+
+    PyObject *result = Biquad_setQ(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *Biquad_get_input(Biquad *self, void *closure)
+{
+    return Py_NewRef(self->input.object);
+}
+
+static int Biquad_set_input(Biquad *self, PyObject *value, void *closure)
+{
+    AsigParameter replacement = {0};
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete input.");
+
+        return -1;
+    }
+
+    if (filter_input(&replacement, value, self->dsp.base.bufsize) < 0)
+    {
+        return -1;
+    }
+
+    if (filter_error(asig_biquad_set_input(&self->dsp, replacement.stream->core)) < 0)
+    {
+        Asig_ClearParameter(&replacement);
+
+        return -1;
+    }
+
+    Asig_ClearParameter(&self->input);
+    self->input = replacement;
+
+    return 0;
+}
+
+static PyObject *Biquad_setInput(Biquad *self, PyObject *arg)
+{
+    if (Biquad_set_input(self, arg, NULL) < 0)
+    {
+        return NULL;
+    }
 
     Py_RETURN_NONE;
 }
 
-static PyMemberDef Biquad_members[] =
+static PyObject *Biquad_setType(Biquad *self, PyObject *arg)
 {
-    {"server", T_OBJECT_EX, offsetof(Biquad, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(Biquad, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(Biquad, input), 0, "Input sound object."},
-    {"freq", T_OBJECT_EX, offsetof(Biquad, freq), 0, "Cutoff frequency in cycle per second."},
-    {"q", T_OBJECT_EX, offsetof(Biquad, q), 0, "Q factor."},
-    {"mul", T_OBJECT_EX, offsetof(Biquad, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(Biquad, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
+    int value;
+    if (filter_int(arg, &value) < 0 || filter_error(asig_biquad_set_type(&self->dsp, value)) < 0)
+    {
+        return NULL;
+    }
+
+    Py_RETURN_NONE;
+}
+
+static PyObject *Biquad_new(PyTypeObject *subtype, PyObject *args, PyObject *kwds)
+{
+    PyObject *input = NULL;
+    PyObject *freq = NULL;
+    PyObject *q = NULL;
+    PyObject *mul = NULL;
+    PyObject *add = NULL;
+    int filtertype = 0;
+
+    /* Public constructor keyword order. */
+    static char *keywords[] = {"input", "freq", "q", "type", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(
+        args,
+        kwds,
+        "O|OOiOO",
+        keywords,
+        &input,
+        &freq,
+        &q,
+        &filtertype,
+        &mul,
+        &add
+    ))
+    {
+        return NULL;
+    }
+
+    Biquad *self = (Biquad *)subtype->tp_alloc(subtype, 0);
+    if (!self)
+    {
+        return NULL;
+    }
+
+    INIT_OBJECT_COMMON_DSP
+    asig_server *server = &((Server *)self->server)->dsp;
+    int frames = asig_server_get_buffer_size(server);
+    if (filter_input(&self->input, input, frames) < 0)
+    {
+        Py_DECREF(self);
+
+        return NULL;
+    }
+
+    asig_status status = asig_biquad_init_from_server(
+        &self->dsp,
+        server,
+        self->input.stream->core,
+        filtertype,
+        NULL
+    );
+    if (filter_error(status) < 0)
+    {
+        Py_DECREF(self);
+
+        return NULL;
+    }
+
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Biquad_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    if (freq)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFreq", freq);
+    }
+
+    if (q)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setQ", q);
+    }
+
+    if (mul)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", mul);
+    }
+
+    if (add)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", add);
+    }
+
+    PYO_ADD_STREAM_OR_RETURN_NULL(self);
+
+    return (PyObject *)self;
+}
+
+/* Native-backed properties and immutable binding identities for Biquad. */
+static PyGetSetDef Biquad_getset[] = {
+    {"input", (getter)Biquad_get_input, (setter)Biquad_set_input, NULL, NULL},
+    {"freq", (getter)Biquad_get_freq, (setter)Biquad_set_freq, NULL, NULL},
+    {"q", (getter)Biquad_get_q, (setter)Biquad_set_q, NULL, NULL},
+    {"mul", (getter)Biquad_get_mul, (setter)Biquad_set_mul, NULL, NULL},
+    {"add", (getter)Biquad_get_add, (setter)Biquad_set_add, NULL, NULL},
+    {NULL}
 };
 
-static PyMethodDef Biquad_methods[] =
-{
-    {"getServer", (PyCFunction)Biquad_getServer, METH_NOARGS, "Returns server object."},
-    {"_getStream", (PyCFunction)Biquad_getStream, METH_NOARGS, "Returns stream object."},
-    {"play", (PyCFunction)Biquad_play, METH_VARARGS | METH_KEYWORDS, "Starts computing without sending sound to soundcard."},
-    {"out", (PyCFunction)Biquad_out, METH_VARARGS | METH_KEYWORDS, "Starts computing and sends sound to soundcard channel speficied by argument."},
-    {"stop", (PyCFunction)Biquad_stop, METH_VARARGS | METH_KEYWORDS, "Stops computing."},
-    {"setFreq", (PyCFunction)Biquad_setFreq, METH_O, "Sets filter cutoff frequency in cycle per second."},
-    {"setQ", (PyCFunction)Biquad_setQ, METH_O, "Sets filter Q factor."},
-    {"setType", (PyCFunction)Biquad_setType, METH_O, "Sets filter type factor."},
-    {"setMul", (PyCFunction)Biquad_setMul, METH_O, "Sets oscillator mul factor."},
-    {"setAdd", (PyCFunction)Biquad_setAdd, METH_O, "Sets oscillator add factor."},
-    {"setSub", (PyCFunction)Biquad_setSub, METH_O, "Sets inverse add factor."},
-    {"setDiv", (PyCFunction)Biquad_setDiv, METH_O, "Sets inverse mul factor."},
-    {NULL}  /* Sentinel */
+/* Read-only server and stream references for Biquad. */
+static PyMemberDef Biquad_members[] = {
+    {"server", T_OBJECT_EX, offsetof(Biquad, server), READONLY, "Server."},
+    {"stream", T_OBJECT_EX, offsetof(Biquad, stream), READONLY, "Stream."},
+    {NULL}
 };
 
+/* Public adapter methods for Biquad. */
+static PyMethodDef Biquad_methods[] = {
+    {"getServer", (PyCFunction)Biquad_getServer, METH_NOARGS, "getServer."},
+    {"_getStream", (PyCFunction)Biquad_getStream, METH_NOARGS, "_getStream."},
+    {"play", (PyCFunction)Biquad_play, METH_VARARGS | METH_KEYWORDS, "play."},
+    {"stop", (PyCFunction)Biquad_stop, METH_VARARGS | METH_KEYWORDS, "stop."},
+    {"out", (PyCFunction)Biquad_out, METH_VARARGS | METH_KEYWORDS, "out."},
+    {"setMul", (PyCFunction)Biquad_setMul, METH_O, "setMul."},
+    {"setAdd", (PyCFunction)Biquad_setAdd, METH_O, "setAdd."},
+    {"setDiv", (PyCFunction)Biquad_setDiv, METH_O, "setDiv."},
+    {"setSub", (PyCFunction)Biquad_setSub, METH_O, "setSub."},
+    {"setInput", (PyCFunction)Biquad_setInput, METH_O, "setInput."},
+    {"setFreq", (PyCFunction)Biquad_setFreq, METH_O, "setFreq."},
+    {"setQ", (PyCFunction)Biquad_setQ, METH_O, "setQ."},
+    {"setType", (PyCFunction)Biquad_setType, METH_O, "setType."},
+    {NULL}
+};
+
+/* Python heap type slots for Biquad. */
 static PyType_Slot BiquadType_slots[] = {
-    {Py_tp_dealloc, Biquad_dealloc},
     {Py_tp_doc, "Biquad objects. Generates a biquadratic filter."},
+    {Py_tp_dealloc, Biquad_dealloc},
     {Py_tp_traverse, Biquad_traverse},
     {Py_tp_clear, Biquad_clear},
     {Py_tp_methods, Biquad_methods},
     {Py_tp_members, Biquad_members},
+    {Py_tp_getset, Biquad_getset},
+    {Py_tp_new, Biquad_new},
+    {Py_nb_multiply, Biquad_multiply},
     {Py_nb_add, Biquad_add},
     {Py_nb_subtract, Biquad_sub},
-    {Py_nb_multiply, Biquad_multiply},
     {Py_nb_true_divide, Biquad_div},
+    {Py_nb_inplace_multiply, Biquad_inplace_multiply},
     {Py_nb_inplace_add, Biquad_inplace_add},
     {Py_nb_inplace_subtract, Biquad_inplace_sub},
-    {Py_nb_inplace_multiply, Biquad_inplace_multiply},
     {Py_nb_inplace_true_divide, Biquad_inplace_div},
-    {Py_tp_new, Biquad_new},
     {0, NULL}
 };
 
-static PyType_Spec BiquadType_spec =
-{
-    "_pyo.Biquad_base",
-    sizeof(Biquad),
-    0,
-    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
-    BiquadType_slots
+/* Python heap type specification for Biquad. */
+static PyType_Spec BiquadType_spec = {
+    "_pyo.Biquad_base", sizeof(Biquad), 0,
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC, BiquadType_slots
 };
 
-PyTypeObject *
-PyoCreateBiquadType(PyObject *module)
+PyTypeObject *PyoCreateBiquadType(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &BiquadType_spec, NULL);
 }
 
+/* Python source owners and concrete native Biquadx state. */
 typedef struct
 {
-    pyo_audio_HEAD
-    PyObject *input;
-    Stream *input_stream;
-    PyObject *freq;
-    Stream *freq_stream;
-    PyObject *q;
-    Stream *q_stream;
-    void (*coeffs_func_ptr)(void *);
-    int init;
-    int modebuffer[4]; // need at least 2 slots for mul & add
-    int filtertype;
-    int stages;
-    MYFLT nyquist;
-    // sample memories
-    MYFLT *x1;
-    MYFLT *x2;
-    MYFLT *y1;
-    MYFLT *y2;
-    // variables
-    MYFLT c;
-    MYFLT w0;
-    MYFLT alpha;
-    // coefficients
-    MYFLT b0;
-    MYFLT b1;
-    MYFLT b2;
-    MYFLT a0;
-    MYFLT a1;
-    MYFLT a2;
+    asig_audio_HEAD
+    AsigParameter input;
+    AsigParameter freq;
+    AsigParameter q;
+    asig_biquadx dsp;
 } Biquadx;
 
-static void
-Biquadx_allocate_memories(Biquadx *self)
+static void Biquadx_compute(Biquadx *self)
 {
-    self->x1 = (MYFLT *)PyMem_RawRealloc(self->x1, self->stages * sizeof(MYFLT));
-    self->x2 = (MYFLT *)PyMem_RawRealloc(self->x2, self->stages * sizeof(MYFLT));
-    self->y1 = (MYFLT *)PyMem_RawRealloc(self->y1, self->stages * sizeof(MYFLT));
-    self->y2 = (MYFLT *)PyMem_RawRealloc(self->y2, self->stages * sizeof(MYFLT));
-    self->init = 1;
+    asig_biquadx_process(&self->dsp);
 }
 
-static void
-Biquadx_compute_coeffs_lp(Biquadx *self)
+static int Biquadx_traverse(Biquadx *self, visitproc visit, void *arg)
 {
-    self->b0 = self->b2 = (1 - self->c) / 2;
-    self->b1 = 1 - self->c;
-    self->a0 = 1.0 / (1 + self->alpha);
-    self->a1 = -2 * self->c;
-    self->a2 = 1 - self->alpha;
-}
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
+    Py_VISIT(self->input.object);
+    Py_VISIT(self->input.stream);
+    Py_VISIT(self->freq.object);
+    Py_VISIT(self->freq.stream);
+    Py_VISIT(self->q.object);
+    Py_VISIT(self->q.stream);
 
-static void
-Biquadx_compute_coeffs_hp(Biquadx *self)
-{
-    self->b0 = (1 + self->c) / 2;
-    self->b1 = -(1 + self->c);
-    self->b2 = self->b0;
-    self->a0 = 1.0 / (1 + self->alpha);
-    self->a1 = -2 * self->c;
-    self->a2 = 1 - self->alpha;
-}
-
-static void
-Biquadx_compute_coeffs_bp(Biquadx *self)
-{
-    self->b0 = self->alpha;
-    self->b1 = 0;
-    self->b2 = -self->alpha;
-    self->a0 = 1.0 / (1 + self->alpha);
-    self->a1 = -2 * self->c;
-    self->a2 = 1 - self->alpha;
-}
-
-static void
-Biquadx_compute_coeffs_bs(Biquadx *self)
-{
-    self->b0 = 1;
-    self->b1 = self->a1 = -2 * self->c;
-    self->b2 = 1;
-    self->a0 = 1.0 / (1 + self->alpha);
-    self->a2 = 1 - self->alpha;
-}
-
-static void
-Biquadx_compute_coeffs_ap(Biquadx *self)
-{
-    self->b0 = self->a2 = 1 - self->alpha;
-    self->b1 = self->a1 = -2 * self->c;
-    self->b2 = 1 + self->alpha;
-    self->a0 = 1.0 / (1 + self->alpha);
-}
-
-static void
-Biquadx_compute_variables(Biquadx *self, MYFLT freq, MYFLT q)
-{
-    if (freq <= 1)
-        freq = 1;
-    else if (freq >= self->nyquist)
-        freq = self->nyquist;
-
-    if (q < 0.1)
-        q = 0.1;
-
-    self->w0 = TWOPI * freq / self->sr;
-    self->c = MYCOS(self->w0);
-    self->alpha = MYSIN(self->w0) / (2 * q);
-    (*self->coeffs_func_ptr)(self);
-}
-
-static void
-Biquadx_filters_ii(Biquadx *self)
-{
-    MYFLT vin, vout;
-    int i, j;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    if (self->init == 1)
-    {
-        for (i = 0; i < self->stages; i++)
-        {
-            self->x1[i] = self->x2[i] = self->y1[i] = self->y2[i] = in[0];
-        }
-
-        self->init = 0;
-    }
-
-    vout = 0.0;
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        vin = in[i];
-
-        for (j = 0; j < self->stages; j++)
-        {
-            vout = ( (self->b0 * vin) + (self->b1 * self->x1[j]) + (self->b2 * self->x2[j]) - (self->a1 * self->y1[j]) - (self->a2 * self->y2[j]) ) * self->a0;
-            self->x2[j] = self->x1[j];
-            self->x1[j] = vin;
-            self->y2[j] = self->y1[j];
-            self->y1[j] = vin = vout;
-        }
-
-        self->data[i] = vout;
-    }
-}
-
-static void
-Biquadx_filters_ai(Biquadx *self)
-{
-    MYFLT vin, vout, q;
-    int i, j;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    if (self->init == 1)
-    {
-        for (i = 0; i < self->stages; i++)
-        {
-            self->x1[i] = self->x2[i] = self->y1[i] = self->y2[i] = in[0];
-        }
-
-        self->init = 0;
-    }
-
-    MYFLT *fr = Stream_getData((Stream *)self->freq_stream);
-    q = PyFloat_AS_DOUBLE(self->q);
-
-    vout = 0.0;
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        Biquadx_compute_variables(self, fr[i], q);
-        vin = in[i];
-
-        for (j = 0; j < self->stages; j++)
-        {
-            vout = ( (self->b0 * vin) + (self->b1 * self->x1[j]) + (self->b2 * self->x2[j]) - (self->a1 * self->y1[j]) - (self->a2 * self->y2[j]) ) * self->a0;
-            self->x2[j] = self->x1[j];
-            self->x1[j] = vin;
-            self->y2[j] = self->y1[j];
-            self->y1[j] = vin = vout;
-        }
-
-        self->data[i] = vout;
-    }
-}
-
-static void
-Biquadx_filters_ia(Biquadx *self)
-{
-    MYFLT vin, vout, fr;
-    int i, j;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    if (self->init == 1)
-    {
-        for (i = 0; i < self->stages; i++)
-        {
-            self->x1[i] = self->x2[i] = self->y1[i] = self->y2[i] = in[0];
-        }
-
-        self->init = 0;
-    }
-
-    fr = PyFloat_AS_DOUBLE(self->freq);
-    MYFLT *q = Stream_getData((Stream *)self->q_stream);
-
-    vout = 0.0;
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        Biquadx_compute_variables(self, fr, q[i]);
-        vin = in[i];
-
-        for (j = 0; j < self->stages; j++)
-        {
-            vout = ( (self->b0 * vin) + (self->b1 * self->x1[j]) + (self->b2 * self->x2[j]) - (self->a1 * self->y1[j]) - (self->a2 * self->y2[j]) ) * self->a0;
-            self->x2[j] = self->x1[j];
-            self->x1[j] = vin;
-            self->y2[j] = self->y1[j];
-            self->y1[j] = vin = vout;
-        }
-
-        self->data[i] = vout;
-    }
-}
-
-static void
-Biquadx_filters_aa(Biquadx *self)
-{
-    MYFLT vin, vout;
-    int i, j;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    if (self->init == 1)
-    {
-        for (i = 0; i < self->stages; i++)
-        {
-            self->x1[i] = self->x2[i] = self->y1[i] = self->y2[i] = in[0];
-        }
-
-        self->init = 0;
-    }
-
-    MYFLT *fr = Stream_getData((Stream *)self->freq_stream);
-    MYFLT *q = Stream_getData((Stream *)self->q_stream);
-
-    vout = 0.0;
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        Biquadx_compute_variables(self, fr[i], q[i]);
-        vin = in[i];
-
-        for (j = 0; j < self->stages; j++)
-        {
-            vout = ( (self->b0 * vin) + (self->b1 * self->x1[j]) + (self->b2 * self->x2[j]) - (self->a1 * self->y1[j]) - (self->a2 * self->y2[j]) ) * self->a0;
-            self->x2[j] = self->x1[j];
-            self->x1[j] = vin;
-            self->y2[j] = self->y1[j];
-            self->y1[j] = vin = vout;
-        }
-
-        self->data[i] = vout;
-    }
-}
-
-static void Biquadx_postprocessing_ii(Biquadx *self) { POST_PROCESSING_II };
-static void Biquadx_postprocessing_ai(Biquadx *self) { POST_PROCESSING_AI };
-static void Biquadx_postprocessing_ia(Biquadx *self) { POST_PROCESSING_IA };
-static void Biquadx_postprocessing_aa(Biquadx *self) { POST_PROCESSING_AA };
-static void Biquadx_postprocessing_ireva(Biquadx *self) { POST_PROCESSING_IREVA };
-static void Biquadx_postprocessing_areva(Biquadx *self) { POST_PROCESSING_AREVA };
-static void Biquadx_postprocessing_revai(Biquadx *self) { POST_PROCESSING_REVAI };
-static void Biquadx_postprocessing_revaa(Biquadx *self) { POST_PROCESSING_REVAA };
-static void Biquadx_postprocessing_revareva(Biquadx *self) { POST_PROCESSING_REVAREVA };
-
-static void
-Biquadx_setProcMode(Biquadx *self)
-{
-    int procmode, muladdmode;
-    procmode = self->modebuffer[2] + self->modebuffer[3] * 10;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
-
-    switch (self->filtertype)
-    {
-        case 0:
-            self->coeffs_func_ptr = PYO_AUDIO_CALLBACK(Biquadx_compute_coeffs_lp);
-            break;
-
-        case 1:
-            self->coeffs_func_ptr = PYO_AUDIO_CALLBACK(Biquadx_compute_coeffs_hp);
-            break;
-
-        case 2:
-            self->coeffs_func_ptr = PYO_AUDIO_CALLBACK(Biquadx_compute_coeffs_bp);
-            break;
-
-        case 3:
-            self->coeffs_func_ptr = PYO_AUDIO_CALLBACK(Biquadx_compute_coeffs_bs);
-            break;
-
-        case 4:
-            self->coeffs_func_ptr = PYO_AUDIO_CALLBACK(Biquadx_compute_coeffs_ap);
-            break;
-    }
-
-    switch (procmode)
-    {
-        case 0:
-            Biquadx_compute_variables(self, PyFloat_AS_DOUBLE(self->freq), PyFloat_AS_DOUBLE(self->q));
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Biquadx_filters_ii);
-            break;
-
-        case 1:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Biquadx_filters_ai);
-            break;
-
-        case 10:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Biquadx_filters_ia);
-            break;
-
-        case 11:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Biquadx_filters_aa);
-            break;
-    }
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Biquadx_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Biquadx_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Biquadx_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Biquadx_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Biquadx_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Biquadx_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Biquadx_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Biquadx_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Biquadx_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-Biquadx_compute_next_data_frame(Biquadx *self)
-{
-    (*self->proc_func_ptr)(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-Biquadx_traverse(Biquadx *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->input);
-    Py_VISIT(self->freq);
-    Py_VISIT(self->q);
     return 0;
 }
 
-static int
-Biquadx_clear(Biquadx *self)
+static int Biquadx_clear(Biquadx *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->input);
-    Py_CLEAR(self->freq);
-    Py_CLEAR(self->q);
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_biquadx_destroy(&self->dsp);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Asig_ClearParameter(&self->input);
+    Asig_ClearParameter(&self->freq);
+    Asig_ClearParameter(&self->q);
+    Py_CLEAR(self->server);
+
     return 0;
 }
 
-static void
-Biquadx_dealloc(Biquadx* self)
+static void Biquadx_dealloc(Biquadx *self)
 {
-    pyo_DEALLOC
-    PyMem_RawFree(self->x1);
-    PyMem_RawFree(self->x2);
-    PyMem_RawFree(self->y1);
-    PyMem_RawFree(self->y2);
+    pyo_GC_UNTRACK(self);
     Biquadx_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-Biquadx_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject *Biquadx_getServer(Biquadx *self)
 {
-    int i;
-    PyObject *inputtmp, *input_streamtmp, *freqtmp = NULL, *qtmp = NULL, *multmp = NULL, *addtmp = NULL;
-    Biquadx *self;
-    self = (Biquadx *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    GET_SERVER
+}
+
+static PyObject *Biquadx_getStream(Biquadx *self)
+{
+    GET_STREAM
+}
+
+static PyObject *Biquadx_play(Biquadx *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 0);
+}
+
+static PyObject *Biquadx_stop(Biquadx *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Stop(&self->dsp.base, args, kwds);
+}
+
+static PyObject *Biquadx_setMul(Biquadx *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *Biquadx_setAdd(Biquadx *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *Biquadx_setDiv(Biquadx *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *Biquadx_setSub(Biquadx *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *Biquadx_multiply(Biquadx *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject *Biquadx_add(Biquadx *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject *Biquadx_sub(Biquadx *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject *Biquadx_div(Biquadx *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject *Biquadx_inplace_multiply(Biquadx *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject *Biquadx_inplace_add(Biquadx *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject *Biquadx_inplace_sub(Biquadx *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject *Biquadx_inplace_div(Biquadx *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject *Biquadx_get_mul(Biquadx *self, void *closure)
+{
+    (void)closure;
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int Biquadx_set_mul(Biquadx *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = Biquadx_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+    return 0;
+}
+
+static PyObject *Biquadx_get_add(Biquadx *self, void *closure)
+{
+    (void)closure;
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int Biquadx_set_add(Biquadx *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = Biquadx_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+    return 0;
+}
+
+static PyObject *Biquadx_out(Biquadx *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 1);
+}
+
+static void Biquadx_apply_freq(void *object, double value, const asig_stream *source)
+{
+    filter_error(asig_biquadx_set_freq(object, value, source));
+}
+
+static PyObject *Biquadx_setFreq(Biquadx *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->freq, Biquadx_apply_freq, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *Biquadx_get_freq(Biquadx *self, void *closure)
+{
+    return Asig_GetParameter(&self->freq, self->dsp.freq);
+}
+
+static int Biquadx_set_freq(Biquadx *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete freq.");
+
+        return -1;
+    }
+
+    PyObject *result = Biquadx_setFreq(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void Biquadx_apply_q(void *object, double value, const asig_stream *source)
+{
+    filter_error(asig_biquadx_set_q(object, value, source));
+}
+
+static PyObject *Biquadx_setQ(Biquadx *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->q, Biquadx_apply_q, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *Biquadx_get_q(Biquadx *self, void *closure)
+{
+    return Asig_GetParameter(&self->q, self->dsp.q);
+}
+
+static int Biquadx_set_q(Biquadx *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete q.");
+
+        return -1;
+    }
+
+    PyObject *result = Biquadx_setQ(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *Biquadx_get_input(Biquadx *self, void *closure)
+{
+    return Py_NewRef(self->input.object);
+}
+
+static int Biquadx_set_input(Biquadx *self, PyObject *value, void *closure)
+{
+    AsigParameter replacement = {0};
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete input.");
+
+        return -1;
+    }
+
+    if (filter_input(&replacement, value, self->dsp.base.bufsize) < 0)
+    {
+        return -1;
+    }
+
+    if (filter_error(asig_biquadx_set_input(&self->dsp, replacement.stream->core)) < 0)
+    {
+        Asig_ClearParameter(&replacement);
+
+        return -1;
+    }
+
+    Asig_ClearParameter(&self->input);
+    self->input = replacement;
+
+    return 0;
+}
+
+static PyObject *Biquadx_setInput(Biquadx *self, PyObject *arg)
+{
+    if (Biquadx_set_input(self, arg, NULL) < 0)
+    {
         return NULL;
+    }
 
-    self->freq = PyFloat_FromDouble(1000);
-    self->q = PyFloat_FromDouble(1);
-    self->filtertype = 0;
-    self->stages = 4;
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
-    self->modebuffer[2] = 0;
-    self->modebuffer[3] = 0;
-    self->init = 1;
+    Py_RETURN_NONE;
+}
 
-    INIT_OBJECT_COMMON
+static PyObject *Biquadx_setType(Biquadx *self, PyObject *arg)
+{
+    int value;
+    if (filter_int(arg, &value) < 0 || filter_error(asig_biquadx_set_type(&self->dsp, value)) < 0)
+    {
+        return NULL;
+    }
 
-    self->nyquist = (MYFLT)self->sr * 0.49;
+    Py_RETURN_NONE;
+}
 
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Biquadx_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(Biquadx_setProcMode);
+static PyObject *Biquadx_setStages(Biquadx *self, PyObject *arg)
+{
+    int value;
+    if (filter_int(arg, &value) < 0 || filter_error(asig_biquadx_set_stages(&self->dsp, value)) < 0)
+    {
+        return NULL;
+    }
 
-    static char *kwlist[] = {"input", "freq", "q", "type", "stages", "mul", "add", NULL};
+    Py_RETURN_NONE;
+}
 
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "O|OOiiOO", kwlist, &inputtmp, &freqtmp, &qtmp, &self->filtertype, &self->stages, &multmp, &addtmp)) {
+static PyObject *Biquadx_new(PyTypeObject *subtype, PyObject *args, PyObject *kwds)
+{
+    PyObject *input = NULL;
+    PyObject *freq = NULL;
+    PyObject *q = NULL;
+    PyObject *mul = NULL;
+    PyObject *add = NULL;
+    int filtertype = 0;
+    int stages = 4;
+
+    /* Public constructor keyword order. */
+    static char *keywords[] = {"input", "freq", "q", "type", "stages", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(
+        args,
+        kwds,
+        "O|OOiiOO",
+        keywords,
+        &input,
+        &freq,
+        &q,
+        &filtertype,
+        &stages,
+        &mul,
+        &add
+    ))
+    {
+        return NULL;
+    }
+
+    Biquadx *self = (Biquadx *)subtype->tp_alloc(subtype, 0);
+    if (!self)
+    {
+        return NULL;
+    }
+
+    INIT_OBJECT_COMMON_DSP
+    asig_server *server = &((Server *)self->server)->dsp;
+    int frames = asig_server_get_buffer_size(server);
+    if (filter_input(&self->input, input, frames) < 0)
+    {
         Py_DECREF(self);
+
         return NULL;
     }
 
-    INIT_INPUT_STREAM
-
-    if (freqtmp)
+    asig_status status = asig_biquadx_init_from_server(
+        &self->dsp,
+        server,
+        self->input.stream->core,
+        filtertype,
+        stages,
+        NULL
+    );
+    if (filter_error(status) < 0)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFreq", freqtmp);
+        Py_DECREF(self);
+
+        return NULL;
     }
 
-    if (qtmp)
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Biquadx_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    if (freq)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setQ", qtmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFreq", freq);
     }
 
-    if (multmp)
+    if (q)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setQ", q);
     }
 
-    if (addtmp)
+    if (mul)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", mul);
+    }
+
+    if (add)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", add);
     }
 
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
 
-    Biquadx_allocate_memories(self);
-
-    (*self->mode_func_ptr)(self);
-
     return (PyObject *)self;
 }
 
-static PyObject * Biquadx_getServer(Biquadx* self) { GET_SERVER };
-static PyObject * Biquadx_getStream(Biquadx* self) { GET_STREAM };
-static PyObject * Biquadx_setMul(Biquadx *self, PyObject *arg) { SET_MUL };
-static PyObject * Biquadx_setAdd(Biquadx *self, PyObject *arg) { SET_ADD };
-static PyObject * Biquadx_setSub(Biquadx *self, PyObject *arg) { SET_SUB };
-static PyObject * Biquadx_setDiv(Biquadx *self, PyObject *arg) { SET_DIV };
-
-static PyObject * Biquadx_play(Biquadx *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * Biquadx_out(Biquadx *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * Biquadx_stop(Biquadx *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * Biquadx_multiply(Biquadx *self, PyObject *arg) { MULTIPLY };
-static PyObject * Biquadx_inplace_multiply(Biquadx *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * Biquadx_add(Biquadx *self, PyObject *arg) { ADD };
-static PyObject * Biquadx_inplace_add(Biquadx *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * Biquadx_sub(Biquadx *self, PyObject *arg) { SUB };
-static PyObject * Biquadx_inplace_sub(Biquadx *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * Biquadx_div(Biquadx *self, PyObject *arg) { DIV };
-static PyObject * Biquadx_inplace_div(Biquadx *self, PyObject *arg) { INPLACE_DIV };
-
-static PyObject * Biquadx_setFreq(Biquadx *self, PyObject *arg) { SET_PARAM(self->freq, self->freq_stream, 2); }
-static PyObject * Biquadx_setQ(Biquadx *self, PyObject *arg) { SET_PARAM(self->q, self->q_stream, 3); }
-
-static PyObject *
-Biquadx_setType(Biquadx *self, PyObject *arg)
-{
-    ASSERT_ARG_NOT_NULL
-
-    if (PyLong_Check(arg))
-    {
-        self->filtertype = PyLong_AsLong(arg);
-    }
-
-    (*self->mode_func_ptr)(self);
-
-    Py_RETURN_NONE;
-}
-
-static PyObject *
-Biquadx_setStages(Biquadx *self, PyObject *arg)
-{
-    ASSERT_ARG_NOT_NULL
-
-    if (PyLong_Check(arg))
-    {
-        self->stages = PyLong_AsLong(arg);
-        Biquadx_allocate_memories(self);
-    }
-
-    Py_RETURN_NONE;
-}
-
-static PyMemberDef Biquadx_members[] =
-{
-    {"server", T_OBJECT_EX, offsetof(Biquadx, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(Biquadx, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(Biquadx, input), 0, "Input sound object."},
-    {"freq", T_OBJECT_EX, offsetof(Biquadx, freq), 0, "Cutoff frequency in cycle per second."},
-    {"q", T_OBJECT_EX, offsetof(Biquadx, q), 0, "Q factor."},
-    {"mul", T_OBJECT_EX, offsetof(Biquadx, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(Biquadx, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
+/* Native-backed properties and immutable binding identities for Biquadx. */
+static PyGetSetDef Biquadx_getset[] = {
+    {"input", (getter)Biquadx_get_input, (setter)Biquadx_set_input, NULL, NULL},
+    {"freq", (getter)Biquadx_get_freq, (setter)Biquadx_set_freq, NULL, NULL},
+    {"q", (getter)Biquadx_get_q, (setter)Biquadx_set_q, NULL, NULL},
+    {"mul", (getter)Biquadx_get_mul, (setter)Biquadx_set_mul, NULL, NULL},
+    {"add", (getter)Biquadx_get_add, (setter)Biquadx_set_add, NULL, NULL},
+    {NULL}
 };
 
-static PyMethodDef Biquadx_methods[] =
-{
-    {"getServer", (PyCFunction)Biquadx_getServer, METH_NOARGS, "Returns server object."},
-    {"_getStream", (PyCFunction)Biquadx_getStream, METH_NOARGS, "Returns stream object."},
-    {"play", (PyCFunction)Biquadx_play, METH_VARARGS | METH_KEYWORDS, "Starts computing without sending sound to soundcard."},
-    {"out", (PyCFunction)Biquadx_out, METH_VARARGS | METH_KEYWORDS, "Starts computing and sends sound to soundcard channel speficied by argument."},
-    {"stop", (PyCFunction)Biquadx_stop, METH_VARARGS | METH_KEYWORDS, "Stops computing."},
-    {"setFreq", (PyCFunction)Biquadx_setFreq, METH_O, "Sets filter cutoff frequency in cycle per second."},
-    {"setQ", (PyCFunction)Biquadx_setQ, METH_O, "Sets filter Q factor."},
-    {"setType", (PyCFunction)Biquadx_setType, METH_O, "Sets filter type factor."},
-    {"setStages", (PyCFunction)Biquadx_setStages, METH_O, "Sets the number of filtering stages."},
-    {"setMul", (PyCFunction)Biquadx_setMul, METH_O, "Sets oscillator mul factor."},
-    {"setAdd", (PyCFunction)Biquadx_setAdd, METH_O, "Sets oscillator add factor."},
-    {"setSub", (PyCFunction)Biquadx_setSub, METH_O, "Sets inverse add factor."},
-    {"setDiv", (PyCFunction)Biquadx_setDiv, METH_O, "Sets inverse mul factor."},
-    {NULL}  /* Sentinel */
+/* Read-only server and stream references for Biquadx. */
+static PyMemberDef Biquadx_members[] = {
+    {"server", T_OBJECT_EX, offsetof(Biquadx, server), READONLY, "Server."},
+    {"stream", T_OBJECT_EX, offsetof(Biquadx, stream), READONLY, "Stream."},
+    {NULL}
 };
 
+/* Public adapter methods for Biquadx. */
+static PyMethodDef Biquadx_methods[] = {
+    {"getServer", (PyCFunction)Biquadx_getServer, METH_NOARGS, "getServer."},
+    {"_getStream", (PyCFunction)Biquadx_getStream, METH_NOARGS, "_getStream."},
+    {"play", (PyCFunction)Biquadx_play, METH_VARARGS | METH_KEYWORDS, "play."},
+    {"stop", (PyCFunction)Biquadx_stop, METH_VARARGS | METH_KEYWORDS, "stop."},
+    {"out", (PyCFunction)Biquadx_out, METH_VARARGS | METH_KEYWORDS, "out."},
+    {"setMul", (PyCFunction)Biquadx_setMul, METH_O, "setMul."},
+    {"setAdd", (PyCFunction)Biquadx_setAdd, METH_O, "setAdd."},
+    {"setDiv", (PyCFunction)Biquadx_setDiv, METH_O, "setDiv."},
+    {"setSub", (PyCFunction)Biquadx_setSub, METH_O, "setSub."},
+    {"setInput", (PyCFunction)Biquadx_setInput, METH_O, "setInput."},
+    {"setFreq", (PyCFunction)Biquadx_setFreq, METH_O, "setFreq."},
+    {"setQ", (PyCFunction)Biquadx_setQ, METH_O, "setQ."},
+    {"setType", (PyCFunction)Biquadx_setType, METH_O, "setType."},
+    {"setStages", (PyCFunction)Biquadx_setStages, METH_O, "setStages."},
+    {NULL}
+};
+
+/* Python heap type slots for Biquadx. */
 static PyType_Slot BiquadxType_slots[] = {
-    {Py_tp_dealloc, Biquadx_dealloc},
     {Py_tp_doc, "Biquadx objects. Generates a biquadratic filter."},
+    {Py_tp_dealloc, Biquadx_dealloc},
     {Py_tp_traverse, Biquadx_traverse},
     {Py_tp_clear, Biquadx_clear},
     {Py_tp_methods, Biquadx_methods},
     {Py_tp_members, Biquadx_members},
+    {Py_tp_getset, Biquadx_getset},
+    {Py_tp_new, Biquadx_new},
+    {Py_nb_multiply, Biquadx_multiply},
     {Py_nb_add, Biquadx_add},
     {Py_nb_subtract, Biquadx_sub},
-    {Py_nb_multiply, Biquadx_multiply},
     {Py_nb_true_divide, Biquadx_div},
+    {Py_nb_inplace_multiply, Biquadx_inplace_multiply},
     {Py_nb_inplace_add, Biquadx_inplace_add},
     {Py_nb_inplace_subtract, Biquadx_inplace_sub},
-    {Py_nb_inplace_multiply, Biquadx_inplace_multiply},
     {Py_nb_inplace_true_divide, Biquadx_inplace_div},
-    {Py_tp_new, Biquadx_new},
     {0, NULL}
 };
 
-static PyType_Spec BiquadxType_spec =
-{
-    "_pyo.Biquadx_base",
-    sizeof(Biquadx),
-    0,
-    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
-    BiquadxType_slots
+/* Python heap type specification for Biquadx. */
+static PyType_Spec BiquadxType_spec = {
+    "_pyo.Biquadx_base", sizeof(Biquadx), 0,
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC, BiquadxType_slots
 };
 
-PyTypeObject *
-PyoCreateBiquadxType(PyObject *module)
+PyTypeObject *PyoCreateBiquadxType(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &BiquadxType_spec, NULL);
 }
 
-/*** Biquad filter with direct coefficient control ***/
+/* Python source owners and concrete native Biquada state. */
 typedef struct
 {
-    pyo_audio_HEAD
-    PyObject *input;
-    Stream *input_stream;
-    // coefficients
-    Stream *b0_stream;
-    Stream *b1_stream;
-    Stream *b2_stream;
-    Stream *a0_stream;
-    Stream *a1_stream;
-    Stream *a2_stream;
-    int init;
-    int modebuffer[2]; // need at least 2 slots for mul & add
-    // sample memories
-    MYFLT x1;
-    MYFLT x2;
-    MYFLT y1;
-    MYFLT y2;
+    asig_audio_HEAD
+    AsigParameter input;
+    AsigParameter b0;
+    AsigParameter b1;
+    AsigParameter b2;
+    AsigParameter a0;
+    AsigParameter a1;
+    AsigParameter a2;
+    asig_biquada dsp;
 } Biquada;
 
-static void
-Biquada_filters(Biquada *self)
+static void Biquada_compute(Biquada *self)
 {
-    MYFLT val;
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT *b0 = Stream_getData((Stream *)self->b0_stream);
-    MYFLT *b1 = Stream_getData((Stream *)self->b1_stream);
-    MYFLT *b2 = Stream_getData((Stream *)self->b2_stream);
-    MYFLT *a0 = Stream_getData((Stream *)self->a0_stream);
-    MYFLT *a1 = Stream_getData((Stream *)self->a1_stream);
-    MYFLT *a2 = Stream_getData((Stream *)self->a2_stream);
-
-    if (self->init == 1)
-    {
-        self->x1 = self->x2 = self->y1 = self->y2 = in[0];
-        self->init = 0;
-    }
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        val = ( (b0[i] * in[i]) + (b1[i] * self->x1) + (b2[i] * self->x2) - (a1[i] * self->y1) - (a2[i] * self->y2) ) / a0[i];
-        self->y2 = self->y1;
-        self->data[i] = self->y1 = val;
-        self->x2 = self->x1;
-        self->x1 = in[i];
-    }
+    asig_biquada_process(&self->dsp);
 }
 
-static void Biquada_postprocessing_ii(Biquada *self) { POST_PROCESSING_II };
-static void Biquada_postprocessing_ai(Biquada *self) { POST_PROCESSING_AI };
-static void Biquada_postprocessing_ia(Biquada *self) { POST_PROCESSING_IA };
-static void Biquada_postprocessing_aa(Biquada *self) { POST_PROCESSING_AA };
-static void Biquada_postprocessing_ireva(Biquada *self) { POST_PROCESSING_IREVA };
-static void Biquada_postprocessing_areva(Biquada *self) { POST_PROCESSING_AREVA };
-static void Biquada_postprocessing_revai(Biquada *self) { POST_PROCESSING_REVAI };
-static void Biquada_postprocessing_revaa(Biquada *self) { POST_PROCESSING_REVAA };
-static void Biquada_postprocessing_revareva(Biquada *self) { POST_PROCESSING_REVAREVA };
-
-static void
-Biquada_setProcMode(Biquada *self)
+static int Biquada_traverse(Biquada *self, visitproc visit, void *arg)
 {
-    int muladdmode;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
+    Py_VISIT(self->input.object);
+    Py_VISIT(self->input.stream);
+    Py_VISIT(self->b0.object);
+    Py_VISIT(self->b0.stream);
+    Py_VISIT(self->b1.object);
+    Py_VISIT(self->b1.stream);
+    Py_VISIT(self->b2.object);
+    Py_VISIT(self->b2.stream);
+    Py_VISIT(self->a0.object);
+    Py_VISIT(self->a0.stream);
+    Py_VISIT(self->a1.object);
+    Py_VISIT(self->a1.stream);
+    Py_VISIT(self->a2.object);
+    Py_VISIT(self->a2.stream);
 
-    self->proc_func_ptr = PYO_AUDIO_CALLBACK(Biquada_filters);
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Biquada_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Biquada_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Biquada_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Biquada_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Biquada_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Biquada_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Biquada_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Biquada_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Biquada_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-Biquada_compute_next_data_frame(Biquada *self)
-{
-    (*self->proc_func_ptr)(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-Biquada_traverse(Biquada *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->input);
     return 0;
 }
 
-static int
-Biquada_clear(Biquada *self)
+static int Biquada_clear(Biquada *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->input);
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_biquada_destroy(&self->dsp);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Asig_ClearParameter(&self->input);
+    Asig_ClearParameter(&self->b0);
+    Asig_ClearParameter(&self->b1);
+    Asig_ClearParameter(&self->b2);
+    Asig_ClearParameter(&self->a0);
+    Asig_ClearParameter(&self->a1);
+    Asig_ClearParameter(&self->a2);
+    Py_CLEAR(self->server);
+
     return 0;
 }
 
-static void
-Biquada_dealloc(Biquada* self)
+static void Biquada_dealloc(Biquada *self)
 {
-    pyo_DEALLOC
+    pyo_GC_UNTRACK(self);
     Biquada_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-Biquada_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject *Biquada_getServer(Biquada *self)
 {
-    int i;
-    PyObject *inputtmp, *input_streamtmp, *b0tmp, *b1tmp, *b2tmp, *a0tmp, *a1tmp, *a2tmp, *multmp = NULL, *addtmp = NULL;
-    Biquada *self;
-    self = (Biquada *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    GET_SERVER
+}
+
+static PyObject *Biquada_getStream(Biquada *self)
+{
+    GET_STREAM
+}
+
+static PyObject *Biquada_play(Biquada *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 0);
+}
+
+static PyObject *Biquada_stop(Biquada *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Stop(&self->dsp.base, args, kwds);
+}
+
+static PyObject *Biquada_setMul(Biquada *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *Biquada_setAdd(Biquada *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *Biquada_setDiv(Biquada *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *Biquada_setSub(Biquada *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *Biquada_multiply(Biquada *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject *Biquada_add(Biquada *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject *Biquada_sub(Biquada *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject *Biquada_div(Biquada *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject *Biquada_inplace_multiply(Biquada *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject *Biquada_inplace_add(Biquada *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject *Biquada_inplace_sub(Biquada *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject *Biquada_inplace_div(Biquada *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject *Biquada_get_mul(Biquada *self, void *closure)
+{
+    (void)closure;
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int Biquada_set_mul(Biquada *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = Biquada_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+    return 0;
+}
+
+static PyObject *Biquada_get_add(Biquada *self, void *closure)
+{
+    (void)closure;
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int Biquada_set_add(Biquada *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = Biquada_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+    return 0;
+}
+
+static PyObject *Biquada_out(Biquada *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 1);
+}
+
+static PyObject *Biquada_get_input(Biquada *self, void *closure)
+{
+    return Py_NewRef(self->input.object);
+}
+
+static int Biquada_set_input(Biquada *self, PyObject *value, void *closure)
+{
+    AsigParameter replacement = {0};
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete input.");
+
+        return -1;
+    }
+
+    if (filter_input(&replacement, value, self->dsp.base.bufsize) < 0)
+    {
+        return -1;
+    }
+
+    if (filter_error(asig_biquada_set_input(&self->dsp, replacement.stream->core)) < 0)
+    {
+        Asig_ClearParameter(&replacement);
+
+        return -1;
+    }
+
+    Asig_ClearParameter(&self->input);
+    self->input = replacement;
+
+    return 0;
+}
+
+static PyObject *Biquada_setInput(Biquada *self, PyObject *arg)
+{
+    if (Biquada_set_input(self, arg, NULL) < 0)
+    {
         return NULL;
+    }
 
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
-    self->init = 1;
+    Py_RETURN_NONE;
+}
 
-    INIT_OBJECT_COMMON
+static PyObject *Biquada_get_b0(Biquada *self, void *closure)
+{
+    return Py_NewRef(self->b0.object);
+}
 
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Biquada_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(Biquada_setProcMode);
+static int Biquada_set_b0(Biquada *self, PyObject *value, void *closure)
+{
+    AsigParameter replacement = {0};
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete b0.");
 
-    static char *kwlist[] = {"input", "b0", "b1", "b2", "a0", "a1", "a2", "mul", "add", NULL};
+        return -1;
+    }
 
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "OOOOOOOOO", kwlist, &inputtmp, &b0tmp, &b1tmp, &b2tmp, &a0tmp, &a1tmp, &a2tmp, &multmp, &addtmp)) {
+    if (filter_input(&replacement, value, self->dsp.base.bufsize) < 0)
+    {
+        return -1;
+    }
+
+    if (filter_error(asig_biquada_set_b0(&self->dsp, replacement.stream->core)) < 0)
+    {
+        Asig_ClearParameter(&replacement);
+
+        return -1;
+    }
+
+    Asig_ClearParameter(&self->b0);
+    self->b0 = replacement;
+
+    return 0;
+}
+
+static PyObject *Biquada_setB0(Biquada *self, PyObject *arg)
+{
+    if (Biquada_set_b0(self, arg, NULL) < 0)
+    {
+        return NULL;
+    }
+
+    Py_RETURN_NONE;
+}
+
+static PyObject *Biquada_get_b1(Biquada *self, void *closure)
+{
+    return Py_NewRef(self->b1.object);
+}
+
+static int Biquada_set_b1(Biquada *self, PyObject *value, void *closure)
+{
+    AsigParameter replacement = {0};
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete b1.");
+
+        return -1;
+    }
+
+    if (filter_input(&replacement, value, self->dsp.base.bufsize) < 0)
+    {
+        return -1;
+    }
+
+    if (filter_error(asig_biquada_set_b1(&self->dsp, replacement.stream->core)) < 0)
+    {
+        Asig_ClearParameter(&replacement);
+
+        return -1;
+    }
+
+    Asig_ClearParameter(&self->b1);
+    self->b1 = replacement;
+
+    return 0;
+}
+
+static PyObject *Biquada_setB1(Biquada *self, PyObject *arg)
+{
+    if (Biquada_set_b1(self, arg, NULL) < 0)
+    {
+        return NULL;
+    }
+
+    Py_RETURN_NONE;
+}
+
+static PyObject *Biquada_get_b2(Biquada *self, void *closure)
+{
+    return Py_NewRef(self->b2.object);
+}
+
+static int Biquada_set_b2(Biquada *self, PyObject *value, void *closure)
+{
+    AsigParameter replacement = {0};
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete b2.");
+
+        return -1;
+    }
+
+    if (filter_input(&replacement, value, self->dsp.base.bufsize) < 0)
+    {
+        return -1;
+    }
+
+    if (filter_error(asig_biquada_set_b2(&self->dsp, replacement.stream->core)) < 0)
+    {
+        Asig_ClearParameter(&replacement);
+
+        return -1;
+    }
+
+    Asig_ClearParameter(&self->b2);
+    self->b2 = replacement;
+
+    return 0;
+}
+
+static PyObject *Biquada_setB2(Biquada *self, PyObject *arg)
+{
+    if (Biquada_set_b2(self, arg, NULL) < 0)
+    {
+        return NULL;
+    }
+
+    Py_RETURN_NONE;
+}
+
+static PyObject *Biquada_get_a0(Biquada *self, void *closure)
+{
+    return Py_NewRef(self->a0.object);
+}
+
+static int Biquada_set_a0(Biquada *self, PyObject *value, void *closure)
+{
+    AsigParameter replacement = {0};
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete a0.");
+
+        return -1;
+    }
+
+    if (filter_input(&replacement, value, self->dsp.base.bufsize) < 0)
+    {
+        return -1;
+    }
+
+    if (filter_error(asig_biquada_set_a0(&self->dsp, replacement.stream->core)) < 0)
+    {
+        Asig_ClearParameter(&replacement);
+
+        return -1;
+    }
+
+    Asig_ClearParameter(&self->a0);
+    self->a0 = replacement;
+
+    return 0;
+}
+
+static PyObject *Biquada_setA0(Biquada *self, PyObject *arg)
+{
+    if (Biquada_set_a0(self, arg, NULL) < 0)
+    {
+        return NULL;
+    }
+
+    Py_RETURN_NONE;
+}
+
+static PyObject *Biquada_get_a1(Biquada *self, void *closure)
+{
+    return Py_NewRef(self->a1.object);
+}
+
+static int Biquada_set_a1(Biquada *self, PyObject *value, void *closure)
+{
+    AsigParameter replacement = {0};
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete a1.");
+
+        return -1;
+    }
+
+    if (filter_input(&replacement, value, self->dsp.base.bufsize) < 0)
+    {
+        return -1;
+    }
+
+    if (filter_error(asig_biquada_set_a1(&self->dsp, replacement.stream->core)) < 0)
+    {
+        Asig_ClearParameter(&replacement);
+
+        return -1;
+    }
+
+    Asig_ClearParameter(&self->a1);
+    self->a1 = replacement;
+
+    return 0;
+}
+
+static PyObject *Biquada_setA1(Biquada *self, PyObject *arg)
+{
+    if (Biquada_set_a1(self, arg, NULL) < 0)
+    {
+        return NULL;
+    }
+
+    Py_RETURN_NONE;
+}
+
+static PyObject *Biquada_get_a2(Biquada *self, void *closure)
+{
+    return Py_NewRef(self->a2.object);
+}
+
+static int Biquada_set_a2(Biquada *self, PyObject *value, void *closure)
+{
+    AsigParameter replacement = {0};
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete a2.");
+
+        return -1;
+    }
+
+    if (filter_input(&replacement, value, self->dsp.base.bufsize) < 0)
+    {
+        return -1;
+    }
+
+    if (filter_error(asig_biquada_set_a2(&self->dsp, replacement.stream->core)) < 0)
+    {
+        Asig_ClearParameter(&replacement);
+
+        return -1;
+    }
+
+    Asig_ClearParameter(&self->a2);
+    self->a2 = replacement;
+
+    return 0;
+}
+
+static PyObject *Biquada_setA2(Biquada *self, PyObject *arg)
+{
+    if (Biquada_set_a2(self, arg, NULL) < 0)
+    {
+        return NULL;
+    }
+
+    Py_RETURN_NONE;
+}
+
+static PyObject *Biquada_new(PyTypeObject *subtype, PyObject *args, PyObject *kwds)
+{
+    PyObject *input = NULL;
+    PyObject *b0 = NULL;
+    PyObject *b1 = NULL;
+    PyObject *b2 = NULL;
+    PyObject *a0 = NULL;
+    PyObject *a1 = NULL;
+    PyObject *a2 = NULL;
+    PyObject *mul = NULL;
+    PyObject *add = NULL;
+
+    /* Public constructor keyword order. */
+    static char *keywords[] = {"input", "b0", "b1", "b2", "a0", "a1", "a2", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(
+        args,
+        kwds,
+        "OOOOOOOOO",
+        keywords,
+        &input,
+        &b0,
+        &b1,
+        &b2,
+        &a0,
+        &a1,
+        &a2,
+        &mul,
+        &add
+    ))
+    {
+        return NULL;
+    }
+
+    Biquada *self = (Biquada *)subtype->tp_alloc(subtype, 0);
+    if (!self)
+    {
+        return NULL;
+    }
+
+    INIT_OBJECT_COMMON_DSP
+    asig_server *server = &((Server *)self->server)->dsp;
+    int frames = asig_server_get_buffer_size(server);
+    if (filter_input(&self->input, input, frames) < 0 ||
+        filter_input(&self->b0, b0, frames) < 0 ||
+        filter_input(&self->b1, b1, frames) < 0 ||
+        filter_input(&self->b2, b2, frames) < 0 ||
+        filter_input(&self->a0, a0, frames) < 0 ||
+        filter_input(&self->a1, a1, frames) < 0 ||
+        filter_input(&self->a2, a2, frames) < 0)
+    {
         Py_DECREF(self);
+
         return NULL;
     }
 
-    INIT_INPUT_STREAM
-
-    if (b0tmp)
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setB0", b0tmp);
-
-    if (b1tmp)
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setB1", b1tmp);
-
-    if (b2tmp)
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setB2", b2tmp);
-
-    if (a0tmp)
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setA0", a0tmp);
-
-    if (a1tmp)
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setA1", a1tmp);
-
-    if (a2tmp)
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setA2", a2tmp);
-
-    if (multmp)
+    asig_status status = asig_biquada_init_from_server(
+        &self->dsp,
+        server,
+        self->input.stream->core,
+        self->b0.stream->core,
+        self->b1.stream->core,
+        self->b2.stream->core,
+        self->a0.stream->core,
+        self->a1.stream->core,
+        self->a2.stream->core,
+        NULL
+    );
+    if (filter_error(status) < 0)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
+        Py_DECREF(self);
+
+        return NULL;
     }
 
-    if (addtmp)
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Biquada_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    if (mul)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", mul);
+    }
+
+    if (add)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", add);
     }
 
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
 
-    (*self->mode_func_ptr)(self);
-
     return (PyObject *)self;
 }
 
-static PyObject * Biquada_getServer(Biquada* self) { GET_SERVER };
-static PyObject * Biquada_getStream(Biquada* self) { GET_STREAM };
-static PyObject * Biquada_setMul(Biquada *self, PyObject *arg) { SET_MUL };
-static PyObject * Biquada_setAdd(Biquada *self, PyObject *arg) { SET_ADD };
-static PyObject * Biquada_setSub(Biquada *self, PyObject *arg) { SET_SUB };
-static PyObject * Biquada_setDiv(Biquada *self, PyObject *arg) { SET_DIV };
-
-static PyObject * Biquada_play(Biquada *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * Biquada_out(Biquada *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * Biquada_stop(Biquada *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * Biquada_multiply(Biquada *self, PyObject *arg) { MULTIPLY };
-static PyObject * Biquada_inplace_multiply(Biquada *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * Biquada_add(Biquada *self, PyObject *arg) { ADD };
-static PyObject * Biquada_inplace_add(Biquada *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * Biquada_sub(Biquada *self, PyObject *arg) { SUB };
-static PyObject * Biquada_inplace_sub(Biquada *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * Biquada_div(Biquada *self, PyObject *arg) { DIV };
-static PyObject * Biquada_inplace_div(Biquada *self, PyObject *arg) { INPLACE_DIV };
-
-static PyObject *
-Biquada_setB0(Biquada *self, PyObject *arg)
-{
-    ASSERT_ARG_NOT_NULL
-
-    PyObject *streamtmp = PYO_CALL_METHOD_RET((PyObject *)arg, "_getStream", NULL);
-    self->b0_stream = (Stream *)streamtmp;
-    Py_INCREF(self->b0_stream);
-
-    Py_RETURN_NONE;
-}
-
-static PyObject *
-Biquada_setB1(Biquada *self, PyObject *arg)
-{
-    ASSERT_ARG_NOT_NULL
-
-    PyObject *streamtmp = PYO_CALL_METHOD_RET((PyObject *)arg, "_getStream", NULL);
-    self->b1_stream = (Stream *)streamtmp;
-    Py_INCREF(self->b1_stream);
-
-    Py_RETURN_NONE;
-}
-
-static PyObject *
-Biquada_setB2(Biquada *self, PyObject *arg)
-{
-    ASSERT_ARG_NOT_NULL
-
-    PyObject *streamtmp = PYO_CALL_METHOD_RET((PyObject *)arg, "_getStream", NULL);
-    self->b2_stream = (Stream *)streamtmp;
-    Py_INCREF(self->b2_stream);
-
-    Py_RETURN_NONE;
-}
-
-static PyObject *
-Biquada_setA0(Biquada *self, PyObject *arg)
-{
-    ASSERT_ARG_NOT_NULL
-
-    PyObject *streamtmp = PYO_CALL_METHOD_RET((PyObject *)arg, "_getStream", NULL);
-    self->a0_stream = (Stream *)streamtmp;
-    Py_INCREF(self->a0_stream);
-
-    Py_RETURN_NONE;
-}
-
-static PyObject *
-Biquada_setA1(Biquada *self, PyObject *arg)
-{
-    ASSERT_ARG_NOT_NULL
-
-    PyObject *streamtmp = PYO_CALL_METHOD_RET((PyObject *)arg, "_getStream", NULL);
-    self->a1_stream = (Stream *)streamtmp;
-    Py_INCREF(self->a1_stream);
-
-    Py_RETURN_NONE;
-}
-
-static PyObject *
-Biquada_setA2(Biquada *self, PyObject *arg)
-{
-    ASSERT_ARG_NOT_NULL
-
-    PyObject *streamtmp = PYO_CALL_METHOD_RET((PyObject *)arg, "_getStream", NULL);
-    self->a2_stream = (Stream *)streamtmp;
-    Py_INCREF(self->a2_stream);
-
-    Py_RETURN_NONE;
-}
-
-static PyMemberDef Biquada_members[] =
-{
-    {"server", T_OBJECT_EX, offsetof(Biquada, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(Biquada, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(Biquada, input), 0, "Input sound object."},
-    {"mul", T_OBJECT_EX, offsetof(Biquada, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(Biquada, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
+/* Native-backed properties and immutable binding identities for Biquada. */
+static PyGetSetDef Biquada_getset[] = {
+    {"input", (getter)Biquada_get_input, (setter)Biquada_set_input, NULL, NULL},
+    {"b0", (getter)Biquada_get_b0, (setter)Biquada_set_b0, NULL, NULL},
+    {"b1", (getter)Biquada_get_b1, (setter)Biquada_set_b1, NULL, NULL},
+    {"b2", (getter)Biquada_get_b2, (setter)Biquada_set_b2, NULL, NULL},
+    {"a0", (getter)Biquada_get_a0, (setter)Biquada_set_a0, NULL, NULL},
+    {"a1", (getter)Biquada_get_a1, (setter)Biquada_set_a1, NULL, NULL},
+    {"a2", (getter)Biquada_get_a2, (setter)Biquada_set_a2, NULL, NULL},
+    {"mul", (getter)Biquada_get_mul, (setter)Biquada_set_mul, NULL, NULL},
+    {"add", (getter)Biquada_get_add, (setter)Biquada_set_add, NULL, NULL},
+    {NULL}
 };
 
-static PyMethodDef Biquada_methods[] =
-{
-    {"getServer", (PyCFunction)Biquada_getServer, METH_NOARGS, "Returns server object."},
-    {"_getStream", (PyCFunction)Biquada_getStream, METH_NOARGS, "Returns stream object."},
-    {"play", (PyCFunction)Biquada_play, METH_VARARGS | METH_KEYWORDS, "Starts computing without sending sound to soundcard."},
-    {"out", (PyCFunction)Biquada_out, METH_VARARGS | METH_KEYWORDS, "Starts computing and sends sound to soundcard channel speficied by argument."},
-    {"stop", (PyCFunction)Biquada_stop, METH_VARARGS | METH_KEYWORDS, "Stops computing."},
-    {"setB0", (PyCFunction)Biquada_setB0, METH_O, "Sets b0 coefficient."},
-    {"setB1", (PyCFunction)Biquada_setB1, METH_O, "Sets b1 coefficient."},
-    {"setB2", (PyCFunction)Biquada_setB2, METH_O, "Sets b2 coefficient."},
-    {"setA0", (PyCFunction)Biquada_setA0, METH_O, "Sets a0 coefficient."},
-    {"setA1", (PyCFunction)Biquada_setA1, METH_O, "Sets a1 coefficient."},
-    {"setA2", (PyCFunction)Biquada_setA2, METH_O, "Sets a2 coefficient."},
-    {"setMul", (PyCFunction)Biquada_setMul, METH_O, "Sets oscillator mul factor."},
-    {"setAdd", (PyCFunction)Biquada_setAdd, METH_O, "Sets oscillator add factor."},
-    {"setSub", (PyCFunction)Biquada_setSub, METH_O, "Sets inverse add factor."},
-    {"setDiv", (PyCFunction)Biquada_setDiv, METH_O, "Sets inverse mul factor."},
-    {NULL}  /* Sentinel */
+/* Read-only server and stream references for Biquada. */
+static PyMemberDef Biquada_members[] = {
+    {"server", T_OBJECT_EX, offsetof(Biquada, server), READONLY, "Server."},
+    {"stream", T_OBJECT_EX, offsetof(Biquada, stream), READONLY, "Stream."},
+    {NULL}
 };
 
+/* Public adapter methods for Biquada. */
+static PyMethodDef Biquada_methods[] = {
+    {"getServer", (PyCFunction)Biquada_getServer, METH_NOARGS, "getServer."},
+    {"_getStream", (PyCFunction)Biquada_getStream, METH_NOARGS, "_getStream."},
+    {"play", (PyCFunction)Biquada_play, METH_VARARGS | METH_KEYWORDS, "play."},
+    {"stop", (PyCFunction)Biquada_stop, METH_VARARGS | METH_KEYWORDS, "stop."},
+    {"out", (PyCFunction)Biquada_out, METH_VARARGS | METH_KEYWORDS, "out."},
+    {"setMul", (PyCFunction)Biquada_setMul, METH_O, "setMul."},
+    {"setAdd", (PyCFunction)Biquada_setAdd, METH_O, "setAdd."},
+    {"setDiv", (PyCFunction)Biquada_setDiv, METH_O, "setDiv."},
+    {"setSub", (PyCFunction)Biquada_setSub, METH_O, "setSub."},
+    {"setInput", (PyCFunction)Biquada_setInput, METH_O, "setInput."},
+    {"setB0", (PyCFunction)Biquada_setB0, METH_O, "setB0."},
+    {"setB1", (PyCFunction)Biquada_setB1, METH_O, "setB1."},
+    {"setB2", (PyCFunction)Biquada_setB2, METH_O, "setB2."},
+    {"setA0", (PyCFunction)Biquada_setA0, METH_O, "setA0."},
+    {"setA1", (PyCFunction)Biquada_setA1, METH_O, "setA1."},
+    {"setA2", (PyCFunction)Biquada_setA2, METH_O, "setA2."},
+    {NULL}
+};
+
+/* Python heap type slots for Biquada. */
 static PyType_Slot BiquadaType_slots[] = {
-    {Py_tp_dealloc, Biquada_dealloc},
     {Py_tp_doc, "Biquada objects. Generates a biquadratic filter with direct coefficient control."},
+    {Py_tp_dealloc, Biquada_dealloc},
     {Py_tp_traverse, Biquada_traverse},
     {Py_tp_clear, Biquada_clear},
     {Py_tp_methods, Biquada_methods},
     {Py_tp_members, Biquada_members},
+    {Py_tp_getset, Biquada_getset},
+    {Py_tp_new, Biquada_new},
+    {Py_nb_multiply, Biquada_multiply},
     {Py_nb_add, Biquada_add},
     {Py_nb_subtract, Biquada_sub},
-    {Py_nb_multiply, Biquada_multiply},
     {Py_nb_true_divide, Biquada_div},
+    {Py_nb_inplace_multiply, Biquada_inplace_multiply},
     {Py_nb_inplace_add, Biquada_inplace_add},
     {Py_nb_inplace_subtract, Biquada_inplace_sub},
-    {Py_nb_inplace_multiply, Biquada_inplace_multiply},
     {Py_nb_inplace_true_divide, Biquada_inplace_div},
-    {Py_tp_new, Biquada_new},
     {0, NULL}
 };
 
-static PyType_Spec BiquadaType_spec =
-{
-    "_pyo.Biquada_base",
-    sizeof(Biquada),
-    0,
-    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
-    BiquadaType_slots
+/* Python heap type specification for Biquada. */
+static PyType_Spec BiquadaType_spec = {
+    "_pyo.Biquada_base", sizeof(Biquada), 0,
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC, BiquadaType_slots
 };
 
-PyTypeObject *
-PyoCreateBiquadaType(PyObject *module)
+PyTypeObject *PyoCreateBiquadaType(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &BiquadaType_spec, NULL);
 }
 
-/*** Typical EQ filter ***/
+/* Python source owners and concrete native EQ state. */
 typedef struct
 {
-    pyo_audio_HEAD
-    PyObject *input;
-    Stream *input_stream;
-    PyObject *freq;
-    Stream *freq_stream;
-    PyObject *q;
-    Stream *q_stream;
-    PyObject *boost;
-    Stream *boost_stream;
-    void (*coeffs_func_ptr)(void *);
-    int init;
-    int modebuffer[5]; // need at least 2 slots for mul & add
-    int filtertype;
-    MYFLT nyquist;
-    MYFLT twoPiOverSr;
-    // sample memories
-    MYFLT x1;
-    MYFLT x2;
-    MYFLT y1;
-    MYFLT y2;
-    // variables
-    MYFLT A;
-    MYFLT c;
-    MYFLT w0;
-    MYFLT alpha;
-    // coefficients
-    MYFLT b0;
-    MYFLT b1;
-    MYFLT b2;
-    MYFLT a0;
-    MYFLT a1;
-    MYFLT a2;
+    asig_audio_HEAD
+    AsigParameter input;
+    AsigParameter freq;
+    AsigParameter q;
+    AsigParameter boost;
+    asig_eq dsp;
 } EQ;
 
-static void
-EQ_compute_coeffs_peak(EQ *self)
+static void EQ_compute(EQ *self)
 {
-    MYFLT alphaMul = self->alpha * self->A;
-    MYFLT alphaDiv = self->alpha / self->A;
-
-    self->b0 = 1.0 + alphaMul;
-    self->b1 = self->a1 = -2.0 * self->c;
-    self->b2 = 1.0 - alphaMul;
-    self->a0 = 1.0 / (1.0 + alphaDiv);
-    self->a2 = 1.0 - alphaDiv;
+    asig_eq_process(&self->dsp);
 }
 
-static void
-EQ_compute_coeffs_lowshelf(EQ *self)
+static int EQ_traverse(EQ *self, visitproc visit, void *arg)
 {
-    MYFLT twoSqrtAAlpha = MYSQRT(self->A * 2.0) * self->alpha;
-    MYFLT AminOneC = (self->A - 1.0) * self->c;
-    MYFLT AAddOneC = (self->A + 1.0) * self->c;
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
+    Py_VISIT(self->input.object);
+    Py_VISIT(self->input.stream);
+    Py_VISIT(self->freq.object);
+    Py_VISIT(self->freq.stream);
+    Py_VISIT(self->q.object);
+    Py_VISIT(self->q.stream);
+    Py_VISIT(self->boost.object);
+    Py_VISIT(self->boost.stream);
 
-    self->b0 = self->A * ((self->A + 1.0) - AminOneC + twoSqrtAAlpha);
-    self->b1 = 2.0 * self->A * ((self->A - 1.0) - AAddOneC);
-    self->b2 = self->A * ((self->A + 1.0) - AminOneC - twoSqrtAAlpha);
-    self->a0 = 1.0 / ((self->A + 1.0) + AminOneC + twoSqrtAAlpha);
-    self->a1 = -2.0 * ((self->A - 1.0) + AAddOneC);
-    self->a2 = (self->A + 1.0) + AminOneC - twoSqrtAAlpha;
-}
-
-static void
-EQ_compute_coeffs_highshelf(EQ *self)
-{
-    MYFLT twoSqrtAAlpha = MYSQRT(self->A * 2.0) * self->alpha;
-    MYFLT AminOneC = (self->A - 1.0) * self->c;
-    MYFLT AAddOneC = (self->A + 1.0) * self->c;
-
-    self->b0 = self->A * ((self->A + 1.0) + AminOneC + twoSqrtAAlpha);
-    self->b1 = -2.0 * self->A * ((self->A - 1.0) + AAddOneC);
-    self->b2 = self->A * ((self->A + 1.0) + AminOneC - twoSqrtAAlpha);
-    self->a0 = 1.0 / ((self->A + 1.0) - AminOneC + twoSqrtAAlpha);
-    self->a1 = 2.0 * ((self->A - 1.0) - AAddOneC);
-    self->a2 = (self->A + 1.0) - AminOneC - twoSqrtAAlpha;
-}
-
-static void
-EQ_compute_variables(EQ *self, MYFLT freq, MYFLT q, MYFLT boost)
-{
-    if (freq <= 1)
-        freq = 1;
-    else if (freq >= self->nyquist)
-        freq = self->nyquist;
-
-    self->A = MYPOW(10.0, boost / 40.0);
-    self->w0 = freq * self->twoPiOverSr;
-    self->c = MYCOS(self->w0);
-    self->alpha = MYSIN(self->w0) / (2 * q);
-    (*self->coeffs_func_ptr)(self);
-}
-
-static void
-EQ_filters_iii(EQ *self)
-{
-    MYFLT val;
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    if (self->init == 1)
-    {
-        self->x1 = self->x2 = self->y1 = self->y2 = in[0];
-        self->init = 0;
-    }
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        val = ( (self->b0 * in[i]) + (self->b1 * self->x1) + (self->b2 * self->x2) - (self->a1 * self->y1) - (self->a2 * self->y2) ) * self->a0;
-        self->y2 = self->y1;
-        self->data[i] = self->y1 = val;
-        self->x2 = self->x1;
-        self->x1 = in[i];
-    }
-}
-
-static void
-EQ_filters_aii(EQ *self)
-{
-    MYFLT val, q, boost;
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    if (self->init == 1)
-    {
-        self->x1 = self->x2 = self->y1 = self->y2 = in[0];
-        self->init = 0;
-    }
-
-    MYFLT *fr = Stream_getData((Stream *)self->freq_stream);
-    q = PyFloat_AS_DOUBLE(self->q);
-    boost = PyFloat_AS_DOUBLE(self->boost);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        EQ_compute_variables(self, fr[i], q, boost);
-        val = ( (self->b0 * in[i]) + (self->b1 * self->x1) + (self->b2 * self->x2) - (self->a1 * self->y1) - (self->a2 * self->y2) ) * self->a0;
-        self->y2 = self->y1;
-        self->data[i] = self->y1 = val;
-        self->x2 = self->x1;
-        self->x1 = in[i];
-    }
-}
-
-static void
-EQ_filters_iai(EQ *self)
-{
-    MYFLT val, fr, boost;
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    if (self->init == 1)
-    {
-        self->x1 = self->x2 = self->y1 = self->y2 = in[0];
-        self->init = 0;
-    }
-
-    fr = PyFloat_AS_DOUBLE(self->freq);
-    MYFLT *q = Stream_getData((Stream *)self->q_stream);
-    boost = PyFloat_AS_DOUBLE(self->boost);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        EQ_compute_variables(self, fr, q[i], boost);
-        val = ( (self->b0 * in[i]) + (self->b1 * self->x1) + (self->b2 * self->x2) - (self->a1 * self->y1) - (self->a2 * self->y2) ) * self->a0;
-        self->y2 = self->y1;
-        self->data[i] = self->y1 = val;
-        self->x2 = self->x1;
-        self->x1 = in[i];
-    }
-}
-
-static void
-EQ_filters_aai(EQ *self)
-{
-    MYFLT val, boost;
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    if (self->init == 1)
-    {
-        self->x1 = self->x2 = self->y1 = self->y2 = in[0];
-        self->init = 0;
-    }
-
-    MYFLT *fr = Stream_getData((Stream *)self->freq_stream);
-    MYFLT *q = Stream_getData((Stream *)self->q_stream);
-    boost = PyFloat_AS_DOUBLE(self->boost);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        EQ_compute_variables(self, fr[i], q[i], boost);
-        val = ( (self->b0 * in[i]) + (self->b1 * self->x1) + (self->b2 * self->x2) - (self->a1 * self->y1) - (self->a2 * self->y2) ) * self->a0;
-        self->y2 = self->y1;
-        self->data[i] = self->y1 = val;
-        self->x2 = self->x1;
-        self->x1 = in[i];
-    }
-}
-
-static void
-EQ_filters_iia(EQ *self)
-{
-    MYFLT val, fr, q;
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    if (self->init == 1)
-    {
-        self->x1 = self->x2 = self->y1 = self->y2 = in[0];
-        self->init = 0;
-    }
-
-    fr = PyFloat_AS_DOUBLE(self->freq);
-    q = PyFloat_AS_DOUBLE(self->q);
-    MYFLT *boost = Stream_getData((Stream *)self->boost_stream);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        EQ_compute_variables(self, fr, q, boost[i]);
-        val = ( (self->b0 * in[i]) + (self->b1 * self->x1) + (self->b2 * self->x2) - (self->a1 * self->y1) - (self->a2 * self->y2) ) * self->a0;
-        self->y2 = self->y1;
-        self->data[i] = self->y1 = val;
-        self->x2 = self->x1;
-        self->x1 = in[i];
-    }
-}
-
-static void
-EQ_filters_aia(EQ *self)
-{
-    MYFLT val, q;
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    if (self->init == 1)
-    {
-        self->x1 = self->x2 = self->y1 = self->y2 = in[0];
-        self->init = 0;
-    }
-
-    MYFLT *fr = Stream_getData((Stream *)self->freq_stream);
-    q = PyFloat_AS_DOUBLE(self->q);
-    MYFLT *boost = Stream_getData((Stream *)self->boost_stream);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        EQ_compute_variables(self, fr[i], q, boost[i]);
-        val = ( (self->b0 * in[i]) + (self->b1 * self->x1) + (self->b2 * self->x2) - (self->a1 * self->y1) - (self->a2 * self->y2) ) * self->a0;
-        self->y2 = self->y1;
-        self->data[i] = self->y1 = val;
-        self->x2 = self->x1;
-        self->x1 = in[i];
-    }
-}
-
-static void
-EQ_filters_iaa(EQ *self)
-{
-    MYFLT val, fr;
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    if (self->init == 1)
-    {
-        self->x1 = self->x2 = self->y1 = self->y2 = in[0];
-        self->init = 0;
-    }
-
-    fr = PyFloat_AS_DOUBLE(self->freq);
-    MYFLT *q = Stream_getData((Stream *)self->q_stream);
-    MYFLT *boost = Stream_getData((Stream *)self->boost_stream);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        EQ_compute_variables(self, fr, q[i], boost[i]);
-        val = ( (self->b0 * in[i]) + (self->b1 * self->x1) + (self->b2 * self->x2) - (self->a1 * self->y1) - (self->a2 * self->y2) ) * self->a0;
-        self->y2 = self->y1;
-        self->data[i] = self->y1 = val;
-        self->x2 = self->x1;
-        self->x1 = in[i];
-    }
-}
-
-static void
-EQ_filters_aaa(EQ *self)
-{
-    MYFLT val;
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    if (self->init == 1)
-    {
-        self->x1 = self->x2 = self->y1 = self->y2 = in[0];
-        self->init = 0;
-    }
-
-    MYFLT *fr = Stream_getData((Stream *)self->freq_stream);
-    MYFLT *q = Stream_getData((Stream *)self->q_stream);
-    MYFLT *boost = Stream_getData((Stream *)self->boost_stream);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        EQ_compute_variables(self, fr[i], q[i], boost[i]);
-        val = ( (self->b0 * in[i]) + (self->b1 * self->x1) + (self->b2 * self->x2) - (self->a1 * self->y1) - (self->a2 * self->y2) ) * self->a0;
-        self->y2 = self->y1;
-        self->data[i] = self->y1 = val;
-        self->x2 = self->x1;
-        self->x1 = in[i];
-    }
-}
-
-static void EQ_postprocessing_ii(EQ *self) { POST_PROCESSING_II };
-static void EQ_postprocessing_ai(EQ *self) { POST_PROCESSING_AI };
-static void EQ_postprocessing_ia(EQ *self) { POST_PROCESSING_IA };
-static void EQ_postprocessing_aa(EQ *self) { POST_PROCESSING_AA };
-static void EQ_postprocessing_ireva(EQ *self) { POST_PROCESSING_IREVA };
-static void EQ_postprocessing_areva(EQ *self) { POST_PROCESSING_AREVA };
-static void EQ_postprocessing_revai(EQ *self) { POST_PROCESSING_REVAI };
-static void EQ_postprocessing_revaa(EQ *self) { POST_PROCESSING_REVAA };
-static void EQ_postprocessing_revareva(EQ *self) { POST_PROCESSING_REVAREVA };
-
-static void
-EQ_setProcMode(EQ *self)
-{
-    int procmode, muladdmode;
-    procmode = self->modebuffer[2] + self->modebuffer[3] * 10 + self->modebuffer[4] * 100;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
-
-    switch (self->filtertype)
-    {
-        case 0:
-            self->coeffs_func_ptr = PYO_AUDIO_CALLBACK(EQ_compute_coeffs_peak);
-            break;
-
-        case 1:
-            self->coeffs_func_ptr = PYO_AUDIO_CALLBACK(EQ_compute_coeffs_lowshelf);
-            break;
-
-        case 2:
-            self->coeffs_func_ptr = PYO_AUDIO_CALLBACK(EQ_compute_coeffs_highshelf);
-            break;
-    }
-
-    switch (procmode)
-    {
-        case 0:
-            EQ_compute_variables(self, PyFloat_AS_DOUBLE(self->freq), PyFloat_AS_DOUBLE(self->q), PyFloat_AS_DOUBLE(self->boost));
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(EQ_filters_iii);
-            break;
-
-        case 1:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(EQ_filters_aii);
-            break;
-
-        case 10:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(EQ_filters_iai);
-            break;
-
-        case 11:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(EQ_filters_aai);
-            break;
-
-        case 100:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(EQ_filters_iia);
-            break;
-
-        case 101:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(EQ_filters_aia);
-            break;
-
-        case 110:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(EQ_filters_iaa);
-            break;
-
-        case 111:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(EQ_filters_aaa);
-            break;
-    }
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(EQ_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(EQ_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(EQ_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(EQ_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(EQ_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(EQ_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(EQ_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(EQ_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(EQ_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-EQ_compute_next_data_frame(EQ *self)
-{
-    (*self->proc_func_ptr)(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-EQ_traverse(EQ *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->input);
-    Py_VISIT(self->freq);
-    Py_VISIT(self->q);
-    Py_VISIT(self->boost);
     return 0;
 }
 
-static int
-EQ_clear(EQ *self)
+static int EQ_clear(EQ *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->input);
-    Py_CLEAR(self->freq);
-    Py_CLEAR(self->q);
-    Py_CLEAR(self->boost);
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_eq_destroy(&self->dsp);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Asig_ClearParameter(&self->input);
+    Asig_ClearParameter(&self->freq);
+    Asig_ClearParameter(&self->q);
+    Asig_ClearParameter(&self->boost);
+    Py_CLEAR(self->server);
+
     return 0;
 }
 
-static void
-EQ_dealloc(EQ* self)
+static void EQ_dealloc(EQ *self)
 {
-    pyo_DEALLOC
+    pyo_GC_UNTRACK(self);
     EQ_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-EQ_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject *EQ_getServer(EQ *self)
 {
-    int i;
-    PyObject *inputtmp, *input_streamtmp, *freqtmp = NULL, *qtmp = NULL, *boosttmp = NULL, *multmp = NULL, *addtmp = NULL;
-    EQ *self;
-    self = (EQ *)type->tp_alloc(type, 0);
-    if (self == NULL)
-        return NULL;
-
-    self->freq = PyFloat_FromDouble(1000);
-    self->q = PyFloat_FromDouble(1);
-    self->boost = PyFloat_FromDouble(-3.0);
-    self->filtertype = 0;
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
-    self->modebuffer[2] = 0;
-    self->modebuffer[3] = 0;
-    self->modebuffer[4] = 0;
-    self->init = 1;
-
-    INIT_OBJECT_COMMON
-
-    self->nyquist = (MYFLT)self->sr * 0.49;
-    self->twoPiOverSr = TWOPI / (MYFLT)self->sr;
-
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(EQ_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(EQ_setProcMode);
-
-    static char *kwlist[] = {"input", "freq", "q", "boost", "type", "mul", "add", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "O|OOOiOO", kwlist, &inputtmp, &freqtmp, &qtmp, &boosttmp, &self->filtertype, &multmp, &addtmp)) {
-        Py_DECREF(self);
-        return NULL;
-    }
-
-    INIT_INPUT_STREAM
-
-    if (freqtmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFreq", freqtmp);
-    }
-
-    if (qtmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setQ", qtmp);
-    }
-
-    if (boosttmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setBoost", boosttmp);
-    }
-
-    if (multmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
-    }
-
-    if (addtmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
-    }
-
-    PYO_ADD_STREAM_OR_RETURN_NULL(self);
-
-    (*self->mode_func_ptr)(self);
-
-    return (PyObject *)self;
+    GET_SERVER
 }
 
-static PyObject * EQ_getServer(EQ* self) { GET_SERVER };
-static PyObject * EQ_getStream(EQ* self) { GET_STREAM };
-static PyObject * EQ_setMul(EQ *self, PyObject *arg) { SET_MUL };
-static PyObject * EQ_setAdd(EQ *self, PyObject *arg) { SET_ADD };
-static PyObject * EQ_setSub(EQ *self, PyObject *arg) { SET_SUB };
-static PyObject * EQ_setDiv(EQ *self, PyObject *arg) { SET_DIV };
-
-static PyObject * EQ_play(EQ *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * EQ_out(EQ *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * EQ_stop(EQ *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * EQ_multiply(EQ *self, PyObject *arg) { MULTIPLY };
-static PyObject * EQ_inplace_multiply(EQ *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * EQ_add(EQ *self, PyObject *arg) { ADD };
-static PyObject * EQ_inplace_add(EQ *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * EQ_sub(EQ *self, PyObject *arg) { SUB };
-static PyObject * EQ_inplace_sub(EQ *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * EQ_div(EQ *self, PyObject *arg) { DIV };
-static PyObject * EQ_inplace_div(EQ *self, PyObject *arg) { INPLACE_DIV };
-
-static PyObject * EQ_setFreq(EQ *self, PyObject *arg) { SET_PARAM(self->freq, self->freq_stream, 2); }
-static PyObject * EQ_setQ(EQ *self, PyObject *arg) { SET_PARAM(self->q, self->q_stream, 3); }
-static PyObject * EQ_setBoost(EQ *self, PyObject *arg) { SET_PARAM(self->boost, self->boost_stream, 4); }
-
-static PyObject *
-EQ_setType(EQ *self, PyObject *arg)
+static PyObject *EQ_getStream(EQ *self)
 {
-    ASSERT_ARG_NOT_NULL
+    GET_STREAM
+}
 
-    if (PyLong_Check(arg))
+static PyObject *EQ_play(EQ *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 0);
+}
+
+static PyObject *EQ_stop(EQ *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Stop(&self->dsp.base, args, kwds);
+}
+
+static PyObject *EQ_setMul(EQ *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *EQ_setAdd(EQ *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *EQ_setDiv(EQ *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *EQ_setSub(EQ *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *EQ_multiply(EQ *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject *EQ_add(EQ *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject *EQ_sub(EQ *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject *EQ_div(EQ *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject *EQ_inplace_multiply(EQ *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject *EQ_inplace_add(EQ *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject *EQ_inplace_sub(EQ *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject *EQ_inplace_div(EQ *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject *EQ_get_mul(EQ *self, void *closure)
+{
+    (void)closure;
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int EQ_set_mul(EQ *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
     {
-        self->filtertype = PyLong_AsLong(arg);
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
     }
 
-    (*self->mode_func_ptr)(self);
+    PyObject *result = EQ_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+    return 0;
+}
+
+static PyObject *EQ_get_add(EQ *self, void *closure)
+{
+    (void)closure;
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int EQ_set_add(EQ *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = EQ_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+    return 0;
+}
+
+static PyObject *EQ_out(EQ *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 1);
+}
+
+static void EQ_apply_freq(void *object, double value, const asig_stream *source)
+{
+    filter_error(asig_eq_set_freq(object, value, source));
+}
+
+static PyObject *EQ_setFreq(EQ *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->freq, EQ_apply_freq, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *EQ_get_freq(EQ *self, void *closure)
+{
+    return Asig_GetParameter(&self->freq, self->dsp.freq);
+}
+
+static int EQ_set_freq(EQ *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete freq.");
+
+        return -1;
+    }
+
+    PyObject *result = EQ_setFreq(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void EQ_apply_q(void *object, double value, const asig_stream *source)
+{
+    filter_error(asig_eq_set_q(object, value, source));
+}
+
+static PyObject *EQ_setQ(EQ *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->q, EQ_apply_q, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *EQ_get_q(EQ *self, void *closure)
+{
+    return Asig_GetParameter(&self->q, self->dsp.q);
+}
+
+static int EQ_set_q(EQ *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete q.");
+
+        return -1;
+    }
+
+    PyObject *result = EQ_setQ(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void EQ_apply_boost(void *object, double value, const asig_stream *source)
+{
+    filter_error(asig_eq_set_boost(object, value, source));
+}
+
+static PyObject *EQ_setBoost(EQ *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->boost, EQ_apply_boost, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *EQ_get_boost(EQ *self, void *closure)
+{
+    return Asig_GetParameter(&self->boost, self->dsp.boost);
+}
+
+static int EQ_set_boost(EQ *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete boost.");
+
+        return -1;
+    }
+
+    PyObject *result = EQ_setBoost(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *EQ_get_input(EQ *self, void *closure)
+{
+    return Py_NewRef(self->input.object);
+}
+
+static int EQ_set_input(EQ *self, PyObject *value, void *closure)
+{
+    AsigParameter replacement = {0};
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete input.");
+
+        return -1;
+    }
+
+    if (filter_input(&replacement, value, self->dsp.base.bufsize) < 0)
+    {
+        return -1;
+    }
+
+    if (filter_error(asig_eq_set_input(&self->dsp, replacement.stream->core)) < 0)
+    {
+        Asig_ClearParameter(&replacement);
+
+        return -1;
+    }
+
+    Asig_ClearParameter(&self->input);
+    self->input = replacement;
+
+    return 0;
+}
+
+static PyObject *EQ_setInput(EQ *self, PyObject *arg)
+{
+    if (EQ_set_input(self, arg, NULL) < 0)
+    {
+        return NULL;
+    }
 
     Py_RETURN_NONE;
 }
 
-static PyMemberDef EQ_members[] =
+static PyObject *EQ_setType(EQ *self, PyObject *arg)
 {
-    {"server", T_OBJECT_EX, offsetof(EQ, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(EQ, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(EQ, input), 0, "Input sound object."},
-    {"freq", T_OBJECT_EX, offsetof(EQ, freq), 0, "Cutoff frequency in cycle per second."},
-    {"q", T_OBJECT_EX, offsetof(EQ, q), 0, "Q factor."},
-    {"boost", T_OBJECT_EX, offsetof(EQ, boost), 0, "Boost factor."},
-    {"mul", T_OBJECT_EX, offsetof(EQ, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(EQ, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
+    int value;
+    if (filter_int(arg, &value) < 0 || filter_error(asig_eq_set_type(&self->dsp, value)) < 0)
+    {
+        return NULL;
+    }
+
+    Py_RETURN_NONE;
+}
+
+static PyObject *EQ_new(PyTypeObject *subtype, PyObject *args, PyObject *kwds)
+{
+    PyObject *input = NULL;
+    PyObject *freq = NULL;
+    PyObject *q = NULL;
+    PyObject *boost = NULL;
+    PyObject *mul = NULL;
+    PyObject *add = NULL;
+    int filtertype = 0;
+
+    /* Public constructor keyword order. */
+    static char *keywords[] = {"input", "freq", "q", "boost", "type", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(
+        args,
+        kwds,
+        "O|OOOiOO",
+        keywords,
+        &input,
+        &freq,
+        &q,
+        &boost,
+        &filtertype,
+        &mul,
+        &add
+    ))
+    {
+        return NULL;
+    }
+
+    EQ *self = (EQ *)subtype->tp_alloc(subtype, 0);
+    if (!self)
+    {
+        return NULL;
+    }
+
+    INIT_OBJECT_COMMON_DSP
+    asig_server *server = &((Server *)self->server)->dsp;
+    int frames = asig_server_get_buffer_size(server);
+    if (filter_input(&self->input, input, frames) < 0)
+    {
+        Py_DECREF(self);
+
+        return NULL;
+    }
+
+    asig_status status = asig_eq_init_from_server(
+        &self->dsp,
+        server,
+        self->input.stream->core,
+        filtertype,
+        NULL
+    );
+    if (filter_error(status) < 0)
+    {
+        Py_DECREF(self);
+
+        return NULL;
+    }
+
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(EQ_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    if (freq)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFreq", freq);
+    }
+
+    if (q)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setQ", q);
+    }
+
+    if (boost)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setBoost", boost);
+    }
+
+    if (mul)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", mul);
+    }
+
+    if (add)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", add);
+    }
+
+    PYO_ADD_STREAM_OR_RETURN_NULL(self);
+
+    return (PyObject *)self;
+}
+
+/* Native-backed properties and immutable binding identities for EQ. */
+static PyGetSetDef EQ_getset[] = {
+    {"input", (getter)EQ_get_input, (setter)EQ_set_input, NULL, NULL},
+    {"freq", (getter)EQ_get_freq, (setter)EQ_set_freq, NULL, NULL},
+    {"q", (getter)EQ_get_q, (setter)EQ_set_q, NULL, NULL},
+    {"boost", (getter)EQ_get_boost, (setter)EQ_set_boost, NULL, NULL},
+    {"mul", (getter)EQ_get_mul, (setter)EQ_set_mul, NULL, NULL},
+    {"add", (getter)EQ_get_add, (setter)EQ_set_add, NULL, NULL},
+    {NULL}
 };
 
-static PyMethodDef EQ_methods[] =
-{
-    {"getServer", (PyCFunction)EQ_getServer, METH_NOARGS, "Returns server object."},
-    {"_getStream", (PyCFunction)EQ_getStream, METH_NOARGS, "Returns stream object."},
-    {"play", (PyCFunction)EQ_play, METH_VARARGS | METH_KEYWORDS, "Starts computing without sending sound to soundcard."},
-    {"out", (PyCFunction)EQ_out, METH_VARARGS | METH_KEYWORDS, "Starts computing and sends sound to soundcard channel speficied by argument."},
-    {"stop", (PyCFunction)EQ_stop, METH_VARARGS | METH_KEYWORDS, "Stops computing."},
-    {"setFreq", (PyCFunction)EQ_setFreq, METH_O, "Sets filter cutoff frequency in cycle per second."},
-    {"setQ", (PyCFunction)EQ_setQ, METH_O, "Sets filter Q factor."},
-    {"setBoost", (PyCFunction)EQ_setBoost, METH_O, "Sets filter boost factor."},
-    {"setType", (PyCFunction)EQ_setType, METH_O, "Sets filter type factor."},
-    {"setMul", (PyCFunction)EQ_setMul, METH_O, "Sets oscillator mul factor."},
-    {"setAdd", (PyCFunction)EQ_setAdd, METH_O, "Sets oscillator add factor."},
-    {"setSub", (PyCFunction)EQ_setSub, METH_O, "Sets inverse add factor."},
-    {"setDiv", (PyCFunction)EQ_setDiv, METH_O, "Sets inverse mul factor."},
-    {NULL}  /* Sentinel */
+/* Read-only server and stream references for EQ. */
+static PyMemberDef EQ_members[] = {
+    {"server", T_OBJECT_EX, offsetof(EQ, server), READONLY, "Server."},
+    {"stream", T_OBJECT_EX, offsetof(EQ, stream), READONLY, "Stream."},
+    {NULL}
 };
 
+/* Public adapter methods for EQ. */
+static PyMethodDef EQ_methods[] = {
+    {"getServer", (PyCFunction)EQ_getServer, METH_NOARGS, "getServer."},
+    {"_getStream", (PyCFunction)EQ_getStream, METH_NOARGS, "_getStream."},
+    {"play", (PyCFunction)EQ_play, METH_VARARGS | METH_KEYWORDS, "play."},
+    {"stop", (PyCFunction)EQ_stop, METH_VARARGS | METH_KEYWORDS, "stop."},
+    {"out", (PyCFunction)EQ_out, METH_VARARGS | METH_KEYWORDS, "out."},
+    {"setMul", (PyCFunction)EQ_setMul, METH_O, "setMul."},
+    {"setAdd", (PyCFunction)EQ_setAdd, METH_O, "setAdd."},
+    {"setDiv", (PyCFunction)EQ_setDiv, METH_O, "setDiv."},
+    {"setSub", (PyCFunction)EQ_setSub, METH_O, "setSub."},
+    {"setInput", (PyCFunction)EQ_setInput, METH_O, "setInput."},
+    {"setFreq", (PyCFunction)EQ_setFreq, METH_O, "setFreq."},
+    {"setQ", (PyCFunction)EQ_setQ, METH_O, "setQ."},
+    {"setBoost", (PyCFunction)EQ_setBoost, METH_O, "setBoost."},
+    {"setType", (PyCFunction)EQ_setType, METH_O, "setType."},
+    {NULL}
+};
+
+/* Python heap type slots for EQ. */
 static PyType_Slot EQType_slots[] = {
-    {Py_tp_dealloc, EQ_dealloc},
     {Py_tp_doc, "EQ objects. Generates a biquadratic filter."},
+    {Py_tp_dealloc, EQ_dealloc},
     {Py_tp_traverse, EQ_traverse},
     {Py_tp_clear, EQ_clear},
     {Py_tp_methods, EQ_methods},
     {Py_tp_members, EQ_members},
+    {Py_tp_getset, EQ_getset},
+    {Py_tp_new, EQ_new},
+    {Py_nb_multiply, EQ_multiply},
     {Py_nb_add, EQ_add},
     {Py_nb_subtract, EQ_sub},
-    {Py_nb_multiply, EQ_multiply},
     {Py_nb_true_divide, EQ_div},
+    {Py_nb_inplace_multiply, EQ_inplace_multiply},
     {Py_nb_inplace_add, EQ_inplace_add},
     {Py_nb_inplace_subtract, EQ_inplace_sub},
-    {Py_nb_inplace_multiply, EQ_inplace_multiply},
     {Py_nb_inplace_true_divide, EQ_inplace_div},
-    {Py_tp_new, EQ_new},
     {0, NULL}
 };
 
-static PyType_Spec EQType_spec =
-{
-    "_pyo.EQ_base",
-    sizeof(EQ),
-    0,
-    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
-    EQType_slots
+/* Python heap type specification for EQ. */
+static PyType_Spec EQType_spec = {
+    "_pyo.EQ_base", sizeof(EQ), 0,
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC, EQType_slots
 };
 
-PyTypeObject *
-PyoCreateEQType(PyObject *module)
+PyTypeObject *PyoCreateEQType(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &EQType_spec, NULL);
 }
 
-/* Performs portamento on audio signal */
+/* Python source owners and concrete native Port state. */
 typedef struct
 {
-    pyo_audio_HEAD
-    PyObject *input;
-    Stream *input_stream;
-    PyObject *risetime;
-    PyObject *falltime;
-    Stream *risetime_stream;
-    Stream *falltime_stream;
-    int modebuffer[4]; // need at least 2 slots for mul & add
-    MYFLT y1; // sample memory
-    MYFLT x1;
-    int dir;
+    asig_audio_HEAD
+    AsigParameter input;
+    AsigParameter risetime;
+    AsigParameter falltime;
+    asig_port dsp;
 } Port;
 
-// inline ?
-static void
-direction(Port *self, MYFLT val)
+static void Port_compute(Port *self)
 {
-    if (val == self->x1)
-        return;
-    else if (val > self->x1)
-        self->dir = 1;
-    else
-        self->dir = 0;
-
-    self->x1 = val;
+    asig_port_process(&self->dsp);
 }
 
-static void
-Port_filters_ii(Port *self)
+static int Port_traverse(Port *self, visitproc visit, void *arg)
 {
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT risetime = PyFloat_AS_DOUBLE(self->risetime);
-    MYFLT falltime = PyFloat_AS_DOUBLE(self->falltime);
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
+    Py_VISIT(self->input.object);
+    Py_VISIT(self->input.stream);
+    Py_VISIT(self->risetime.object);
+    Py_VISIT(self->risetime.stream);
+    Py_VISIT(self->falltime.object);
+    Py_VISIT(self->falltime.stream);
 
-    if (risetime < 0)
-        risetime = 0.0;
-
-    if (falltime < 0)
-        falltime = 0.0;
-
-    MYFLT risefactor = 1.0 / ((risetime + 0.00025) * self->sr);
-    MYFLT fallfactor = 1.0 / ((falltime + 0.00025) * self->sr);
-    MYFLT factors[2] = {fallfactor, risefactor};
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        direction(self, in[i]);
-        self->data[i] = self->y1 = self->y1 + (in[i] - self->y1) * factors[self->dir];
-    }
-}
-
-static void
-Port_filters_ai(Port *self)
-{
-    MYFLT risetime, risefactor;
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT *rt = Stream_getData((Stream *)self->risetime_stream);
-    MYFLT falltime = PyFloat_AS_DOUBLE(self->falltime);
-
-    if (falltime < 0)
-        falltime = 0.0;
-
-    MYFLT fallfactor = 1.0 / ((falltime + 0.00025) * self->sr);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        direction(self, in[i]);
-        risetime = rt[i];
-
-        if (risetime < 0)
-            risetime = 0.0;
-
-        risefactor = (risetime + 0.00025) * self->sr;
-
-        if (self->dir == 1)
-            self->data[i] = self->y1 = self->y1 + (in[i] - self->y1) / risefactor;
-        else
-            self->data[i] = self->y1 = self->y1 + (in[i] - self->y1) * fallfactor;
-    }
-}
-
-static void
-Port_filters_ia(Port *self)
-{
-    MYFLT falltime, fallfactor;
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT *ft = Stream_getData((Stream *)self->falltime_stream);
-    MYFLT risetime = PyFloat_AS_DOUBLE(self->risetime);
-
-    if (risetime < 0)
-        risetime = 0.0;
-
-    MYFLT risefactor = 1.0 / ((risetime + 0.00025) * self->sr);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        direction(self, in[i]);
-        falltime = ft[i];
-
-        if (falltime < 0)
-            falltime = 0.0;
-
-        fallfactor = (falltime + 0.00025) * self->sr;
-
-        if (self->dir == 1)
-            self->data[i] = self->y1 = self->y1 + (in[i] - self->y1) * risefactor;
-        else
-            self->data[i] = self->y1 = self->y1 + (in[i] - self->y1) / fallfactor;
-    }
-}
-
-static void
-Port_filters_aa(Port *self)
-{
-    MYFLT risetime, falltime, risefactor, fallfactor;
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT *rt = Stream_getData((Stream *)self->risetime_stream);
-    MYFLT *ft = Stream_getData((Stream *)self->falltime_stream);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        direction(self, in[i]);
-        risetime = rt[i];
-
-        if (risetime < 0)
-            risetime = 0.0;
-
-        falltime = ft[i];
-
-        if (falltime < 0)
-            falltime = 0.0;
-
-        risefactor = (risetime + 0.00025) * self->sr;
-        fallfactor = (falltime + 0.00025) * self->sr;
-
-        if (self->dir == 1)
-            self->data[i] = self->y1 = self->y1 + (in[i] - self->y1) / risefactor;
-        else
-            self->data[i] = self->y1 = self->y1 + (in[i] - self->y1) / fallfactor;
-    }
-}
-
-static void Port_postprocessing_ii(Port *self) { POST_PROCESSING_II };
-static void Port_postprocessing_ai(Port *self) { POST_PROCESSING_AI };
-static void Port_postprocessing_ia(Port *self) { POST_PROCESSING_IA };
-static void Port_postprocessing_aa(Port *self) { POST_PROCESSING_AA };
-static void Port_postprocessing_ireva(Port *self) { POST_PROCESSING_IREVA };
-static void Port_postprocessing_areva(Port *self) { POST_PROCESSING_AREVA };
-static void Port_postprocessing_revai(Port *self) { POST_PROCESSING_REVAI };
-static void Port_postprocessing_revaa(Port *self) { POST_PROCESSING_REVAA };
-static void Port_postprocessing_revareva(Port *self) { POST_PROCESSING_REVAREVA };
-
-static void
-Port_setProcMode(Port *self)
-{
-    int procmode, muladdmode;
-    procmode = self->modebuffer[2] + self->modebuffer[3] * 10;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
-
-    switch (procmode)
-    {
-        case 0:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Port_filters_ii);
-            break;
-
-        case 1:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Port_filters_ai);
-            break;
-
-        case 10:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Port_filters_ia);
-            break;
-
-        case 11:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Port_filters_aa);
-            break;
-    }
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Port_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Port_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Port_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Port_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Port_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Port_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Port_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Port_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Port_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-Port_compute_next_data_frame(Port *self)
-{
-    (*self->proc_func_ptr)(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-Port_traverse(Port *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->input);
-    Py_VISIT(self->risetime);
-    Py_VISIT(self->falltime);
     return 0;
 }
 
-static int
-Port_clear(Port *self)
+static int Port_clear(Port *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->input);
-    Py_CLEAR(self->risetime);
-    Py_CLEAR(self->falltime);
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_port_destroy(&self->dsp);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Asig_ClearParameter(&self->input);
+    Asig_ClearParameter(&self->risetime);
+    Asig_ClearParameter(&self->falltime);
+    Py_CLEAR(self->server);
+
     return 0;
 }
 
-static void
-Port_dealloc(Port* self)
+static void Port_dealloc(Port *self)
 {
-    pyo_DEALLOC
+    pyo_GC_UNTRACK(self);
     Port_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-Port_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject *Port_getServer(Port *self)
 {
-    int i;
-    MYFLT inittmp = 0.0;
-    PyObject *inputtmp, *input_streamtmp, *risetimetmp = NULL, *falltimetmp = NULL, *multmp = NULL, *addtmp = NULL;
-    Port *self;
-    self = (Port *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    GET_SERVER
+}
+
+static PyObject *Port_getStream(Port *self)
+{
+    GET_STREAM
+}
+
+static PyObject *Port_play(Port *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 0);
+}
+
+static PyObject *Port_stop(Port *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Stop(&self->dsp.base, args, kwds);
+}
+
+static PyObject *Port_setMul(Port *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *Port_setAdd(Port *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *Port_setDiv(Port *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *Port_setSub(Port *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *Port_multiply(Port *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject *Port_add(Port *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject *Port_sub(Port *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject *Port_div(Port *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject *Port_inplace_multiply(Port *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject *Port_inplace_add(Port *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject *Port_inplace_sub(Port *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject *Port_inplace_div(Port *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject *Port_get_mul(Port *self, void *closure)
+{
+    (void)closure;
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int Port_set_mul(Port *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = Port_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+    return 0;
+}
+
+static PyObject *Port_get_add(Port *self, void *closure)
+{
+    (void)closure;
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int Port_set_add(Port *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = Port_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+    return 0;
+}
+
+static PyObject *Port_out(Port *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 1);
+}
+
+static void Port_apply_risetime(void *object, double value, const asig_stream *source)
+{
+    filter_error(asig_port_set_risetime(object, value, source));
+}
+
+static PyObject *Port_setRiseTime(Port *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->risetime, Port_apply_risetime, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *Port_get_risetime(Port *self, void *closure)
+{
+    return Asig_GetParameter(&self->risetime, self->dsp.risetime);
+}
+
+static int Port_set_risetime(Port *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete risetime.");
+
+        return -1;
+    }
+
+    PyObject *result = Port_setRiseTime(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void Port_apply_falltime(void *object, double value, const asig_stream *source)
+{
+    filter_error(asig_port_set_falltime(object, value, source));
+}
+
+static PyObject *Port_setFallTime(Port *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->falltime, Port_apply_falltime, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *Port_get_falltime(Port *self, void *closure)
+{
+    return Asig_GetParameter(&self->falltime, self->dsp.falltime);
+}
+
+static int Port_set_falltime(Port *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete falltime.");
+
+        return -1;
+    }
+
+    PyObject *result = Port_setFallTime(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *Port_get_input(Port *self, void *closure)
+{
+    return Py_NewRef(self->input.object);
+}
+
+static int Port_set_input(Port *self, PyObject *value, void *closure)
+{
+    AsigParameter replacement = {0};
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete input.");
+
+        return -1;
+    }
+
+    if (filter_input(&replacement, value, self->dsp.base.bufsize) < 0)
+    {
+        return -1;
+    }
+
+    if (filter_error(asig_port_set_input(&self->dsp, replacement.stream->core)) < 0)
+    {
+        Asig_ClearParameter(&replacement);
+
+        return -1;
+    }
+
+    Asig_ClearParameter(&self->input);
+    self->input = replacement;
+
+    return 0;
+}
+
+static PyObject *Port_setInput(Port *self, PyObject *arg)
+{
+    if (Port_set_input(self, arg, NULL) < 0)
+    {
         return NULL;
+    }
 
-    self->risetime = PyFloat_FromDouble(0.05);
-    self->falltime = PyFloat_FromDouble(0.05);
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
-    self->modebuffer[2] = 0;
-    self->modebuffer[3] = 0;
-    self->y1 = 0.0;
-    self->x1 = 0.0;
-    self->dir = 1;
+    Py_RETURN_NONE;
+}
 
-    INIT_OBJECT_COMMON
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Port_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(Port_setProcMode);
+static PyObject *Port_new(PyTypeObject *subtype, PyObject *args, PyObject *kwds)
+{
+    PyObject *input = NULL;
+    PyObject *risetime = NULL;
+    PyObject *falltime = NULL;
+    PyObject *mul = NULL;
+    PyObject *add = NULL;
+    asig_sample initial = 0;
 
-    static char *kwlist[] = {"input", "risetime", "falltime", "init", "mul", "add", NULL};
+    /* Public constructor keyword order. */
+    static char *keywords[] = {"input", "risetime", "falltime", "init", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(
+        args,
+        kwds,
+        TYPE_O_OOFOO,
+        keywords,
+        &input,
+        &risetime,
+        &falltime,
+        &initial,
+        &mul,
+        &add
+    ))
+    {
+        return NULL;
+    }
 
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, TYPE_O_OOFOO, kwlist, &inputtmp, &risetimetmp, &falltimetmp, &inittmp, &multmp, &addtmp)) {
+    Port *self = (Port *)subtype->tp_alloc(subtype, 0);
+    if (!self)
+    {
+        return NULL;
+    }
+
+    INIT_OBJECT_COMMON_DSP
+    asig_server *server = &((Server *)self->server)->dsp;
+    int frames = asig_server_get_buffer_size(server);
+    if (filter_input(&self->input, input, frames) < 0)
+    {
         Py_DECREF(self);
+
         return NULL;
     }
 
-    INIT_INPUT_STREAM
-
-    if (risetimetmp)
+    asig_status status = asig_port_init_from_server(
+        &self->dsp,
+        server,
+        self->input.stream->core,
+        initial,
+        NULL
+    );
+    if (filter_error(status) < 0)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setRiseTime", risetimetmp);
+        Py_DECREF(self);
+
+        return NULL;
     }
 
-    if (falltimetmp)
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Port_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    if (risetime)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFallTime", falltimetmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setRiseTime", risetime);
     }
 
-    if (multmp)
+    if (falltime)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFallTime", falltime);
     }
 
-    if (addtmp)
+    if (mul)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", mul);
     }
 
-    if (inittmp != 0.0)
-        self->x1 = self->y1 = inittmp;
+    if (add)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", add);
+    }
 
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
-
-    (*self->mode_func_ptr)(self);
 
     return (PyObject *)self;
 }
 
-static PyObject * Port_getServer(Port* self) { GET_SERVER };
-static PyObject * Port_getStream(Port* self) { GET_STREAM };
-static PyObject * Port_setMul(Port *self, PyObject *arg) { SET_MUL };
-static PyObject * Port_setAdd(Port *self, PyObject *arg) { SET_ADD };
-static PyObject * Port_setSub(Port *self, PyObject *arg) { SET_SUB };
-static PyObject * Port_setDiv(Port *self, PyObject *arg) { SET_DIV };
-
-static PyObject * Port_play(Port *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * Port_out(Port *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * Port_stop(Port *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * Port_multiply(Port *self, PyObject *arg) { MULTIPLY };
-static PyObject * Port_inplace_multiply(Port *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * Port_add(Port *self, PyObject *arg) { ADD };
-static PyObject * Port_inplace_add(Port *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * Port_sub(Port *self, PyObject *arg) { SUB };
-static PyObject * Port_inplace_sub(Port *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * Port_div(Port *self, PyObject *arg) { DIV };
-static PyObject * Port_inplace_div(Port *self, PyObject *arg) { INPLACE_DIV };
-
-static PyObject * Port_setRiseTime(Port *self, PyObject *arg) { SET_PARAM(self->risetime, self->risetime_stream, 2); }
-static PyObject * Port_setFallTime(Port *self, PyObject *arg) { SET_PARAM(self->falltime, self->falltime_stream, 3); }
-
-static PyMemberDef Port_members[] =
-{
-    {"server", T_OBJECT_EX, offsetof(Port, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(Port, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(Port, input), 0, "Input sound object."},
-    {"risetime", T_OBJECT_EX, offsetof(Port, risetime), 0, "Rising portamento time in seconds."},
-    {"falltime", T_OBJECT_EX, offsetof(Port, falltime), 0, "Falling portamento time in seconds."},
-    {"mul", T_OBJECT_EX, offsetof(Port, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(Port, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
+/* Native-backed properties and immutable binding identities for Port. */
+static PyGetSetDef Port_getset[] = {
+    {"input", (getter)Port_get_input, (setter)Port_set_input, NULL, NULL},
+    {"risetime", (getter)Port_get_risetime, (setter)Port_set_risetime, NULL, NULL},
+    {"falltime", (getter)Port_get_falltime, (setter)Port_set_falltime, NULL, NULL},
+    {"mul", (getter)Port_get_mul, (setter)Port_set_mul, NULL, NULL},
+    {"add", (getter)Port_get_add, (setter)Port_set_add, NULL, NULL},
+    {NULL}
 };
 
-static PyMethodDef Port_methods[] =
-{
-    {"getServer", (PyCFunction)Port_getServer, METH_NOARGS, "Returns server object."},
-    {"_getStream", (PyCFunction)Port_getStream, METH_NOARGS, "Returns stream object."},
-    {"play", (PyCFunction)Port_play, METH_VARARGS | METH_KEYWORDS, "Starts computing without sending sound to soundcard."},
-    {"out", (PyCFunction)Port_out, METH_VARARGS | METH_KEYWORDS, "Starts computing and sends sound to soundcard channel speficied by argument."},
-    {"stop", (PyCFunction)Port_stop, METH_VARARGS | METH_KEYWORDS, "Stops computing."},
-    {"setRiseTime", (PyCFunction)Port_setRiseTime, METH_O, "Sets rising portamento time in seconds."},
-    {"setFallTime", (PyCFunction)Port_setFallTime, METH_O, "Sets falling portamento time in seconds."},
-    {"setMul", (PyCFunction)Port_setMul, METH_O, "Sets oscillator mul factor."},
-    {"setAdd", (PyCFunction)Port_setAdd, METH_O, "Sets oscillator add factor."},
-    {"setSub", (PyCFunction)Port_setSub, METH_O, "Sets inverse add factor."},
-    {"setDiv", (PyCFunction)Port_setDiv, METH_O, "Sets inverse mul factor."},
-    {NULL}  /* Sentinel */
+/* Read-only server and stream references for Port. */
+static PyMemberDef Port_members[] = {
+    {"server", T_OBJECT_EX, offsetof(Port, server), READONLY, "Server."},
+    {"stream", T_OBJECT_EX, offsetof(Port, stream), READONLY, "Stream."},
+    {NULL}
 };
 
+/* Public adapter methods for Port. */
+static PyMethodDef Port_methods[] = {
+    {"getServer", (PyCFunction)Port_getServer, METH_NOARGS, "getServer."},
+    {"_getStream", (PyCFunction)Port_getStream, METH_NOARGS, "_getStream."},
+    {"play", (PyCFunction)Port_play, METH_VARARGS | METH_KEYWORDS, "play."},
+    {"stop", (PyCFunction)Port_stop, METH_VARARGS | METH_KEYWORDS, "stop."},
+    {"out", (PyCFunction)Port_out, METH_VARARGS | METH_KEYWORDS, "out."},
+    {"setMul", (PyCFunction)Port_setMul, METH_O, "setMul."},
+    {"setAdd", (PyCFunction)Port_setAdd, METH_O, "setAdd."},
+    {"setDiv", (PyCFunction)Port_setDiv, METH_O, "setDiv."},
+    {"setSub", (PyCFunction)Port_setSub, METH_O, "setSub."},
+    {"setInput", (PyCFunction)Port_setInput, METH_O, "setInput."},
+    {"setRiseTime", (PyCFunction)Port_setRiseTime, METH_O, "setRiseTime."},
+    {"setFallTime", (PyCFunction)Port_setFallTime, METH_O, "setFallTime."},
+    {NULL}
+};
+
+/* Python heap type slots for Port. */
 static PyType_Slot PortType_slots[] = {
-    {Py_tp_dealloc, Port_dealloc},
     {Py_tp_doc, "Port objects. Generates a portamento filter."},
+    {Py_tp_dealloc, Port_dealloc},
     {Py_tp_traverse, Port_traverse},
     {Py_tp_clear, Port_clear},
     {Py_tp_methods, Port_methods},
     {Py_tp_members, Port_members},
+    {Py_tp_getset, Port_getset},
+    {Py_tp_new, Port_new},
+    {Py_nb_multiply, Port_multiply},
     {Py_nb_add, Port_add},
     {Py_nb_subtract, Port_sub},
-    {Py_nb_multiply, Port_multiply},
     {Py_nb_true_divide, Port_div},
+    {Py_nb_inplace_multiply, Port_inplace_multiply},
     {Py_nb_inplace_add, Port_inplace_add},
     {Py_nb_inplace_subtract, Port_inplace_sub},
-    {Py_nb_inplace_multiply, Port_inplace_multiply},
     {Py_nb_inplace_true_divide, Port_inplace_div},
-    {Py_tp_new, Port_new},
     {0, NULL}
 };
 
-static PyType_Spec PortType_spec =
-{
-    "_pyo.Port_base",
-    sizeof(Port),
-    0,
-    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
-    PortType_slots
+/* Python heap type specification for Port. */
+static PyType_Spec PortType_spec = {
+    "_pyo.Port_base", sizeof(Port), 0,
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC, PortType_slots
 };
 
-PyTypeObject *
-PyoCreatePortType(PyObject *module)
+PyTypeObject *PyoCreatePortType(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &PortType_spec, NULL);
 }
 
-/************/
-/* Tone */
-/************/
+/* Python source owners and concrete native Tone state. */
 typedef struct
 {
-    pyo_audio_HEAD
-    PyObject *input;
-    Stream *input_stream;
-    PyObject *freq;
-    Stream *freq_stream;
-    int modebuffer[3]; // need at least 2 slots for mul & add
-    MYFLT lastFreq;
-    MYFLT nyquist;
-    MYFLT mTwoPiOverSr;
-    // sample memories
-    MYFLT y1;
-    // variables
-    MYFLT c;
+    asig_audio_HEAD
+    AsigParameter input;
+    AsigParameter freq;
+    asig_tone dsp;
 } Tone;
 
-static void
-Tone_filters_i(Tone *self)
+static void Tone_compute(Tone *self)
 {
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT fr = PyFloat_AS_DOUBLE(self->freq);
-
-    if (fr != self->lastFreq)
-    {
-        if (fr <= 0.1)
-            fr = 0.1;
-        else if (fr >= self->nyquist)
-            fr = self->nyquist;
-
-        self->lastFreq = fr;
-        self->c = MYEXP(self->mTwoPiOverSr * fr);
-    }
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        self->data[i] = self->y1 = in[i] + (self->y1 - in[i]) * self->c;
-    }
+    asig_tone_process(&self->dsp);
 }
 
-static void
-Tone_filters_a(Tone *self)
+static int Tone_traverse(Tone *self, visitproc visit, void *arg)
 {
-    int i;
-    MYFLT freq;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT *fr = Stream_getData((Stream *)self->freq_stream);
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
+    Py_VISIT(self->input.object);
+    Py_VISIT(self->input.stream);
+    Py_VISIT(self->freq.object);
+    Py_VISIT(self->freq.stream);
 
-    for (i = 0; i < self->bufsize; i++)
-    {
-        freq = fr[i];
-
-        if (freq != self->lastFreq)
-        {
-            if (freq <= 0.1)
-                freq = 0.1;
-            else if (freq >= self->nyquist)
-                freq = self->nyquist;
-
-            self->lastFreq = freq;
-            self->c = MYEXP(self->mTwoPiOverSr * freq);
-        }
-
-        self->data[i] = self->y1 = in[i] + (self->y1 - in[i]) * self->c;
-    }
-}
-
-static void Tone_postprocessing_ii(Tone *self) { POST_PROCESSING_II };
-static void Tone_postprocessing_ai(Tone *self) { POST_PROCESSING_AI };
-static void Tone_postprocessing_ia(Tone *self) { POST_PROCESSING_IA };
-static void Tone_postprocessing_aa(Tone *self) { POST_PROCESSING_AA };
-static void Tone_postprocessing_ireva(Tone *self) { POST_PROCESSING_IREVA };
-static void Tone_postprocessing_areva(Tone *self) { POST_PROCESSING_AREVA };
-static void Tone_postprocessing_revai(Tone *self) { POST_PROCESSING_REVAI };
-static void Tone_postprocessing_revaa(Tone *self) { POST_PROCESSING_REVAA };
-static void Tone_postprocessing_revareva(Tone *self) { POST_PROCESSING_REVAREVA };
-
-static void
-Tone_setProcMode(Tone *self)
-{
-    int procmode, muladdmode;
-    procmode = self->modebuffer[2];
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
-
-    switch (procmode)
-    {
-        case 0:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Tone_filters_i);
-            break;
-
-        case 1:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Tone_filters_a);
-            break;
-    }
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Tone_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Tone_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Tone_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Tone_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Tone_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Tone_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Tone_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Tone_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Tone_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-Tone_compute_next_data_frame(Tone *self)
-{
-    (*self->proc_func_ptr)(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-Tone_traverse(Tone *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->input);
-    Py_VISIT(self->freq);
     return 0;
 }
 
-static int
-Tone_clear(Tone *self)
+static int Tone_clear(Tone *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->input);
-    Py_CLEAR(self->freq);
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_tone_destroy(&self->dsp);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Asig_ClearParameter(&self->input);
+    Asig_ClearParameter(&self->freq);
+    Py_CLEAR(self->server);
+
     return 0;
 }
 
-static void
-Tone_dealloc(Tone* self)
+static void Tone_dealloc(Tone *self)
 {
-    pyo_DEALLOC
+    pyo_GC_UNTRACK(self);
     Tone_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-Tone_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject *Tone_getServer(Tone *self)
 {
-    int i;
-    PyObject *inputtmp, *input_streamtmp, *freqtmp = NULL, *multmp = NULL, *addtmp = NULL;
-    Tone *self;
-    self = (Tone *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    GET_SERVER
+}
+
+static PyObject *Tone_getStream(Tone *self)
+{
+    GET_STREAM
+}
+
+static PyObject *Tone_play(Tone *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 0);
+}
+
+static PyObject *Tone_stop(Tone *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Stop(&self->dsp.base, args, kwds);
+}
+
+static PyObject *Tone_setMul(Tone *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *Tone_setAdd(Tone *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *Tone_setDiv(Tone *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *Tone_setSub(Tone *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *Tone_multiply(Tone *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject *Tone_add(Tone *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject *Tone_sub(Tone *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject *Tone_div(Tone *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject *Tone_inplace_multiply(Tone *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject *Tone_inplace_add(Tone *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject *Tone_inplace_sub(Tone *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject *Tone_inplace_div(Tone *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject *Tone_get_mul(Tone *self, void *closure)
+{
+    (void)closure;
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int Tone_set_mul(Tone *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = Tone_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+    return 0;
+}
+
+static PyObject *Tone_get_add(Tone *self, void *closure)
+{
+    (void)closure;
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int Tone_set_add(Tone *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = Tone_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+    return 0;
+}
+
+static PyObject *Tone_out(Tone *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 1);
+}
+
+static void Tone_apply_freq(void *object, double value, const asig_stream *source)
+{
+    filter_error(asig_tone_set_freq(object, value, source));
+}
+
+static PyObject *Tone_setFreq(Tone *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->freq, Tone_apply_freq, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *Tone_get_freq(Tone *self, void *closure)
+{
+    return Asig_GetParameter(&self->freq, self->dsp.freq);
+}
+
+static int Tone_set_freq(Tone *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete freq.");
+
+        return -1;
+    }
+
+    PyObject *result = Tone_setFreq(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *Tone_get_input(Tone *self, void *closure)
+{
+    return Py_NewRef(self->input.object);
+}
+
+static int Tone_set_input(Tone *self, PyObject *value, void *closure)
+{
+    AsigParameter replacement = {0};
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete input.");
+
+        return -1;
+    }
+
+    if (filter_input(&replacement, value, self->dsp.base.bufsize) < 0)
+    {
+        return -1;
+    }
+
+    if (filter_error(asig_tone_set_input(&self->dsp, replacement.stream->core)) < 0)
+    {
+        Asig_ClearParameter(&replacement);
+
+        return -1;
+    }
+
+    Asig_ClearParameter(&self->input);
+    self->input = replacement;
+
+    return 0;
+}
+
+static PyObject *Tone_setInput(Tone *self, PyObject *arg)
+{
+    if (Tone_set_input(self, arg, NULL) < 0)
+    {
         return NULL;
+    }
 
-    self->freq = PyFloat_FromDouble(1000);
-    self->lastFreq = -1.0;
-    self->y1 = self->c = 0.0;
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
-    self->modebuffer[2] = 0;
+    Py_RETURN_NONE;
+}
 
-    INIT_OBJECT_COMMON
+static PyObject *Tone_new(PyTypeObject *subtype, PyObject *args, PyObject *kwds)
+{
+    PyObject *input = NULL;
+    PyObject *freq = NULL;
+    PyObject *mul = NULL;
+    PyObject *add = NULL;
 
-    self->nyquist = (MYFLT)self->sr * 0.49;
-    self->mTwoPiOverSr = -TWOPI / (MYFLT)self->sr;
+    /* Public constructor keyword order. */
+    static char *keywords[] = {"input", "freq", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(
+        args,
+        kwds,
+        "O|OOO",
+        keywords,
+        &input,
+        &freq,
+        &mul,
+        &add
+    ))
+    {
+        return NULL;
+    }
 
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Tone_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(Tone_setProcMode);
+    Tone *self = (Tone *)subtype->tp_alloc(subtype, 0);
+    if (!self)
+    {
+        return NULL;
+    }
 
-    static char *kwlist[] = {"input", "freq", "mul", "add", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "O|OOO", kwlist, &inputtmp, &freqtmp, &multmp, &addtmp)) {
+    INIT_OBJECT_COMMON_DSP
+    asig_server *server = &((Server *)self->server)->dsp;
+    int frames = asig_server_get_buffer_size(server);
+    if (filter_input(&self->input, input, frames) < 0)
+    {
         Py_DECREF(self);
+
         return NULL;
     }
 
-    INIT_INPUT_STREAM
-
-    if (freqtmp)
+    asig_status status = asig_tone_init_from_server(
+        &self->dsp,
+        server,
+        self->input.stream->core,
+        NULL
+    );
+    if (filter_error(status) < 0)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFreq", freqtmp);
+        Py_DECREF(self);
+
+        return NULL;
     }
 
-    if (multmp)
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Tone_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    if (freq)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFreq", freq);
     }
 
-    if (addtmp)
+    if (mul)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", mul);
+    }
+
+    if (add)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", add);
     }
 
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
 
-    (*self->mode_func_ptr)(self);
-
     return (PyObject *)self;
 }
 
-static PyObject * Tone_getServer(Tone* self) { GET_SERVER };
-static PyObject * Tone_getStream(Tone* self) { GET_STREAM };
-static PyObject * Tone_setMul(Tone *self, PyObject *arg) { SET_MUL };
-static PyObject * Tone_setAdd(Tone *self, PyObject *arg) { SET_ADD };
-static PyObject * Tone_setSub(Tone *self, PyObject *arg) { SET_SUB };
-static PyObject * Tone_setDiv(Tone *self, PyObject *arg) { SET_DIV };
-
-static PyObject * Tone_play(Tone *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * Tone_out(Tone *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * Tone_stop(Tone *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * Tone_multiply(Tone *self, PyObject *arg) { MULTIPLY };
-static PyObject * Tone_inplace_multiply(Tone *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * Tone_add(Tone *self, PyObject *arg) { ADD };
-static PyObject * Tone_inplace_add(Tone *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * Tone_sub(Tone *self, PyObject *arg) { SUB };
-static PyObject * Tone_inplace_sub(Tone *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * Tone_div(Tone *self, PyObject *arg) { DIV };
-static PyObject * Tone_inplace_div(Tone *self, PyObject *arg) { INPLACE_DIV };
-
-static PyObject * Tone_setFreq(Tone *self, PyObject *arg) { SET_PARAM(self->freq, self->freq_stream, 2); }
-
-static PyMemberDef Tone_members[] =
-{
-    {"server", T_OBJECT_EX, offsetof(Tone, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(Tone, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(Tone, input), 0, "Input sound object."},
-    {"freq", T_OBJECT_EX, offsetof(Tone, freq), 0, "Cutoff frequency in cycle per second."},
-    {"mul", T_OBJECT_EX, offsetof(Tone, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(Tone, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
+/* Native-backed properties and immutable binding identities for Tone. */
+static PyGetSetDef Tone_getset[] = {
+    {"input", (getter)Tone_get_input, (setter)Tone_set_input, NULL, NULL},
+    {"freq", (getter)Tone_get_freq, (setter)Tone_set_freq, NULL, NULL},
+    {"mul", (getter)Tone_get_mul, (setter)Tone_set_mul, NULL, NULL},
+    {"add", (getter)Tone_get_add, (setter)Tone_set_add, NULL, NULL},
+    {NULL}
 };
 
-static PyMethodDef Tone_methods[] =
-{
-    {"getServer", (PyCFunction)Tone_getServer, METH_NOARGS, "Returns server object."},
-    {"_getStream", (PyCFunction)Tone_getStream, METH_NOARGS, "Returns stream object."},
-    {"play", (PyCFunction)Tone_play, METH_VARARGS | METH_KEYWORDS, "Starts computing without sending sound to soundcard."},
-    {"out", (PyCFunction)Tone_out, METH_VARARGS | METH_KEYWORDS, "Starts computing and sends sound to soundcard channel speficied by argument."},
-    {"stop", (PyCFunction)Tone_stop, METH_VARARGS | METH_KEYWORDS, "Stops computing."},
-    {"setFreq", (PyCFunction)Tone_setFreq, METH_O, "Sets filter cutoff frequency in cycle per second."},
-    {"setMul", (PyCFunction)Tone_setMul, METH_O, "Sets oscillator mul factor."},
-    {"setAdd", (PyCFunction)Tone_setAdd, METH_O, "Sets oscillator add factor."},
-    {"setSub", (PyCFunction)Tone_setSub, METH_O, "Sets inverse add factor."},
-    {"setDiv", (PyCFunction)Tone_setDiv, METH_O, "Sets inverse mul factor."},
-    {NULL}  /* Sentinel */
+/* Read-only server and stream references for Tone. */
+static PyMemberDef Tone_members[] = {
+    {"server", T_OBJECT_EX, offsetof(Tone, server), READONLY, "Server."},
+    {"stream", T_OBJECT_EX, offsetof(Tone, stream), READONLY, "Stream."},
+    {NULL}
 };
 
+/* Public adapter methods for Tone. */
+static PyMethodDef Tone_methods[] = {
+    {"getServer", (PyCFunction)Tone_getServer, METH_NOARGS, "getServer."},
+    {"_getStream", (PyCFunction)Tone_getStream, METH_NOARGS, "_getStream."},
+    {"play", (PyCFunction)Tone_play, METH_VARARGS | METH_KEYWORDS, "play."},
+    {"stop", (PyCFunction)Tone_stop, METH_VARARGS | METH_KEYWORDS, "stop."},
+    {"out", (PyCFunction)Tone_out, METH_VARARGS | METH_KEYWORDS, "out."},
+    {"setMul", (PyCFunction)Tone_setMul, METH_O, "setMul."},
+    {"setAdd", (PyCFunction)Tone_setAdd, METH_O, "setAdd."},
+    {"setDiv", (PyCFunction)Tone_setDiv, METH_O, "setDiv."},
+    {"setSub", (PyCFunction)Tone_setSub, METH_O, "setSub."},
+    {"setInput", (PyCFunction)Tone_setInput, METH_O, "setInput."},
+    {"setFreq", (PyCFunction)Tone_setFreq, METH_O, "setFreq."},
+    {NULL}
+};
+
+/* Python heap type slots for Tone. */
 static PyType_Slot ToneType_slots[] = {
-    {Py_tp_dealloc, Tone_dealloc},
     {Py_tp_doc, "Tone objects. One-pole recursive lowpass filter."},
+    {Py_tp_dealloc, Tone_dealloc},
     {Py_tp_traverse, Tone_traverse},
     {Py_tp_clear, Tone_clear},
     {Py_tp_methods, Tone_methods},
     {Py_tp_members, Tone_members},
+    {Py_tp_getset, Tone_getset},
+    {Py_tp_new, Tone_new},
+    {Py_nb_multiply, Tone_multiply},
     {Py_nb_add, Tone_add},
     {Py_nb_subtract, Tone_sub},
-    {Py_nb_multiply, Tone_multiply},
     {Py_nb_true_divide, Tone_div},
+    {Py_nb_inplace_multiply, Tone_inplace_multiply},
     {Py_nb_inplace_add, Tone_inplace_add},
     {Py_nb_inplace_subtract, Tone_inplace_sub},
-    {Py_nb_inplace_multiply, Tone_inplace_multiply},
     {Py_nb_inplace_true_divide, Tone_inplace_div},
-    {Py_tp_new, Tone_new},
     {0, NULL}
 };
 
-static PyType_Spec ToneType_spec =
-{
-    "_pyo.Tone_base",
-    sizeof(Tone),
-    0,
-    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
-    ToneType_slots
+/* Python heap type specification for Tone. */
+static PyType_Spec ToneType_spec = {
+    "_pyo.Tone_base", sizeof(Tone), 0,
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC, ToneType_slots
 };
 
-PyTypeObject *
-PyoCreateToneType(PyObject *module)
+PyTypeObject *PyoCreateToneType(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &ToneType_spec, NULL);
 }
 
-/************/
-/* Atone */
-/************/
+/* Python source owners and concrete native Atone state. */
 typedef struct
 {
-    pyo_audio_HEAD
-    PyObject *input;
-    Stream *input_stream;
-    PyObject *freq;
-    Stream *freq_stream;
-    int modebuffer[3]; // need at least 2 slots for mul & add
-    MYFLT lastFreq;
-    MYFLT nyquist;
-    MYFLT mTwoPiOverSr;
-    // sample memories
-    MYFLT y1;
-    // variables
-    MYFLT c;
+    asig_audio_HEAD
+    AsigParameter input;
+    AsigParameter freq;
+    asig_atone dsp;
 } Atone;
 
-static void
-Atone_filters_i(Atone *self)
+static void Atone_compute(Atone *self)
 {
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT fr = PyFloat_AS_DOUBLE(self->freq);
-
-    if (fr != self->lastFreq)
-    {
-        if (fr <= 0.1)
-            fr = 0.1;
-        else if (fr >= self->nyquist)
-            fr = self->nyquist;
-
-        self->lastFreq = fr;
-        self->c = MYEXP(self->mTwoPiOverSr * fr);
-    }
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        self->y1 = in[i] + (self->y1 - in[i]) * self->c;
-        self->data[i] = in[i] - self->y1;
-    }
+    asig_atone_process(&self->dsp);
 }
 
-static void
-Atone_filters_a(Atone *self)
+static int Atone_traverse(Atone *self, visitproc visit, void *arg)
 {
-    int i;
-    MYFLT freq;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT *fr = Stream_getData((Stream *)self->freq_stream);
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
+    Py_VISIT(self->input.object);
+    Py_VISIT(self->input.stream);
+    Py_VISIT(self->freq.object);
+    Py_VISIT(self->freq.stream);
 
-    for (i = 0; i < self->bufsize; i++)
-    {
-        freq = fr[i];
-
-        if (freq != self->lastFreq)
-        {
-            if (freq <= 0.1)
-                freq = 0.1;
-            else if (freq >= self->nyquist)
-                freq = self->nyquist;
-
-            self->lastFreq = freq;
-            self->c = MYEXP(self->mTwoPiOverSr * freq);
-        }
-
-        self->y1 = in[i] + (self->y1 - in[i]) * self->c;
-        self->data[i] = in[i] - self->y1;
-    }
-}
-
-static void Atone_postprocessing_ii(Atone *self) { POST_PROCESSING_II };
-static void Atone_postprocessing_ai(Atone *self) { POST_PROCESSING_AI };
-static void Atone_postprocessing_ia(Atone *self) { POST_PROCESSING_IA };
-static void Atone_postprocessing_aa(Atone *self) { POST_PROCESSING_AA };
-static void Atone_postprocessing_ireva(Atone *self) { POST_PROCESSING_IREVA };
-static void Atone_postprocessing_areva(Atone *self) { POST_PROCESSING_AREVA };
-static void Atone_postprocessing_revai(Atone *self) { POST_PROCESSING_REVAI };
-static void Atone_postprocessing_revaa(Atone *self) { POST_PROCESSING_REVAA };
-static void Atone_postprocessing_revareva(Atone *self) { POST_PROCESSING_REVAREVA };
-
-static void
-Atone_setProcMode(Atone *self)
-{
-    int procmode, muladdmode;
-    procmode = self->modebuffer[2];
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
-
-    switch (procmode)
-    {
-        case 0:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Atone_filters_i);
-            break;
-
-        case 1:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Atone_filters_a);
-            break;
-    }
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Atone_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Atone_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Atone_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Atone_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Atone_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Atone_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Atone_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Atone_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Atone_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-Atone_compute_next_data_frame(Atone *self)
-{
-    (*self->proc_func_ptr)(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-Atone_traverse(Atone *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->input);
-    Py_VISIT(self->freq);
     return 0;
 }
 
-static int
-Atone_clear(Atone *self)
+static int Atone_clear(Atone *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->input);
-    Py_CLEAR(self->freq);
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_atone_destroy(&self->dsp);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Asig_ClearParameter(&self->input);
+    Asig_ClearParameter(&self->freq);
+    Py_CLEAR(self->server);
+
     return 0;
 }
 
-static void
-Atone_dealloc(Atone* self)
+static void Atone_dealloc(Atone *self)
 {
-    pyo_DEALLOC
+    pyo_GC_UNTRACK(self);
     Atone_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-Atone_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject *Atone_getServer(Atone *self)
 {
-    int i;
-    PyObject *inputtmp, *input_streamtmp, *freqtmp = NULL, *multmp = NULL, *addtmp = NULL;
-    Atone *self;
-    self = (Atone *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    GET_SERVER
+}
+
+static PyObject *Atone_getStream(Atone *self)
+{
+    GET_STREAM
+}
+
+static PyObject *Atone_play(Atone *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 0);
+}
+
+static PyObject *Atone_stop(Atone *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Stop(&self->dsp.base, args, kwds);
+}
+
+static PyObject *Atone_setMul(Atone *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *Atone_setAdd(Atone *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *Atone_setDiv(Atone *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *Atone_setSub(Atone *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *Atone_multiply(Atone *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject *Atone_add(Atone *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject *Atone_sub(Atone *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject *Atone_div(Atone *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject *Atone_inplace_multiply(Atone *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject *Atone_inplace_add(Atone *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject *Atone_inplace_sub(Atone *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject *Atone_inplace_div(Atone *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject *Atone_get_mul(Atone *self, void *closure)
+{
+    (void)closure;
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int Atone_set_mul(Atone *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = Atone_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+    return 0;
+}
+
+static PyObject *Atone_get_add(Atone *self, void *closure)
+{
+    (void)closure;
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int Atone_set_add(Atone *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = Atone_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+    return 0;
+}
+
+static PyObject *Atone_out(Atone *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 1);
+}
+
+static void Atone_apply_freq(void *object, double value, const asig_stream *source)
+{
+    filter_error(asig_atone_set_freq(object, value, source));
+}
+
+static PyObject *Atone_setFreq(Atone *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->freq, Atone_apply_freq, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *Atone_get_freq(Atone *self, void *closure)
+{
+    return Asig_GetParameter(&self->freq, self->dsp.freq);
+}
+
+static int Atone_set_freq(Atone *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete freq.");
+
+        return -1;
+    }
+
+    PyObject *result = Atone_setFreq(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *Atone_get_input(Atone *self, void *closure)
+{
+    return Py_NewRef(self->input.object);
+}
+
+static int Atone_set_input(Atone *self, PyObject *value, void *closure)
+{
+    AsigParameter replacement = {0};
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete input.");
+
+        return -1;
+    }
+
+    if (filter_input(&replacement, value, self->dsp.base.bufsize) < 0)
+    {
+        return -1;
+    }
+
+    if (filter_error(asig_atone_set_input(&self->dsp, replacement.stream->core)) < 0)
+    {
+        Asig_ClearParameter(&replacement);
+
+        return -1;
+    }
+
+    Asig_ClearParameter(&self->input);
+    self->input = replacement;
+
+    return 0;
+}
+
+static PyObject *Atone_setInput(Atone *self, PyObject *arg)
+{
+    if (Atone_set_input(self, arg, NULL) < 0)
+    {
         return NULL;
+    }
 
-    self->freq = PyFloat_FromDouble(1000);
-    self->lastFreq = -1.0;
-    self->y1 = self->c = 0.0;
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
-    self->modebuffer[2] = 0;
+    Py_RETURN_NONE;
+}
 
-    INIT_OBJECT_COMMON
+static PyObject *Atone_new(PyTypeObject *subtype, PyObject *args, PyObject *kwds)
+{
+    PyObject *input = NULL;
+    PyObject *freq = NULL;
+    PyObject *mul = NULL;
+    PyObject *add = NULL;
 
-    self->nyquist = (MYFLT)self->sr * 0.49;
-    self->mTwoPiOverSr = -TWOPI / (MYFLT)self->sr;
+    /* Public constructor keyword order. */
+    static char *keywords[] = {"input", "freq", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(
+        args,
+        kwds,
+        "O|OOO",
+        keywords,
+        &input,
+        &freq,
+        &mul,
+        &add
+    ))
+    {
+        return NULL;
+    }
 
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Atone_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(Atone_setProcMode);
+    Atone *self = (Atone *)subtype->tp_alloc(subtype, 0);
+    if (!self)
+    {
+        return NULL;
+    }
 
-    static char *kwlist[] = {"input", "freq", "mul", "add", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "O|OOO", kwlist, &inputtmp, &freqtmp, &multmp, &addtmp)) {
+    INIT_OBJECT_COMMON_DSP
+    asig_server *server = &((Server *)self->server)->dsp;
+    int frames = asig_server_get_buffer_size(server);
+    if (filter_input(&self->input, input, frames) < 0)
+    {
         Py_DECREF(self);
+
         return NULL;
     }
 
-    INIT_INPUT_STREAM
-
-    if (freqtmp)
+    asig_status status = asig_atone_init_from_server(
+        &self->dsp,
+        server,
+        self->input.stream->core,
+        NULL
+    );
+    if (filter_error(status) < 0)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFreq", freqtmp);
+        Py_DECREF(self);
+
+        return NULL;
     }
 
-    if (multmp)
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Atone_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    if (freq)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFreq", freq);
     }
 
-    if (addtmp)
+    if (mul)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", mul);
+    }
+
+    if (add)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", add);
     }
 
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
 
-    (*self->mode_func_ptr)(self);
-
     return (PyObject *)self;
 }
 
-static PyObject * Atone_getServer(Atone* self) { GET_SERVER };
-static PyObject * Atone_getStream(Atone* self) { GET_STREAM };
-static PyObject * Atone_setMul(Atone *self, PyObject *arg) { SET_MUL };
-static PyObject * Atone_setAdd(Atone *self, PyObject *arg) { SET_ADD };
-static PyObject * Atone_setSub(Atone *self, PyObject *arg) { SET_SUB };
-static PyObject * Atone_setDiv(Atone *self, PyObject *arg) { SET_DIV };
-
-static PyObject * Atone_play(Atone *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * Atone_out(Atone *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * Atone_stop(Atone *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * Atone_multiply(Atone *self, PyObject *arg) { MULTIPLY };
-static PyObject * Atone_inplace_multiply(Atone *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * Atone_add(Atone *self, PyObject *arg) { ADD };
-static PyObject * Atone_inplace_add(Atone *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * Atone_sub(Atone *self, PyObject *arg) { SUB };
-static PyObject * Atone_inplace_sub(Atone *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * Atone_div(Atone *self, PyObject *arg) { DIV };
-static PyObject * Atone_inplace_div(Atone *self, PyObject *arg) { INPLACE_DIV };
-
-static PyObject * Atone_setFreq(Atone *self, PyObject *arg) { SET_PARAM(self->freq, self->freq_stream, 2); }
-
-static PyMemberDef Atone_members[] =
-{
-    {"server", T_OBJECT_EX, offsetof(Atone, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(Atone, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(Atone, input), 0, "Input sound object."},
-    {"freq", T_OBJECT_EX, offsetof(Atone, freq), 0, "Cutoff frequency in cycle per second."},
-    {"mul", T_OBJECT_EX, offsetof(Atone, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(Atone, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
+/* Native-backed properties and immutable binding identities for Atone. */
+static PyGetSetDef Atone_getset[] = {
+    {"input", (getter)Atone_get_input, (setter)Atone_set_input, NULL, NULL},
+    {"freq", (getter)Atone_get_freq, (setter)Atone_set_freq, NULL, NULL},
+    {"mul", (getter)Atone_get_mul, (setter)Atone_set_mul, NULL, NULL},
+    {"add", (getter)Atone_get_add, (setter)Atone_set_add, NULL, NULL},
+    {NULL}
 };
 
-static PyMethodDef Atone_methods[] =
-{
-    {"getServer", (PyCFunction)Atone_getServer, METH_NOARGS, "Returns server object."},
-    {"_getStream", (PyCFunction)Atone_getStream, METH_NOARGS, "Returns stream object."},
-    {"play", (PyCFunction)Atone_play, METH_VARARGS | METH_KEYWORDS, "Starts computing without sending sound to soundcard."},
-    {"out", (PyCFunction)Atone_out, METH_VARARGS | METH_KEYWORDS, "Starts computing and sends sound to soundcard channel speficied by argument."},
-    {"stop", (PyCFunction)Atone_stop, METH_VARARGS | METH_KEYWORDS, "Stops computing."},
-    {"setFreq", (PyCFunction)Atone_setFreq, METH_O, "Sets filter cutoff frequency in cycle per second."},
-    {"setMul", (PyCFunction)Atone_setMul, METH_O, "Sets oscillator mul factor."},
-    {"setAdd", (PyCFunction)Atone_setAdd, METH_O, "Sets oscillator add factor."},
-    {"setSub", (PyCFunction)Atone_setSub, METH_O, "Sets inverse add factor."},
-    {"setDiv", (PyCFunction)Atone_setDiv, METH_O, "Sets inverse mul factor."},
-    {NULL}  /* Sentinel */
+/* Read-only server and stream references for Atone. */
+static PyMemberDef Atone_members[] = {
+    {"server", T_OBJECT_EX, offsetof(Atone, server), READONLY, "Server."},
+    {"stream", T_OBJECT_EX, offsetof(Atone, stream), READONLY, "Stream."},
+    {NULL}
 };
 
+/* Public adapter methods for Atone. */
+static PyMethodDef Atone_methods[] = {
+    {"getServer", (PyCFunction)Atone_getServer, METH_NOARGS, "getServer."},
+    {"_getStream", (PyCFunction)Atone_getStream, METH_NOARGS, "_getStream."},
+    {"play", (PyCFunction)Atone_play, METH_VARARGS | METH_KEYWORDS, "play."},
+    {"stop", (PyCFunction)Atone_stop, METH_VARARGS | METH_KEYWORDS, "stop."},
+    {"out", (PyCFunction)Atone_out, METH_VARARGS | METH_KEYWORDS, "out."},
+    {"setMul", (PyCFunction)Atone_setMul, METH_O, "setMul."},
+    {"setAdd", (PyCFunction)Atone_setAdd, METH_O, "setAdd."},
+    {"setDiv", (PyCFunction)Atone_setDiv, METH_O, "setDiv."},
+    {"setSub", (PyCFunction)Atone_setSub, METH_O, "setSub."},
+    {"setInput", (PyCFunction)Atone_setInput, METH_O, "setInput."},
+    {"setFreq", (PyCFunction)Atone_setFreq, METH_O, "setFreq."},
+    {NULL}
+};
+
+/* Python heap type slots for Atone. */
 static PyType_Slot AtoneType_slots[] = {
-    {Py_tp_dealloc, Atone_dealloc},
     {Py_tp_doc, "Atone objects. One-pole recursive lowpass filter."},
+    {Py_tp_dealloc, Atone_dealloc},
     {Py_tp_traverse, Atone_traverse},
     {Py_tp_clear, Atone_clear},
     {Py_tp_methods, Atone_methods},
     {Py_tp_members, Atone_members},
+    {Py_tp_getset, Atone_getset},
+    {Py_tp_new, Atone_new},
+    {Py_nb_multiply, Atone_multiply},
     {Py_nb_add, Atone_add},
     {Py_nb_subtract, Atone_sub},
-    {Py_nb_multiply, Atone_multiply},
     {Py_nb_true_divide, Atone_div},
+    {Py_nb_inplace_multiply, Atone_inplace_multiply},
     {Py_nb_inplace_add, Atone_inplace_add},
     {Py_nb_inplace_subtract, Atone_inplace_sub},
-    {Py_nb_inplace_multiply, Atone_inplace_multiply},
     {Py_nb_inplace_true_divide, Atone_inplace_div},
-    {Py_tp_new, Atone_new},
     {0, NULL}
 };
 
-static PyType_Spec AtoneType_spec =
-{
-    "_pyo.Atone_base",
-    sizeof(Atone),
-    0,
-    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
-    AtoneType_slots
+/* Python heap type specification for Atone. */
+static PyType_Spec AtoneType_spec = {
+    "_pyo.Atone_base", sizeof(Atone), 0,
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC, AtoneType_slots
 };
 
-PyTypeObject *
-PyoCreateAtoneType(PyObject *module)
+PyTypeObject *PyoCreateAtoneType(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &AtoneType_spec, NULL);
 }
 
-/************/
-/* DCBlock */
-/************/
+/* Python source owners and concrete native DCBlock state. */
 typedef struct
 {
-    pyo_audio_HEAD
-    PyObject *input;
-    Stream *input_stream;
-    int modebuffer[2]; // need at least 2 slots for mul & add
-    MYFLT x1;
-    MYFLT y1;
+    asig_audio_HEAD
+    AsigParameter input;
+    asig_dc_block dsp;
 } DCBlock;
 
-static void
-DCBlock_filters(DCBlock *self)
+static void DCBlock_compute(DCBlock *self)
 {
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        self->data[i] = self->y1 = in[i] - self->x1 + 0.995 * self->y1;
-        self->x1 = in[i];
-    }
+    asig_dc_block_process(&self->dsp);
 }
 
-static void DCBlock_postprocessing_ii(DCBlock *self) { POST_PROCESSING_II };
-static void DCBlock_postprocessing_ai(DCBlock *self) { POST_PROCESSING_AI };
-static void DCBlock_postprocessing_ia(DCBlock *self) { POST_PROCESSING_IA };
-static void DCBlock_postprocessing_aa(DCBlock *self) { POST_PROCESSING_AA };
-static void DCBlock_postprocessing_ireva(DCBlock *self) { POST_PROCESSING_IREVA };
-static void DCBlock_postprocessing_areva(DCBlock *self) { POST_PROCESSING_AREVA };
-static void DCBlock_postprocessing_revai(DCBlock *self) { POST_PROCESSING_REVAI };
-static void DCBlock_postprocessing_revaa(DCBlock *self) { POST_PROCESSING_REVAA };
-static void DCBlock_postprocessing_revareva(DCBlock *self) { POST_PROCESSING_REVAREVA };
-
-static void
-DCBlock_setProcMode(DCBlock *self)
+static int DCBlock_traverse(DCBlock *self, visitproc visit, void *arg)
 {
-    int muladdmode;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
+    Py_VISIT(self->input.object);
+    Py_VISIT(self->input.stream);
 
-    self->proc_func_ptr = PYO_AUDIO_CALLBACK(DCBlock_filters);
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(DCBlock_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(DCBlock_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(DCBlock_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(DCBlock_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(DCBlock_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(DCBlock_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(DCBlock_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(DCBlock_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(DCBlock_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-DCBlock_compute_next_data_frame(DCBlock *self)
-{
-    (*self->proc_func_ptr)(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-DCBlock_traverse(DCBlock *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->input);
     return 0;
 }
 
-static int
-DCBlock_clear(DCBlock *self)
+static int DCBlock_clear(DCBlock *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->input);
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_dc_block_destroy(&self->dsp);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Asig_ClearParameter(&self->input);
+    Py_CLEAR(self->server);
+
     return 0;
 }
 
-static void
-DCBlock_dealloc(DCBlock* self)
+static void DCBlock_dealloc(DCBlock *self)
 {
-    pyo_DEALLOC
+    pyo_GC_UNTRACK(self);
     DCBlock_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-DCBlock_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject *DCBlock_getServer(DCBlock *self)
 {
-    int i;
-    PyObject *inputtmp, *input_streamtmp, *multmp = NULL, *addtmp = NULL;
-    DCBlock *self;
-    self = (DCBlock *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    GET_SERVER
+}
+
+static PyObject *DCBlock_getStream(DCBlock *self)
+{
+    GET_STREAM
+}
+
+static PyObject *DCBlock_play(DCBlock *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 0);
+}
+
+static PyObject *DCBlock_stop(DCBlock *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Stop(&self->dsp.base, args, kwds);
+}
+
+static PyObject *DCBlock_setMul(DCBlock *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *DCBlock_setAdd(DCBlock *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *DCBlock_setDiv(DCBlock *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *DCBlock_setSub(DCBlock *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *DCBlock_multiply(DCBlock *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject *DCBlock_add(DCBlock *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject *DCBlock_sub(DCBlock *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject *DCBlock_div(DCBlock *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject *DCBlock_inplace_multiply(DCBlock *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject *DCBlock_inplace_add(DCBlock *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject *DCBlock_inplace_sub(DCBlock *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject *DCBlock_inplace_div(DCBlock *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject *DCBlock_get_mul(DCBlock *self, void *closure)
+{
+    (void)closure;
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int DCBlock_set_mul(DCBlock *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = DCBlock_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+    return 0;
+}
+
+static PyObject *DCBlock_get_add(DCBlock *self, void *closure)
+{
+    (void)closure;
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int DCBlock_set_add(DCBlock *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = DCBlock_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+    return 0;
+}
+
+static PyObject *DCBlock_out(DCBlock *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 1);
+}
+
+static PyObject *DCBlock_get_input(DCBlock *self, void *closure)
+{
+    return Py_NewRef(self->input.object);
+}
+
+static int DCBlock_set_input(DCBlock *self, PyObject *value, void *closure)
+{
+    AsigParameter replacement = {0};
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete input.");
+
+        return -1;
+    }
+
+    if (filter_input(&replacement, value, self->dsp.base.bufsize) < 0)
+    {
+        return -1;
+    }
+
+    if (filter_error(asig_dc_block_set_input(&self->dsp, replacement.stream->core)) < 0)
+    {
+        Asig_ClearParameter(&replacement);
+
+        return -1;
+    }
+
+    Asig_ClearParameter(&self->input);
+    self->input = replacement;
+
+    return 0;
+}
+
+static PyObject *DCBlock_setInput(DCBlock *self, PyObject *arg)
+{
+    if (DCBlock_set_input(self, arg, NULL) < 0)
+    {
         return NULL;
+    }
 
-    self->x1 = self->y1 = 0.0;
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
+    Py_RETURN_NONE;
+}
 
-    INIT_OBJECT_COMMON
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(DCBlock_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(DCBlock_setProcMode);
+static PyObject *DCBlock_new(PyTypeObject *subtype, PyObject *args, PyObject *kwds)
+{
+    PyObject *input = NULL;
+    PyObject *mul = NULL;
+    PyObject *add = NULL;
 
-    static char *kwlist[] = {"input", "mul", "add", NULL};
+    /* Public constructor keyword order. */
+    static char *keywords[] = {"input", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(
+        args,
+        kwds,
+        "O|OO",
+        keywords,
+        &input,
+        &mul,
+        &add
+    ))
+    {
+        return NULL;
+    }
 
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "O|OO", kwlist, &inputtmp, &multmp, &addtmp)) {
+    DCBlock *self = (DCBlock *)subtype->tp_alloc(subtype, 0);
+    if (!self)
+    {
+        return NULL;
+    }
+
+    INIT_OBJECT_COMMON_DSP
+    asig_server *server = &((Server *)self->server)->dsp;
+    int frames = asig_server_get_buffer_size(server);
+    if (filter_input(&self->input, input, frames) < 0)
+    {
         Py_DECREF(self);
+
         return NULL;
     }
 
-    INIT_INPUT_STREAM
-
-    if (multmp)
+    asig_status status = asig_dc_block_init_from_server(
+        &self->dsp,
+        server,
+        self->input.stream->core,
+        NULL
+    );
+    if (filter_error(status) < 0)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
+        Py_DECREF(self);
+
+        return NULL;
     }
 
-    if (addtmp)
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(DCBlock_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    if (mul)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", mul);
+    }
+
+    if (add)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", add);
     }
 
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
 
-    (*self->mode_func_ptr)(self);
-
     return (PyObject *)self;
 }
 
-static PyObject * DCBlock_getServer(DCBlock* self) { GET_SERVER };
-static PyObject * DCBlock_getStream(DCBlock* self) { GET_STREAM };
-static PyObject * DCBlock_setMul(DCBlock *self, PyObject *arg) { SET_MUL };
-static PyObject * DCBlock_setAdd(DCBlock *self, PyObject *arg) { SET_ADD };
-static PyObject * DCBlock_setSub(DCBlock *self, PyObject *arg) { SET_SUB };
-static PyObject * DCBlock_setDiv(DCBlock *self, PyObject *arg) { SET_DIV };
-
-static PyObject * DCBlock_play(DCBlock *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * DCBlock_out(DCBlock *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * DCBlock_stop(DCBlock *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * DCBlock_multiply(DCBlock *self, PyObject *arg) { MULTIPLY };
-static PyObject * DCBlock_inplace_multiply(DCBlock *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * DCBlock_add(DCBlock *self, PyObject *arg) { ADD };
-static PyObject * DCBlock_inplace_add(DCBlock *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * DCBlock_sub(DCBlock *self, PyObject *arg) { SUB };
-static PyObject * DCBlock_inplace_sub(DCBlock *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * DCBlock_div(DCBlock *self, PyObject *arg) { DIV };
-static PyObject * DCBlock_inplace_div(DCBlock *self, PyObject *arg) { INPLACE_DIV };
-
-static PyMemberDef DCBlock_members[] =
-{
-    {"server", T_OBJECT_EX, offsetof(DCBlock, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(DCBlock, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(DCBlock, input), 0, "Input sound object."},
-    {"mul", T_OBJECT_EX, offsetof(DCBlock, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(DCBlock, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
+/* Native-backed properties and immutable binding identities for DCBlock. */
+static PyGetSetDef DCBlock_getset[] = {
+    {"input", (getter)DCBlock_get_input, (setter)DCBlock_set_input, NULL, NULL},
+    {"mul", (getter)DCBlock_get_mul, (setter)DCBlock_set_mul, NULL, NULL},
+    {"add", (getter)DCBlock_get_add, (setter)DCBlock_set_add, NULL, NULL},
+    {NULL}
 };
 
-static PyMethodDef DCBlock_methods[] =
-{
-    {"getServer", (PyCFunction)DCBlock_getServer, METH_NOARGS, "Returns server object."},
-    {"_getStream", (PyCFunction)DCBlock_getStream, METH_NOARGS, "Returns stream object."},
-    {"play", (PyCFunction)DCBlock_play, METH_VARARGS | METH_KEYWORDS, "Starts computing without sending sound to soundcard."},
-    {"out", (PyCFunction)DCBlock_out, METH_VARARGS | METH_KEYWORDS, "Starts computing and sends sound to soundcard channel speficied by argument."},
-    {"stop", (PyCFunction)DCBlock_stop, METH_VARARGS | METH_KEYWORDS, "Stops computing."},
-    {"setMul", (PyCFunction)DCBlock_setMul, METH_O, "Sets oscillator mul factor."},
-    {"setAdd", (PyCFunction)DCBlock_setAdd, METH_O, "Sets oscillator add factor."},
-    {"setSub", (PyCFunction)DCBlock_setSub, METH_O, "Sets inverse add factor."},
-    {"setDiv", (PyCFunction)DCBlock_setDiv, METH_O, "Sets inverse mul factor."},
-    {NULL}  /* Sentinel */
+/* Read-only server and stream references for DCBlock. */
+static PyMemberDef DCBlock_members[] = {
+    {"server", T_OBJECT_EX, offsetof(DCBlock, server), READONLY, "Server."},
+    {"stream", T_OBJECT_EX, offsetof(DCBlock, stream), READONLY, "Stream."},
+    {NULL}
 };
 
+/* Public adapter methods for DCBlock. */
+static PyMethodDef DCBlock_methods[] = {
+    {"getServer", (PyCFunction)DCBlock_getServer, METH_NOARGS, "getServer."},
+    {"_getStream", (PyCFunction)DCBlock_getStream, METH_NOARGS, "_getStream."},
+    {"play", (PyCFunction)DCBlock_play, METH_VARARGS | METH_KEYWORDS, "play."},
+    {"stop", (PyCFunction)DCBlock_stop, METH_VARARGS | METH_KEYWORDS, "stop."},
+    {"out", (PyCFunction)DCBlock_out, METH_VARARGS | METH_KEYWORDS, "out."},
+    {"setMul", (PyCFunction)DCBlock_setMul, METH_O, "setMul."},
+    {"setAdd", (PyCFunction)DCBlock_setAdd, METH_O, "setAdd."},
+    {"setDiv", (PyCFunction)DCBlock_setDiv, METH_O, "setDiv."},
+    {"setSub", (PyCFunction)DCBlock_setSub, METH_O, "setSub."},
+    {"setInput", (PyCFunction)DCBlock_setInput, METH_O, "setInput."},
+    {NULL}
+};
+
+/* Python heap type slots for DCBlock. */
 static PyType_Slot DCBlockType_slots[] = {
-    {Py_tp_dealloc, DCBlock_dealloc},
     {Py_tp_doc, "DCBlock objects. Implements the DC blocking filter."},
+    {Py_tp_dealloc, DCBlock_dealloc},
     {Py_tp_traverse, DCBlock_traverse},
     {Py_tp_clear, DCBlock_clear},
     {Py_tp_methods, DCBlock_methods},
     {Py_tp_members, DCBlock_members},
+    {Py_tp_getset, DCBlock_getset},
+    {Py_tp_new, DCBlock_new},
+    {Py_nb_multiply, DCBlock_multiply},
     {Py_nb_add, DCBlock_add},
     {Py_nb_subtract, DCBlock_sub},
-    {Py_nb_multiply, DCBlock_multiply},
     {Py_nb_true_divide, DCBlock_div},
+    {Py_nb_inplace_multiply, DCBlock_inplace_multiply},
     {Py_nb_inplace_add, DCBlock_inplace_add},
     {Py_nb_inplace_subtract, DCBlock_inplace_sub},
-    {Py_nb_inplace_multiply, DCBlock_inplace_multiply},
     {Py_nb_inplace_true_divide, DCBlock_inplace_div},
-    {Py_tp_new, DCBlock_new},
     {0, NULL}
 };
 
-static PyType_Spec DCBlockType_spec =
-{
-    "_pyo.DCBlock_base",
-    sizeof(DCBlock),
-    0,
-    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
-    DCBlockType_slots
+/* Python heap type specification for DCBlock. */
+static PyType_Spec DCBlockType_spec = {
+    "_pyo.DCBlock_base", sizeof(DCBlock), 0,
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC, DCBlockType_slots
 };
 
-PyTypeObject *
-PyoCreateDCBlockType(PyObject *module)
+PyTypeObject *PyoCreateDCBlockType(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &DCBlockType_spec, NULL);
 }
 
+/* Python source owners and concrete native Allpass state. */
 typedef struct
 {
-    pyo_audio_HEAD
-    PyObject *input;
-    Stream *input_stream;
-    PyObject *delay;
-    Stream *delay_stream;
-    PyObject *feedback;
-    Stream *feedback_stream;
-    MYFLT maxDelay;
-    long size;
-    int in_count;
-    int modebuffer[4];
-    MYFLT *buffer; // samples memory
+    asig_audio_HEAD
+    AsigParameter input;
+    AsigParameter delay;
+    AsigParameter feedback;
+    asig_allpass dsp;
 } Allpass;
 
-static void
-Allpass_process_ii(Allpass *self)
+static void Allpass_compute(Allpass *self)
 {
-    MYFLT val, xind, frac, omsqrf;
-    int i, ind;
-
-    MYFLT del = PyFloat_AS_DOUBLE(self->delay);
-    MYFLT feed = PyFloat_AS_DOUBLE(self->feedback);
-
-    if (del < 0.)
-        del = 0.;
-    else if (del > self->maxDelay)
-        del = self->maxDelay;
-
-    MYFLT sampdel = del * self->sr;
-
-    if (feed < 0)
-        feed = 0;
-    else if (feed > 1)
-        feed = 1;
-
-    omsqrf = 1.0 - (feed * feed);
-
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        xind = self->in_count - sampdel;
-
-        if (xind < 0)
-            xind += self->size;
-
-        ind = (int)xind;
-        frac = xind - ind;
-        val = self->buffer[ind] + (self->buffer[ind + 1] - self->buffer[ind]) * frac;
-        self->data[i] = val * omsqrf + in[i] * -feed;
-
-        self->buffer[self->in_count] = in[i] + (val * feed);
-
-        if (self->in_count == 0)
-            self->buffer[self->size] = self->buffer[0];
-
-        self->in_count++;
-
-        if (self->in_count >= self->size)
-            self->in_count = 0;
-    }
+    asig_allpass_process(&self->dsp);
 }
 
-static void
-Allpass_process_ai(Allpass *self)
+static int Allpass_traverse(Allpass *self, visitproc visit, void *arg)
 {
-    MYFLT val, xind, frac, sampdel, del, omsqrf;
-    int i, ind;
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
+    Py_VISIT(self->input.object);
+    Py_VISIT(self->input.stream);
+    Py_VISIT(self->delay.object);
+    Py_VISIT(self->delay.stream);
+    Py_VISIT(self->feedback.object);
+    Py_VISIT(self->feedback.stream);
 
-    MYFLT *delobj = Stream_getData((Stream *)self->delay_stream);
-    MYFLT feed = PyFloat_AS_DOUBLE(self->feedback);
-
-    if (feed < 0)
-        feed = 0;
-    else if (feed > 1)
-        feed = 1;
-
-    omsqrf = 1.0 - (feed * feed);
-
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        del = delobj[i];
-
-        if (del < 0.)
-            del = 0.;
-        else if (del > self->maxDelay)
-            del = self->maxDelay;
-
-        sampdel = del * self->sr;
-        xind = self->in_count - sampdel;
-
-        if (xind < 0)
-            xind += self->size;
-
-        ind = (int)xind;
-        frac = xind - ind;
-        val = self->buffer[ind] + (self->buffer[ind + 1] - self->buffer[ind]) * frac;
-        self->data[i] = val * omsqrf + in[i] * -feed;
-
-        self->buffer[self->in_count] = in[i]  + (val * feed);
-
-        if (self->in_count == 0)
-            self->buffer[self->size] = self->buffer[0];
-
-        self->in_count++;
-
-        if (self->in_count >= self->size)
-            self->in_count = 0;
-    }
-}
-
-static void
-Allpass_process_ia(Allpass *self)
-{
-    MYFLT val, xind, frac, feed;
-    int i, ind;
-
-    MYFLT del = PyFloat_AS_DOUBLE(self->delay);
-    MYFLT *fdb = Stream_getData((Stream *)self->feedback_stream);
-
-    if (del < 0.)
-        del = 0.;
-    else if (del > self->maxDelay)
-        del = self->maxDelay;
-
-    MYFLT sampdel = del * self->sr;
-
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        feed = fdb[i];
-
-        if (feed < 0)
-            feed = 0;
-        else if (feed > 1)
-            feed = 1;
-
-        xind = self->in_count - sampdel;
-
-        if (xind < 0)
-            xind += self->size;
-
-        ind = (int)xind;
-        frac = xind - ind;
-        val = self->buffer[ind] + (self->buffer[ind + 1] - self->buffer[ind]) * frac;
-        self->data[i] = val * (1.0 - (feed * feed)) + in[i] * -feed;
-
-        self->buffer[self->in_count] = in[i] + (val * feed);
-
-        if (self->in_count == 0)
-            self->buffer[self->size] = self->buffer[0];
-
-        self->in_count++;
-
-        if (self->in_count == self->size)
-            self->in_count = 0;
-    }
-}
-
-static void
-Allpass_process_aa(Allpass *self)
-{
-    MYFLT val, xind, frac, sampdel, feed, del;
-    int i, ind;
-
-    MYFLT *delobj = Stream_getData((Stream *)self->delay_stream);
-    MYFLT *fdb = Stream_getData((Stream *)self->feedback_stream);
-
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        del = delobj[i];
-        feed = fdb[i];
-
-        if (feed < 0)
-            feed = 0;
-        else if (feed > 1)
-            feed = 1;
-
-        if (del < 0.)
-            del = 0.;
-        else if (del > self->maxDelay)
-            del = self->maxDelay;
-
-        sampdel = del * self->sr;
-        xind = self->in_count - sampdel;
-
-        if (xind < 0)
-            xind += self->size;
-
-        ind = (int)xind;
-        frac = xind - ind;
-        val = self->buffer[ind] + (self->buffer[ind + 1] - self->buffer[ind]) * frac;
-        self->data[i] = val * (1.0 - (feed * feed)) + in[i] * -feed;
-
-        self->buffer[self->in_count] = in[i] + (val * feed);
-
-        if (self->in_count == 0)
-            self->buffer[self->size] = self->buffer[0];
-
-        self->in_count++;
-
-        if (self->in_count == self->size)
-            self->in_count = 0;
-    }
-}
-
-static void Allpass_postprocessing_ii(Allpass *self) { POST_PROCESSING_II };
-static void Allpass_postprocessing_ai(Allpass *self) { POST_PROCESSING_AI };
-static void Allpass_postprocessing_ia(Allpass *self) { POST_PROCESSING_IA };
-static void Allpass_postprocessing_aa(Allpass *self) { POST_PROCESSING_AA };
-static void Allpass_postprocessing_ireva(Allpass *self) { POST_PROCESSING_IREVA };
-static void Allpass_postprocessing_areva(Allpass *self) { POST_PROCESSING_AREVA };
-static void Allpass_postprocessing_revai(Allpass *self) { POST_PROCESSING_REVAI };
-static void Allpass_postprocessing_revaa(Allpass *self) { POST_PROCESSING_REVAA };
-static void Allpass_postprocessing_revareva(Allpass *self) { POST_PROCESSING_REVAREVA };
-
-static void
-Allpass_setProcMode(Allpass *self)
-{
-    int procmode, muladdmode;
-    procmode = self->modebuffer[2] + self->modebuffer[3] * 10;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
-
-    switch (procmode)
-    {
-        case 0:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Allpass_process_ii);
-            break;
-
-        case 1:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Allpass_process_ai);
-            break;
-
-        case 10:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Allpass_process_ia);
-            break;
-
-        case 11:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Allpass_process_aa);
-            break;
-    }
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Allpass_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Allpass_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Allpass_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Allpass_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Allpass_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Allpass_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Allpass_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Allpass_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Allpass_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-Allpass_compute_next_data_frame(Allpass *self)
-{
-    (*self->proc_func_ptr)(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-Allpass_traverse(Allpass *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->input);
-    Py_VISIT(self->delay);
-    Py_VISIT(self->feedback);
     return 0;
 }
 
-static int
-Allpass_clear(Allpass *self)
+static int Allpass_clear(Allpass *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->input);
-    Py_CLEAR(self->delay);
-    Py_CLEAR(self->feedback);
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_allpass_destroy(&self->dsp);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Asig_ClearParameter(&self->input);
+    Asig_ClearParameter(&self->delay);
+    Asig_ClearParameter(&self->feedback);
+    Py_CLEAR(self->server);
+
     return 0;
 }
 
-static void
-Allpass_dealloc(Allpass* self)
+static void Allpass_dealloc(Allpass *self)
 {
-    pyo_DEALLOC
-    PyMem_RawFree(self->buffer);
+    pyo_GC_UNTRACK(self);
     Allpass_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-Allpass_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject *Allpass_getServer(Allpass *self)
 {
-    int i;
-    PyObject *inputtmp, *input_streamtmp, *delaytmp = NULL, *feedbacktmp = NULL, *multmp = NULL, *addtmp = NULL;
-    Allpass *self;
-    self = (Allpass *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    GET_SERVER
+}
+
+static PyObject *Allpass_getStream(Allpass *self)
+{
+    GET_STREAM
+}
+
+static PyObject *Allpass_play(Allpass *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 0);
+}
+
+static PyObject *Allpass_stop(Allpass *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Stop(&self->dsp.base, args, kwds);
+}
+
+static PyObject *Allpass_setMul(Allpass *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *Allpass_setAdd(Allpass *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *Allpass_setDiv(Allpass *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *Allpass_setSub(Allpass *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *Allpass_multiply(Allpass *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject *Allpass_add(Allpass *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject *Allpass_sub(Allpass *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject *Allpass_div(Allpass *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject *Allpass_inplace_multiply(Allpass *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject *Allpass_inplace_add(Allpass *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject *Allpass_inplace_sub(Allpass *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject *Allpass_inplace_div(Allpass *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject *Allpass_get_mul(Allpass *self, void *closure)
+{
+    (void)closure;
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int Allpass_set_mul(Allpass *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = Allpass_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+    return 0;
+}
+
+static PyObject *Allpass_get_add(Allpass *self, void *closure)
+{
+    (void)closure;
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int Allpass_set_add(Allpass *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = Allpass_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+    return 0;
+}
+
+static PyObject *Allpass_out(Allpass *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 1);
+}
+
+static void Allpass_apply_delay(void *object, double value, const asig_stream *source)
+{
+    filter_error(asig_allpass_set_delay(object, value, source));
+}
+
+static PyObject *Allpass_setDelay(Allpass *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->delay, Allpass_apply_delay, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *Allpass_get_delay(Allpass *self, void *closure)
+{
+    return Asig_GetParameter(&self->delay, self->dsp.delay);
+}
+
+static int Allpass_set_delay(Allpass *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete delay.");
+
+        return -1;
+    }
+
+    PyObject *result = Allpass_setDelay(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void Allpass_apply_feedback(void *object, double value, const asig_stream *source)
+{
+    filter_error(asig_allpass_set_feedback(object, value, source));
+}
+
+static PyObject *Allpass_setFeedback(Allpass *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->feedback, Allpass_apply_feedback, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *Allpass_get_feedback(Allpass *self, void *closure)
+{
+    return Asig_GetParameter(&self->feedback, self->dsp.feedback);
+}
+
+static int Allpass_set_feedback(Allpass *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete feedback.");
+
+        return -1;
+    }
+
+    PyObject *result = Allpass_setFeedback(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *Allpass_get_input(Allpass *self, void *closure)
+{
+    return Py_NewRef(self->input.object);
+}
+
+static int Allpass_set_input(Allpass *self, PyObject *value, void *closure)
+{
+    AsigParameter replacement = {0};
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete input.");
+
+        return -1;
+    }
+
+    if (filter_input(&replacement, value, self->dsp.base.bufsize) < 0)
+    {
+        return -1;
+    }
+
+    if (filter_error(asig_allpass_set_input(&self->dsp, replacement.stream->core)) < 0)
+    {
+        Asig_ClearParameter(&replacement);
+
+        return -1;
+    }
+
+    Asig_ClearParameter(&self->input);
+    self->input = replacement;
+
+    return 0;
+}
+
+static PyObject *Allpass_setInput(Allpass *self, PyObject *arg)
+{
+    if (Allpass_set_input(self, arg, NULL) < 0)
+    {
         return NULL;
+    }
 
-    self->delay = PyFloat_FromDouble(0);
-    self->feedback = PyFloat_FromDouble(0);
-    self->maxDelay = 1;
-    self->in_count = 0;
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
-    self->modebuffer[2] = 0;
-    self->modebuffer[3] = 0;
+    Py_RETURN_NONE;
+}
 
-    INIT_OBJECT_COMMON
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Allpass_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(Allpass_setProcMode);
+static PyObject *Allpass_new(PyTypeObject *subtype, PyObject *args, PyObject *kwds)
+{
+    PyObject *input = NULL;
+    PyObject *delay = NULL;
+    PyObject *feedback = NULL;
+    PyObject *mul = NULL;
+    PyObject *add = NULL;
+    asig_sample max_delay = 1;
 
-    static char *kwlist[] = {"input", "delay", "feedback", "maxDelay", "mul", "add", NULL};
+    /* Public constructor keyword order. */
+    static char *keywords[] = {"input", "delay", "feedback", "maxDelay", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(
+        args,
+        kwds,
+        TYPE_O_OOFOO,
+        keywords,
+        &input,
+        &delay,
+        &feedback,
+        &max_delay,
+        &mul,
+        &add
+    ))
+    {
+        return NULL;
+    }
 
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, TYPE_O_OOFOO, kwlist, &inputtmp, &delaytmp, &feedbacktmp, &self->maxDelay, &multmp, &addtmp)) {
+    Allpass *self = (Allpass *)subtype->tp_alloc(subtype, 0);
+    if (!self)
+    {
+        return NULL;
+    }
+
+    INIT_OBJECT_COMMON_DSP
+    asig_server *server = &((Server *)self->server)->dsp;
+    int frames = asig_server_get_buffer_size(server);
+    if (filter_input(&self->input, input, frames) < 0)
+    {
         Py_DECREF(self);
+
         return NULL;
     }
 
-    INIT_INPUT_STREAM
-
-    if (delaytmp)
+    asig_status status = asig_allpass_init_from_server(
+        &self->dsp,
+        server,
+        self->input.stream->core,
+        max_delay,
+        NULL
+    );
+    if (filter_error(status) < 0)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setDelay", delaytmp);
+        Py_DECREF(self);
+
+        return NULL;
     }
 
-    if (feedbacktmp)
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Allpass_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    if (delay)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFeedback", feedbacktmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setDelay", delay);
     }
 
-    if (multmp)
+    if (feedback)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFeedback", feedback);
     }
 
-    if (addtmp)
+    if (mul)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", mul);
+    }
+
+    if (add)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", add);
     }
 
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
 
-    self->size = self->maxDelay * self->sr + 0.5;
-
-    self->buffer = (MYFLT *)PyMem_RawRealloc(self->buffer, (self->size + 1) * sizeof(MYFLT));
-
-    for (i = 0; i < (self->size + 1); i++)
-    {
-        self->buffer[i] = 0.;
-    }
-
-    (*self->mode_func_ptr)(self);
-
     return (PyObject *)self;
 }
 
-static PyObject * Allpass_getServer(Allpass* self) { GET_SERVER };
-static PyObject * Allpass_getStream(Allpass* self) { GET_STREAM };
-static PyObject * Allpass_setMul(Allpass *self, PyObject *arg) { SET_MUL };
-static PyObject * Allpass_setAdd(Allpass *self, PyObject *arg) { SET_ADD };
-static PyObject * Allpass_setSub(Allpass *self, PyObject *arg) { SET_SUB };
-static PyObject * Allpass_setDiv(Allpass *self, PyObject *arg) { SET_DIV };
-
-static PyObject * Allpass_play(Allpass *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * Allpass_out(Allpass *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * Allpass_stop(Allpass *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * Allpass_multiply(Allpass *self, PyObject *arg) { MULTIPLY };
-static PyObject * Allpass_inplace_multiply(Allpass *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * Allpass_add(Allpass *self, PyObject *arg) { ADD };
-static PyObject * Allpass_inplace_add(Allpass *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * Allpass_sub(Allpass *self, PyObject *arg) { SUB };
-static PyObject * Allpass_inplace_sub(Allpass *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * Allpass_div(Allpass *self, PyObject *arg) { DIV };
-static PyObject * Allpass_inplace_div(Allpass *self, PyObject *arg) { INPLACE_DIV };
-
-static PyObject * Allpass_setDelay(Allpass *self, PyObject *arg) { SET_PARAM(self->delay, self->delay_stream, 2); }
-static PyObject * Allpass_setFeedback(Allpass *self, PyObject *arg) { SET_PARAM(self->feedback, self->feedback_stream, 3); }
-
-static PyMemberDef Allpass_members[] =
-{
-    {"server", T_OBJECT_EX, offsetof(Allpass, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(Allpass, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(Allpass, input), 0, "Input sound object."},
-    {"delay", T_OBJECT_EX, offsetof(Allpass, delay), 0, "delay time in seconds."},
-    {"feedback", T_OBJECT_EX, offsetof(Allpass, feedback), 0, "Feedback value."},
-    {"mul", T_OBJECT_EX, offsetof(Allpass, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(Allpass, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
+/* Native-backed properties and immutable binding identities for Allpass. */
+static PyGetSetDef Allpass_getset[] = {
+    {"input", (getter)Allpass_get_input, (setter)Allpass_set_input, NULL, NULL},
+    {"delay", (getter)Allpass_get_delay, (setter)Allpass_set_delay, NULL, NULL},
+    {"feedback", (getter)Allpass_get_feedback, (setter)Allpass_set_feedback, NULL, NULL},
+    {"mul", (getter)Allpass_get_mul, (setter)Allpass_set_mul, NULL, NULL},
+    {"add", (getter)Allpass_get_add, (setter)Allpass_set_add, NULL, NULL},
+    {NULL}
 };
 
-static PyMethodDef Allpass_methods[] =
-{
-    {"getServer", (PyCFunction)Allpass_getServer, METH_NOARGS, "Returns server object."},
-    {"_getStream", (PyCFunction)Allpass_getStream, METH_NOARGS, "Returns stream object."},
-    {"play", (PyCFunction)Allpass_play, METH_VARARGS | METH_KEYWORDS, "Starts computing without sending sound to soundcard."},
-    {"out", (PyCFunction)Allpass_out, METH_VARARGS | METH_KEYWORDS, "Starts computing and sends sound to soundcard channel speficied by argument."},
-    {"stop", (PyCFunction)Allpass_stop, METH_VARARGS | METH_KEYWORDS, "Stops computing."},
-    {"setDelay", (PyCFunction)Allpass_setDelay, METH_O, "Sets delay time in seconds."},
-    {"setFeedback", (PyCFunction)Allpass_setFeedback, METH_O, "Sets feedback value between 0 -> 1."},
-    {"setMul", (PyCFunction)Allpass_setMul, METH_O, "Sets oscillator mul factor."},
-    {"setAdd", (PyCFunction)Allpass_setAdd, METH_O, "Sets oscillator add factor."},
-    {"setSub", (PyCFunction)Allpass_setSub, METH_O, "Sets inverse add factor."},
-    {"setDiv", (PyCFunction)Allpass_setDiv, METH_O, "Sets inverse mul factor."},
-    {NULL}  /* Sentinel */
+/* Read-only server and stream references for Allpass. */
+static PyMemberDef Allpass_members[] = {
+    {"server", T_OBJECT_EX, offsetof(Allpass, server), READONLY, "Server."},
+    {"stream", T_OBJECT_EX, offsetof(Allpass, stream), READONLY, "Stream."},
+    {NULL}
 };
 
+/* Public adapter methods for Allpass. */
+static PyMethodDef Allpass_methods[] = {
+    {"getServer", (PyCFunction)Allpass_getServer, METH_NOARGS, "getServer."},
+    {"_getStream", (PyCFunction)Allpass_getStream, METH_NOARGS, "_getStream."},
+    {"play", (PyCFunction)Allpass_play, METH_VARARGS | METH_KEYWORDS, "play."},
+    {"stop", (PyCFunction)Allpass_stop, METH_VARARGS | METH_KEYWORDS, "stop."},
+    {"out", (PyCFunction)Allpass_out, METH_VARARGS | METH_KEYWORDS, "out."},
+    {"setMul", (PyCFunction)Allpass_setMul, METH_O, "setMul."},
+    {"setAdd", (PyCFunction)Allpass_setAdd, METH_O, "setAdd."},
+    {"setDiv", (PyCFunction)Allpass_setDiv, METH_O, "setDiv."},
+    {"setSub", (PyCFunction)Allpass_setSub, METH_O, "setSub."},
+    {"setInput", (PyCFunction)Allpass_setInput, METH_O, "setInput."},
+    {"setDelay", (PyCFunction)Allpass_setDelay, METH_O, "setDelay."},
+    {"setFeedback", (PyCFunction)Allpass_setFeedback, METH_O, "setFeedback."},
+    {NULL}
+};
+
+/* Python heap type slots for Allpass. */
 static PyType_Slot AllpassType_slots[] = {
-    {Py_tp_dealloc, Allpass_dealloc},
     {Py_tp_doc, "Allpass objects. Allpass signal by x samples."},
+    {Py_tp_dealloc, Allpass_dealloc},
     {Py_tp_traverse, Allpass_traverse},
     {Py_tp_clear, Allpass_clear},
     {Py_tp_methods, Allpass_methods},
     {Py_tp_members, Allpass_members},
+    {Py_tp_getset, Allpass_getset},
+    {Py_tp_new, Allpass_new},
+    {Py_nb_multiply, Allpass_multiply},
     {Py_nb_add, Allpass_add},
     {Py_nb_subtract, Allpass_sub},
-    {Py_nb_multiply, Allpass_multiply},
     {Py_nb_true_divide, Allpass_div},
+    {Py_nb_inplace_multiply, Allpass_inplace_multiply},
     {Py_nb_inplace_add, Allpass_inplace_add},
     {Py_nb_inplace_subtract, Allpass_inplace_sub},
-    {Py_nb_inplace_multiply, Allpass_inplace_multiply},
     {Py_nb_inplace_true_divide, Allpass_inplace_div},
-    {Py_tp_new, Allpass_new},
     {0, NULL}
 };
 
-static PyType_Spec AllpassType_spec =
-{
-    "_pyo.Allpass_base",
-    sizeof(Allpass),
-    0,
-    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
-    AllpassType_slots
+/* Python heap type specification for Allpass. */
+static PyType_Spec AllpassType_spec = {
+    "_pyo.Allpass_base", sizeof(Allpass), 0,
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC, AllpassType_slots
 };
 
-PyTypeObject *
-PyoCreateAllpassType(PyObject *module)
+PyTypeObject *PyoCreateAllpassType(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &AllpassType_spec, NULL);
 }
 
+/* Python source owners and concrete native Allpass2 state. */
 typedef struct
 {
-    pyo_audio_HEAD
-    PyObject *input;
-    Stream *input_stream;
-    PyObject *freq;
-    Stream *freq_stream;
-    PyObject *bw;
-    Stream *bw_stream;
-    int init;
-    int modebuffer[4]; // need at least 2 slots for mul & add
-    MYFLT minusPiOverSr;
-    MYFLT twoPiOverSr;
-    MYFLT nyquist;
-    // sample memories
-    MYFLT y1;
-    MYFLT y2;
-    // coefficients
-    MYFLT alpha;
-    MYFLT beta;
+    asig_audio_HEAD
+    AsigParameter input;
+    AsigParameter freq;
+    AsigParameter bw;
+    asig_allpass2 dsp;
 } Allpass2;
 
-static void
-Allpass2_compute_variables(Allpass2 *self, MYFLT freq, MYFLT bw)
+static void Allpass2_compute(Allpass2 *self)
 {
-    MYFLT radius, angle;
-
-    if (freq <= 1)
-        freq = 1;
-    else if (freq >= self->nyquist)
-        freq = self->nyquist;
-
-    radius = MYEXP(bw * self->minusPiOverSr);
-    angle = freq * self->twoPiOverSr;
-
-    self->alpha = radius * radius;
-    self->beta = -2.0 * radius * MYCOS(angle);
+    asig_allpass2_process(&self->dsp);
 }
 
-static void
-Allpass2_filters_ii(Allpass2 *self)
+static int Allpass2_traverse(Allpass2 *self, visitproc visit, void *arg)
 {
-    MYFLT val;
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
+    Py_VISIT(self->input.object);
+    Py_VISIT(self->input.stream);
+    Py_VISIT(self->freq.object);
+    Py_VISIT(self->freq.stream);
+    Py_VISIT(self->bw.object);
+    Py_VISIT(self->bw.stream);
 
-    if (self->init == 1)
-    {
-        self->y1 = self->y2 = in[0];
-        self->init = 0;
-    }
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        val = in[i] + (self->y1 * -self->beta) + (self->y2 * -self->alpha);
-        self->data[i] = (val * self->alpha) + (self->y1 * self->beta) + self->y2;
-        self->y2 = self->y1;
-        self->y1 = val;
-    }
-}
-
-static void
-Allpass2_filters_ai(Allpass2 *self)
-{
-    MYFLT val, bw;
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    if (self->init == 1)
-    {
-        self->y1 = self->y2 = in[0];
-        self->init = 0;
-    }
-
-    MYFLT *fr = Stream_getData((Stream *)self->freq_stream);
-    bw = PyFloat_AS_DOUBLE(self->bw);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        Allpass2_compute_variables(self, fr[i], bw);
-        val = in[i] + (self->y1 * -self->beta) + (self->y2 * -self->alpha);
-        self->data[i] = (val * self->alpha) + (self->y1 * self->beta) + self->y2;
-        self->y2 = self->y1;
-        self->y1 = val;
-    }
-}
-
-static void
-Allpass2_filters_ia(Allpass2 *self)
-{
-    MYFLT val, fr;
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    if (self->init == 1)
-    {
-        self->y1 = self->y2 = in[0];
-        self->init = 0;
-    }
-
-    fr = PyFloat_AS_DOUBLE(self->freq);
-    MYFLT *bw = Stream_getData((Stream *)self->bw_stream);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        Allpass2_compute_variables(self, fr, bw[i]);
-        val = in[i] + (self->y1 * -self->beta) + (self->y2 * -self->alpha);
-        self->data[i] = (val * self->alpha) + (self->y1 * self->beta) + self->y2;
-        self->y2 = self->y1;
-        self->y1 = val;
-    }
-}
-
-static void
-Allpass2_filters_aa(Allpass2 *self)
-{
-    MYFLT val;
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    if (self->init == 1)
-    {
-        self->y1 = self->y2 = in[0];
-        self->init = 0;
-    }
-
-    MYFLT *fr = Stream_getData((Stream *)self->freq_stream);
-    MYFLT *bw = Stream_getData((Stream *)self->bw_stream);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        Allpass2_compute_variables(self, fr[i], bw[i]);
-        val = in[i] + (self->y1 * -self->beta) + (self->y2 * -self->alpha);
-        self->data[i] = (val * self->alpha) + (self->y1 * self->beta) + self->y2;
-        self->y2 = self->y1;
-        self->y1 = val;
-    }
-}
-
-static void Allpass2_postprocessing_ii(Allpass2 *self) { POST_PROCESSING_II };
-static void Allpass2_postprocessing_ai(Allpass2 *self) { POST_PROCESSING_AI };
-static void Allpass2_postprocessing_ia(Allpass2 *self) { POST_PROCESSING_IA };
-static void Allpass2_postprocessing_aa(Allpass2 *self) { POST_PROCESSING_AA };
-static void Allpass2_postprocessing_ireva(Allpass2 *self) { POST_PROCESSING_IREVA };
-static void Allpass2_postprocessing_areva(Allpass2 *self) { POST_PROCESSING_AREVA };
-static void Allpass2_postprocessing_revai(Allpass2 *self) { POST_PROCESSING_REVAI };
-static void Allpass2_postprocessing_revaa(Allpass2 *self) { POST_PROCESSING_REVAA };
-static void Allpass2_postprocessing_revareva(Allpass2 *self) { POST_PROCESSING_REVAREVA };
-
-static void
-Allpass2_setProcMode(Allpass2 *self)
-{
-    int procmode, muladdmode;
-    procmode = self->modebuffer[2] + self->modebuffer[3] * 10;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
-
-    switch (procmode)
-    {
-        case 0:
-            Allpass2_compute_variables(self, PyFloat_AS_DOUBLE(self->freq), PyFloat_AS_DOUBLE(self->bw));
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Allpass2_filters_ii);
-            break;
-
-        case 1:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Allpass2_filters_ai);
-            break;
-
-        case 10:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Allpass2_filters_ia);
-            break;
-
-        case 11:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Allpass2_filters_aa);
-            break;
-    }
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Allpass2_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Allpass2_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Allpass2_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Allpass2_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Allpass2_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Allpass2_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Allpass2_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Allpass2_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Allpass2_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-Allpass2_compute_next_data_frame(Allpass2 *self)
-{
-    (*self->proc_func_ptr)(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-Allpass2_traverse(Allpass2 *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->input);
-    Py_VISIT(self->freq);
-    Py_VISIT(self->bw);
     return 0;
 }
 
-static int
-Allpass2_clear(Allpass2 *self)
+static int Allpass2_clear(Allpass2 *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->input);
-    Py_CLEAR(self->freq);
-    Py_CLEAR(self->bw);
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_allpass2_destroy(&self->dsp);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Asig_ClearParameter(&self->input);
+    Asig_ClearParameter(&self->freq);
+    Asig_ClearParameter(&self->bw);
+    Py_CLEAR(self->server);
+
     return 0;
 }
 
-static void
-Allpass2_dealloc(Allpass2* self)
+static void Allpass2_dealloc(Allpass2 *self)
 {
-    pyo_DEALLOC
+    pyo_GC_UNTRACK(self);
     Allpass2_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-Allpass2_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject *Allpass2_getServer(Allpass2 *self)
 {
-    int i;
-    PyObject *inputtmp, *input_streamtmp, *freqtmp = NULL, *bwtmp = NULL, *multmp = NULL, *addtmp = NULL;
-    Allpass2 *self;
-    self = (Allpass2 *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    GET_SERVER
+}
+
+static PyObject *Allpass2_getStream(Allpass2 *self)
+{
+    GET_STREAM
+}
+
+static PyObject *Allpass2_play(Allpass2 *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 0);
+}
+
+static PyObject *Allpass2_stop(Allpass2 *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Stop(&self->dsp.base, args, kwds);
+}
+
+static PyObject *Allpass2_setMul(Allpass2 *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *Allpass2_setAdd(Allpass2 *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *Allpass2_setDiv(Allpass2 *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *Allpass2_setSub(Allpass2 *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *Allpass2_multiply(Allpass2 *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject *Allpass2_add(Allpass2 *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject *Allpass2_sub(Allpass2 *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject *Allpass2_div(Allpass2 *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject *Allpass2_inplace_multiply(Allpass2 *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject *Allpass2_inplace_add(Allpass2 *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject *Allpass2_inplace_sub(Allpass2 *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject *Allpass2_inplace_div(Allpass2 *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject *Allpass2_get_mul(Allpass2 *self, void *closure)
+{
+    (void)closure;
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int Allpass2_set_mul(Allpass2 *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = Allpass2_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+    return 0;
+}
+
+static PyObject *Allpass2_get_add(Allpass2 *self, void *closure)
+{
+    (void)closure;
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int Allpass2_set_add(Allpass2 *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = Allpass2_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+    return 0;
+}
+
+static PyObject *Allpass2_out(Allpass2 *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 1);
+}
+
+static void Allpass2_apply_freq(void *object, double value, const asig_stream *source)
+{
+    filter_error(asig_allpass2_set_freq(object, value, source));
+}
+
+static PyObject *Allpass2_setFreq(Allpass2 *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->freq, Allpass2_apply_freq, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *Allpass2_get_freq(Allpass2 *self, void *closure)
+{
+    return Asig_GetParameter(&self->freq, self->dsp.freq);
+}
+
+static int Allpass2_set_freq(Allpass2 *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete freq.");
+
+        return -1;
+    }
+
+    PyObject *result = Allpass2_setFreq(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void Allpass2_apply_bw(void *object, double value, const asig_stream *source)
+{
+    filter_error(asig_allpass2_set_bw(object, value, source));
+}
+
+static PyObject *Allpass2_setBw(Allpass2 *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->bw, Allpass2_apply_bw, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *Allpass2_get_bw(Allpass2 *self, void *closure)
+{
+    return Asig_GetParameter(&self->bw, self->dsp.bw);
+}
+
+static int Allpass2_set_bw(Allpass2 *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete bw.");
+
+        return -1;
+    }
+
+    PyObject *result = Allpass2_setBw(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *Allpass2_get_input(Allpass2 *self, void *closure)
+{
+    return Py_NewRef(self->input.object);
+}
+
+static int Allpass2_set_input(Allpass2 *self, PyObject *value, void *closure)
+{
+    AsigParameter replacement = {0};
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete input.");
+
+        return -1;
+    }
+
+    if (filter_input(&replacement, value, self->dsp.base.bufsize) < 0)
+    {
+        return -1;
+    }
+
+    if (filter_error(asig_allpass2_set_input(&self->dsp, replacement.stream->core)) < 0)
+    {
+        Asig_ClearParameter(&replacement);
+
+        return -1;
+    }
+
+    Asig_ClearParameter(&self->input);
+    self->input = replacement;
+
+    return 0;
+}
+
+static PyObject *Allpass2_setInput(Allpass2 *self, PyObject *arg)
+{
+    if (Allpass2_set_input(self, arg, NULL) < 0)
+    {
         return NULL;
+    }
 
-    self->freq = PyFloat_FromDouble(1000);
-    self->bw = PyFloat_FromDouble(100);
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
-    self->modebuffer[2] = 0;
-    self->modebuffer[3] = 0;
-    self->init = 1;
+    Py_RETURN_NONE;
+}
 
-    INIT_OBJECT_COMMON
+static PyObject *Allpass2_new(PyTypeObject *subtype, PyObject *args, PyObject *kwds)
+{
+    PyObject *input = NULL;
+    PyObject *freq = NULL;
+    PyObject *bw = NULL;
+    PyObject *mul = NULL;
+    PyObject *add = NULL;
 
-    self->minusPiOverSr = -PI / self->sr;
-    self->twoPiOverSr = TWOPI / self->sr;
-    self->nyquist = (MYFLT)self->sr * 0.49;
+    /* Public constructor keyword order. */
+    static char *keywords[] = {"input", "freq", "bw", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(
+        args,
+        kwds,
+        "O|OOOO",
+        keywords,
+        &input,
+        &freq,
+        &bw,
+        &mul,
+        &add
+    ))
+    {
+        return NULL;
+    }
 
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Allpass2_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(Allpass2_setProcMode);
+    Allpass2 *self = (Allpass2 *)subtype->tp_alloc(subtype, 0);
+    if (!self)
+    {
+        return NULL;
+    }
 
-    static char *kwlist[] = {"input", "freq", "bw", "mul", "add", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "O|OOOO", kwlist, &inputtmp, &freqtmp, &bwtmp, &multmp, &addtmp)) {
+    INIT_OBJECT_COMMON_DSP
+    asig_server *server = &((Server *)self->server)->dsp;
+    int frames = asig_server_get_buffer_size(server);
+    if (filter_input(&self->input, input, frames) < 0)
+    {
         Py_DECREF(self);
+
         return NULL;
     }
 
-    INIT_INPUT_STREAM
-
-    if (freqtmp)
+    asig_status status = asig_allpass2_init_from_server(
+        &self->dsp,
+        server,
+        self->input.stream->core,
+        NULL
+    );
+    if (filter_error(status) < 0)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFreq", freqtmp);
+        Py_DECREF(self);
+
+        return NULL;
     }
 
-    if (bwtmp)
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Allpass2_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    if (freq)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setBw", bwtmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFreq", freq);
     }
 
-    if (multmp)
+    if (bw)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setBw", bw);
     }
 
-    if (addtmp)
+    if (mul)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", mul);
+    }
+
+    if (add)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", add);
     }
 
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
 
-    (*self->mode_func_ptr)(self);
-
     return (PyObject *)self;
 }
 
-static PyObject * Allpass2_getServer(Allpass2* self) { GET_SERVER };
-static PyObject * Allpass2_getStream(Allpass2* self) { GET_STREAM };
-static PyObject * Allpass2_setMul(Allpass2 *self, PyObject *arg) { SET_MUL };
-static PyObject * Allpass2_setAdd(Allpass2 *self, PyObject *arg) { SET_ADD };
-static PyObject * Allpass2_setSub(Allpass2 *self, PyObject *arg) { SET_SUB };
-static PyObject * Allpass2_setDiv(Allpass2 *self, PyObject *arg) { SET_DIV };
-
-static PyObject * Allpass2_play(Allpass2 *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * Allpass2_out(Allpass2 *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * Allpass2_stop(Allpass2 *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * Allpass2_multiply(Allpass2 *self, PyObject *arg) { MULTIPLY };
-static PyObject * Allpass2_inplace_multiply(Allpass2 *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * Allpass2_add(Allpass2 *self, PyObject *arg) { ADD };
-static PyObject * Allpass2_inplace_add(Allpass2 *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * Allpass2_sub(Allpass2 *self, PyObject *arg) { SUB };
-static PyObject * Allpass2_inplace_sub(Allpass2 *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * Allpass2_div(Allpass2 *self, PyObject *arg) { DIV };
-static PyObject * Allpass2_inplace_div(Allpass2 *self, PyObject *arg) { INPLACE_DIV };
-
-static PyObject * Allpass2_setFreq(Allpass2 *self, PyObject *arg) { SET_PARAM(self->freq, self->freq_stream, 2); }
-static PyObject * Allpass2_setBw(Allpass2 *self, PyObject *arg) { SET_PARAM(self->bw, self->bw_stream, 3); }
-
-static PyMemberDef Allpass2_members[] =
-{
-    {"server", T_OBJECT_EX, offsetof(Allpass2, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(Allpass2, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(Allpass2, input), 0, "Input sound object."},
-    {"freq", T_OBJECT_EX, offsetof(Allpass2, freq), 0, "Cutoff frequency in cycle per second."},
-    {"bw", T_OBJECT_EX, offsetof(Allpass2, bw), 0, "Bandwidth."},
-    {"mul", T_OBJECT_EX, offsetof(Allpass2, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(Allpass2, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
+/* Native-backed properties and immutable binding identities for Allpass2. */
+static PyGetSetDef Allpass2_getset[] = {
+    {"input", (getter)Allpass2_get_input, (setter)Allpass2_set_input, NULL, NULL},
+    {"freq", (getter)Allpass2_get_freq, (setter)Allpass2_set_freq, NULL, NULL},
+    {"bw", (getter)Allpass2_get_bw, (setter)Allpass2_set_bw, NULL, NULL},
+    {"mul", (getter)Allpass2_get_mul, (setter)Allpass2_set_mul, NULL, NULL},
+    {"add", (getter)Allpass2_get_add, (setter)Allpass2_set_add, NULL, NULL},
+    {NULL}
 };
 
-static PyMethodDef Allpass2_methods[] =
-{
-    {"getServer", (PyCFunction)Allpass2_getServer, METH_NOARGS, "Returns server object."},
-    {"_getStream", (PyCFunction)Allpass2_getStream, METH_NOARGS, "Returns stream object."},
-    {"play", (PyCFunction)Allpass2_play, METH_VARARGS | METH_KEYWORDS, "Starts computing without sending sound to soundcard."},
-    {"out", (PyCFunction)Allpass2_out, METH_VARARGS | METH_KEYWORDS, "Starts computing and sends sound to soundcard channel speficied by argument."},
-    {"stop", (PyCFunction)Allpass2_stop, METH_VARARGS | METH_KEYWORDS, "Stops computing."},
-    {"setFreq", (PyCFunction)Allpass2_setFreq, METH_O, "Sets filter cutoff frequency in cycle per second."},
-    {"setBw", (PyCFunction)Allpass2_setBw, METH_O, "Sets filter bandwidth."},
-    {"setMul", (PyCFunction)Allpass2_setMul, METH_O, "Sets oscillator mul factor."},
-    {"setAdd", (PyCFunction)Allpass2_setAdd, METH_O, "Sets oscillator add factor."},
-    {"setSub", (PyCFunction)Allpass2_setSub, METH_O, "Sets inverse add factor."},
-    {"setDiv", (PyCFunction)Allpass2_setDiv, METH_O, "Sets inverse mul factor."},
-    {NULL}  /* Sentinel */
+/* Read-only server and stream references for Allpass2. */
+static PyMemberDef Allpass2_members[] = {
+    {"server", T_OBJECT_EX, offsetof(Allpass2, server), READONLY, "Server."},
+    {"stream", T_OBJECT_EX, offsetof(Allpass2, stream), READONLY, "Stream."},
+    {NULL}
 };
 
+/* Public adapter methods for Allpass2. */
+static PyMethodDef Allpass2_methods[] = {
+    {"getServer", (PyCFunction)Allpass2_getServer, METH_NOARGS, "getServer."},
+    {"_getStream", (PyCFunction)Allpass2_getStream, METH_NOARGS, "_getStream."},
+    {"play", (PyCFunction)Allpass2_play, METH_VARARGS | METH_KEYWORDS, "play."},
+    {"stop", (PyCFunction)Allpass2_stop, METH_VARARGS | METH_KEYWORDS, "stop."},
+    {"out", (PyCFunction)Allpass2_out, METH_VARARGS | METH_KEYWORDS, "out."},
+    {"setMul", (PyCFunction)Allpass2_setMul, METH_O, "setMul."},
+    {"setAdd", (PyCFunction)Allpass2_setAdd, METH_O, "setAdd."},
+    {"setDiv", (PyCFunction)Allpass2_setDiv, METH_O, "setDiv."},
+    {"setSub", (PyCFunction)Allpass2_setSub, METH_O, "setSub."},
+    {"setInput", (PyCFunction)Allpass2_setInput, METH_O, "setInput."},
+    {"setFreq", (PyCFunction)Allpass2_setFreq, METH_O, "setFreq."},
+    {"setBw", (PyCFunction)Allpass2_setBw, METH_O, "setBw."},
+    {NULL}
+};
+
+/* Python heap type slots for Allpass2. */
 static PyType_Slot Allpass2Type_slots[] = {
-    {Py_tp_dealloc, Allpass2_dealloc},
     {Py_tp_doc, "Allpass2 objects. Second order allpass filter."},
+    {Py_tp_dealloc, Allpass2_dealloc},
     {Py_tp_traverse, Allpass2_traverse},
     {Py_tp_clear, Allpass2_clear},
     {Py_tp_methods, Allpass2_methods},
     {Py_tp_members, Allpass2_members},
+    {Py_tp_getset, Allpass2_getset},
+    {Py_tp_new, Allpass2_new},
+    {Py_nb_multiply, Allpass2_multiply},
     {Py_nb_add, Allpass2_add},
     {Py_nb_subtract, Allpass2_sub},
-    {Py_nb_multiply, Allpass2_multiply},
     {Py_nb_true_divide, Allpass2_div},
+    {Py_nb_inplace_multiply, Allpass2_inplace_multiply},
     {Py_nb_inplace_add, Allpass2_inplace_add},
     {Py_nb_inplace_subtract, Allpass2_inplace_sub},
-    {Py_nb_inplace_multiply, Allpass2_inplace_multiply},
     {Py_nb_inplace_true_divide, Allpass2_inplace_div},
-    {Py_tp_new, Allpass2_new},
     {0, NULL}
 };
 
-static PyType_Spec Allpass2Type_spec =
-{
-    "_pyo.Allpass2_base",
-    sizeof(Allpass2),
-    0,
-    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
-    Allpass2Type_slots
+/* Python heap type specification for Allpass2. */
+static PyType_Spec Allpass2Type_spec = {
+    "_pyo.Allpass2_base", sizeof(Allpass2), 0,
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC, Allpass2Type_slots
 };
 
-PyTypeObject *
-PyoCreateAllpass2Type(PyObject *module)
+PyTypeObject *PyoCreateAllpass2Type(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &Allpass2Type_spec, NULL);
 }
 
-/*******************/
-/***** Phaser ******/
-/*******************/
+/* Python source owners and concrete native Phaser state. */
 typedef struct
 {
-    pyo_audio_HEAD
-    PyObject *input;
-    Stream *input_stream;
-    PyObject *freq;
-    Stream *freq_stream;
-    PyObject *spread;
-    Stream *spread_stream;
-    PyObject *q;
-    Stream *q_stream;
-    PyObject *feedback;
-    Stream *feedback_stream;
-    int stages;
-    int modebuffer[6]; // need at least 2 slots for mul & add
-    MYFLT halfSr;
-    MYFLT minusPiOnSr;
-    MYFLT twoPiOnSr;
-    MYFLT norm_arr_pos;
-    MYFLT tmp;
-    // sample memories
-    MYFLT *y1;
-    MYFLT *y2;
-    // coefficients
-    MYFLT *alpha;
-    MYFLT *beta;
+    asig_audio_HEAD
+    AsigParameter input;
+    AsigParameter freq;
+    AsigParameter spread;
+    AsigParameter q;
+    AsigParameter feedback;
+    asig_phaser dsp;
 } Phaser;
 
-static MYFLT
-Phaser_clip(MYFLT x)
+static void Phaser_compute(Phaser *self)
 {
-    if (x < -1.0)
-        return -1.0;
-    else if (x > 1.0)
-        return 1.0;
-    else
-        return x;
+    asig_phaser_process(&self->dsp);
 }
 
-static void
-Phaser_compute_variables(Phaser *self, MYFLT freq, MYFLT spread, MYFLT q)
+static int Phaser_traverse(Phaser *self, visitproc visit, void *arg)
 {
-    int i, ipart;
-    MYFLT radius, angle, fr, qfactor, pos, fpart;
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
+    Py_VISIT(self->input.object);
+    Py_VISIT(self->input.stream);
+    Py_VISIT(self->freq.object);
+    Py_VISIT(self->freq.stream);
+    Py_VISIT(self->spread.object);
+    Py_VISIT(self->spread.stream);
+    Py_VISIT(self->q.object);
+    Py_VISIT(self->q.stream);
+    Py_VISIT(self->feedback.object);
+    Py_VISIT(self->feedback.stream);
 
-    qfactor = 1.0 / q * self->minusPiOnSr;
-    fr = freq;
-
-    for (i = 0; i < self->stages; i++)
-    {
-        if (fr <= 20)
-            fr = 20;
-        else if (fr >= self->halfSr)
-            fr = self->halfSr;
-
-        radius = MYEXP(fr * qfactor);
-        angle = fr * self->twoPiOnSr;
-
-        self->alpha[i] = radius * radius;
-
-        pos = angle * self->norm_arr_pos;
-        ipart = (int)pos;
-        fpart = pos - ipart;
-        self->beta[i] = -2.0 * radius * (HALF_COS_ARRAY[i] + (HALF_COS_ARRAY[i + 1] - HALF_COS_ARRAY[i]) * fpart);
-        fr *= spread;
-    }
-}
-
-static void
-Phaser_filters_iii(Phaser *self)
-{
-    MYFLT val;
-    int i, j;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    if (self->modebuffer[5] == 0)
-    {
-        MYFLT feed = Phaser_clip(PyFloat_AS_DOUBLE(self->feedback));
-
-        for (i = 0; i < self->bufsize; i++)
-        {
-            self->tmp = in[i] + self->tmp * feed;
-
-            for (j = 0; j < self->stages; j++)
-            {
-                val = self->tmp + (self->y1[j] * -self->beta[j]) + (self->y2[j] * -self->alpha[j]);
-                self->tmp = (val * self->alpha[j]) + (self->y1[j] * self->beta[j]) + self->y2[j];
-                self->y2[j] = self->y1[j];
-                self->y1[j] = val;
-            }
-
-            self->data[i] = self->tmp;
-        }
-    }
-    else
-    {
-        MYFLT *feed = Stream_getData((Stream *)self->feedback_stream);
-
-        for (i = 0; i < self->bufsize; i++)
-        {
-            self->tmp = in[i] + self->tmp * Phaser_clip(feed[i]);
-
-            for (j = 0; j < self->stages; j++)
-            {
-                val = self->tmp + (self->y1[j] * -self->beta[j]) + (self->y2[j] * -self->alpha[j]);
-                self->tmp = (val * self->alpha[j]) + (self->y1[j] * self->beta[j]) + self->y2[j];
-                self->y2[j] = self->y1[j];
-                self->y1[j] = val;
-            }
-
-            self->data[i] = self->tmp;
-        }
-    }
-}
-
-static void
-Phaser_filters_aii(Phaser *self)
-{
-    MYFLT val;
-    int i, j;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT *freq = Stream_getData((Stream *)self->freq_stream);
-    MYFLT spread = PyFloat_AS_DOUBLE(self->spread);
-    MYFLT q = PyFloat_AS_DOUBLE(self->q);
-
-    if (self->modebuffer[5] == 0)
-    {
-        MYFLT feed = Phaser_clip(PyFloat_AS_DOUBLE(self->feedback));
-
-        for (i = 0; i < self->bufsize; i++)
-        {
-            Phaser_compute_variables(self, freq[i], spread, q);
-            self->tmp = in[i] + self->tmp * feed;
-
-            for (j = 0; j < self->stages; j++)
-            {
-                val = self->tmp + (self->y1[j] * -self->beta[j]) + (self->y2[j] * -self->alpha[j]);
-                self->tmp = (val * self->alpha[j]) + (self->y1[j] * self->beta[j]) + self->y2[j];
-                self->y2[j] = self->y1[j];
-                self->y1[j] = val;
-            }
-
-            self->data[i] = self->tmp;
-        }
-    }
-    else
-    {
-        MYFLT *feed = Stream_getData((Stream *)self->feedback_stream);
-
-        for (i = 0; i < self->bufsize; i++)
-        {
-            Phaser_compute_variables(self, freq[i], spread, q);
-            self->tmp = in[i] + self->tmp * Phaser_clip(feed[i]);
-
-            for (j = 0; j < self->stages; j++)
-            {
-                val = self->tmp + (self->y1[j] * -self->beta[j]) + (self->y2[j] * -self->alpha[j]);
-                self->tmp = (val * self->alpha[j]) + (self->y1[j] * self->beta[j]) + self->y2[j];
-                self->y2[j] = self->y1[j];
-                self->y1[j] = val;
-            }
-
-            self->data[i] = self->tmp;
-        }
-    }
-}
-
-static void
-Phaser_filters_iai(Phaser *self)
-{
-    MYFLT val;
-    int i, j;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT freq = PyFloat_AS_DOUBLE(self->freq);
-    MYFLT *spread = Stream_getData((Stream *)self->spread_stream);
-    MYFLT q = PyFloat_AS_DOUBLE(self->q);
-
-    if (self->modebuffer[5] == 0)
-    {
-        MYFLT feed = Phaser_clip(PyFloat_AS_DOUBLE(self->feedback));
-
-        for (i = 0; i < self->bufsize; i++)
-        {
-            Phaser_compute_variables(self, freq, spread[i], q);
-            self->tmp = in[i] + self->tmp * feed;
-
-            for (j = 0; j < self->stages; j++)
-            {
-                val = self->tmp + (self->y1[j] * -self->beta[j]) + (self->y2[j] * -self->alpha[j]);
-                self->tmp = (val * self->alpha[j]) + (self->y1[j] * self->beta[j]) + self->y2[j];
-                self->y2[j] = self->y1[j];
-                self->y1[j] = val;
-            }
-
-            self->data[i] = self->tmp;
-        }
-    }
-    else
-    {
-        MYFLT *feed = Stream_getData((Stream *)self->feedback_stream);
-
-        for (i = 0; i < self->bufsize; i++)
-        {
-            Phaser_compute_variables(self, freq, spread[i], q);
-            self->tmp = in[i] + self->tmp * Phaser_clip(feed[i]);
-
-            for (j = 0; j < self->stages; j++)
-            {
-                val = self->tmp + (self->y1[j] * -self->beta[j]) + (self->y2[j] * -self->alpha[j]);
-                self->tmp = (val * self->alpha[j]) + (self->y1[j] * self->beta[j]) + self->y2[j];
-                self->y2[j] = self->y1[j];
-                self->y1[j] = val;
-            }
-
-            self->data[i] = self->tmp;
-        }
-    }
-}
-
-static void
-Phaser_filters_aai(Phaser *self)
-{
-    MYFLT val;
-    int i, j;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT *freq = Stream_getData((Stream *)self->freq_stream);
-    MYFLT *spread = Stream_getData((Stream *)self->spread_stream);
-    MYFLT q = PyFloat_AS_DOUBLE(self->q);
-
-    if (self->modebuffer[5] == 0)
-    {
-        MYFLT feed = Phaser_clip(PyFloat_AS_DOUBLE(self->feedback));
-
-        for (i = 0; i < self->bufsize; i++)
-        {
-            Phaser_compute_variables(self, freq[i], spread[i], q);
-            self->tmp = in[i] + self->tmp * feed;
-
-            for (j = 0; j < self->stages; j++)
-            {
-                val = self->tmp + (self->y1[j] * -self->beta[j]) + (self->y2[j] * -self->alpha[j]);
-                self->tmp = (val * self->alpha[j]) + (self->y1[j] * self->beta[j]) + self->y2[j];
-                self->y2[j] = self->y1[j];
-                self->y1[j] = val;
-            }
-
-            self->data[i] = self->tmp;
-        }
-    }
-    else
-    {
-        MYFLT *feed = Stream_getData((Stream *)self->feedback_stream);
-
-        for (i = 0; i < self->bufsize; i++)
-        {
-            Phaser_compute_variables(self, freq[i], spread[i], q);
-            self->tmp = in[i] + self->tmp * Phaser_clip(feed[i]);
-
-            for (j = 0; j < self->stages; j++)
-            {
-                val = self->tmp + (self->y1[j] * -self->beta[j]) + (self->y2[j] * -self->alpha[j]);
-                self->tmp = (val * self->alpha[j]) + (self->y1[j] * self->beta[j]) + self->y2[j];
-                self->y2[j] = self->y1[j];
-                self->y1[j] = val;
-            }
-
-            self->data[i] = self->tmp;
-        }
-    }
-}
-
-static void
-Phaser_filters_iia(Phaser *self)
-{
-    MYFLT val;
-    int i, j;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT freq = PyFloat_AS_DOUBLE(self->freq);
-    MYFLT spread = PyFloat_AS_DOUBLE(self->spread);
-    MYFLT *q = Stream_getData((Stream *)self->q_stream);
-
-    if (self->modebuffer[5] == 0)
-    {
-        MYFLT feed = Phaser_clip(PyFloat_AS_DOUBLE(self->feedback));
-
-        for (i = 0; i < self->bufsize; i++)
-        {
-            Phaser_compute_variables(self, freq, spread, q[i]);
-            self->tmp = in[i] + self->tmp * feed;
-
-            for (j = 0; j < self->stages; j++)
-            {
-                val = self->tmp + (self->y1[j] * -self->beta[j]) + (self->y2[j] * -self->alpha[j]);
-                self->tmp = (val * self->alpha[j]) + (self->y1[j] * self->beta[j]) + self->y2[j];
-                self->y2[j] = self->y1[j];
-                self->y1[j] = val;
-            }
-
-            self->data[i] = self->tmp;
-        }
-    }
-    else
-    {
-        MYFLT *feed = Stream_getData((Stream *)self->feedback_stream);
-
-        for (i = 0; i < self->bufsize; i++)
-        {
-            Phaser_compute_variables(self, freq, spread, q[i]);
-            self->tmp = in[i] + self->tmp * Phaser_clip(feed[i]);
-
-            for (j = 0; j < self->stages; j++)
-            {
-                val = self->tmp + (self->y1[j] * -self->beta[j]) + (self->y2[j] * -self->alpha[j]);
-                self->tmp = (val * self->alpha[j]) + (self->y1[j] * self->beta[j]) + self->y2[j];
-                self->y2[j] = self->y1[j];
-                self->y1[j] = val;
-            }
-
-            self->data[i] = self->tmp;
-        }
-    }
-}
-
-static void
-Phaser_filters_aia(Phaser *self)
-{
-    MYFLT val;
-    int i, j;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT *freq = Stream_getData((Stream *)self->freq_stream);
-    MYFLT spread = PyFloat_AS_DOUBLE(self->spread);
-    MYFLT *q = Stream_getData((Stream *)self->q_stream);
-
-    if (self->modebuffer[5] == 0)
-    {
-        MYFLT feed = Phaser_clip(PyFloat_AS_DOUBLE(self->feedback));
-
-        for (i = 0; i < self->bufsize; i++)
-        {
-            Phaser_compute_variables(self, freq[i], spread, q[i]);
-            self->tmp = in[i] + self->tmp * feed;
-
-            for (j = 0; j < self->stages; j++)
-            {
-                val = self->tmp + (self->y1[j] * -self->beta[j]) + (self->y2[j] * -self->alpha[j]);
-                self->tmp = (val * self->alpha[j]) + (self->y1[j] * self->beta[j]) + self->y2[j];
-                self->y2[j] = self->y1[j];
-                self->y1[j] = val;
-            }
-
-            self->data[i] = self->tmp;
-        }
-    }
-    else
-    {
-        MYFLT *feed = Stream_getData((Stream *)self->feedback_stream);
-
-        for (i = 0; i < self->bufsize; i++)
-        {
-            Phaser_compute_variables(self, freq[i], spread, q[i]);
-            self->tmp = in[i] + self->tmp * Phaser_clip(feed[i]);
-
-            for (j = 0; j < self->stages; j++)
-            {
-                val = self->tmp + (self->y1[j] * -self->beta[j]) + (self->y2[j] * -self->alpha[j]);
-                self->tmp = (val * self->alpha[j]) + (self->y1[j] * self->beta[j]) + self->y2[j];
-                self->y2[j] = self->y1[j];
-                self->y1[j] = val;
-            }
-
-            self->data[i] = self->tmp;
-        }
-    }
-}
-
-static void
-Phaser_filters_iaa(Phaser *self)
-{
-    MYFLT val;
-    int i, j;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT freq = PyFloat_AS_DOUBLE(self->freq);
-    MYFLT *spread = Stream_getData((Stream *)self->spread_stream);
-    MYFLT *q = Stream_getData((Stream *)self->q_stream);
-
-    if (self->modebuffer[5] == 0)
-    {
-        MYFLT feed = Phaser_clip(PyFloat_AS_DOUBLE(self->feedback));
-
-        for (i = 0; i < self->bufsize; i++)
-        {
-            Phaser_compute_variables(self, freq, spread[i], q[i]);
-            self->tmp = in[i] + self->tmp * feed;
-
-            for (j = 0; j < self->stages; j++)
-            {
-                val = self->tmp + (self->y1[j] * -self->beta[j]) + (self->y2[j] * -self->alpha[j]);
-                self->tmp = (val * self->alpha[j]) + (self->y1[j] * self->beta[j]) + self->y2[j];
-                self->y2[j] = self->y1[j];
-                self->y1[j] = val;
-            }
-
-            self->data[i] = self->tmp;
-        }
-    }
-    else
-    {
-        MYFLT *feed = Stream_getData((Stream *)self->feedback_stream);
-
-        for (i = 0; i < self->bufsize; i++)
-        {
-            Phaser_compute_variables(self, freq, spread[i], q[i]);
-            self->tmp = in[i] + self->tmp * Phaser_clip(feed[i]);
-
-            for (j = 0; j < self->stages; j++)
-            {
-                val = self->tmp + (self->y1[j] * -self->beta[j]) + (self->y2[j] * -self->alpha[j]);
-                self->tmp = (val * self->alpha[j]) + (self->y1[j] * self->beta[j]) + self->y2[j];
-                self->y2[j] = self->y1[j];
-                self->y1[j] = val;
-            }
-
-            self->data[i] = self->tmp;
-        }
-    }
-}
-
-static void
-Phaser_filters_aaa(Phaser *self)
-{
-    MYFLT val;
-    int i, j;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT *freq = Stream_getData((Stream *)self->freq_stream);
-    MYFLT *spread = Stream_getData((Stream *)self->spread_stream);
-    MYFLT *q = Stream_getData((Stream *)self->q_stream);
-
-    if (self->modebuffer[5] == 0)
-    {
-        MYFLT feed = Phaser_clip(PyFloat_AS_DOUBLE(self->feedback));
-
-        for (i = 0; i < self->bufsize; i++)
-        {
-            Phaser_compute_variables(self, freq[i], spread[i], q[i]);
-            self->tmp = in[i] + self->tmp * feed;
-
-            for (j = 0; j < self->stages; j++)
-            {
-                val = self->tmp + (self->y1[j] * -self->beta[j]) + (self->y2[j] * -self->alpha[j]);
-                self->tmp = (val * self->alpha[j]) + (self->y1[j] * self->beta[j]) + self->y2[j];
-                self->y2[j] = self->y1[j];
-                self->y1[j] = val;
-            }
-
-            self->data[i] = self->tmp;
-        }
-    }
-    else
-    {
-        MYFLT *feed = Stream_getData((Stream *)self->feedback_stream);
-
-        for (i = 0; i < self->bufsize; i++)
-        {
-            Phaser_compute_variables(self, freq[i], spread[i], q[i]);
-            self->tmp = in[i] + self->tmp * Phaser_clip(feed[i]);
-
-            for (j = 0; j < self->stages; j++)
-            {
-                val = self->tmp + (self->y1[j] * -self->beta[j]) + (self->y2[j] * -self->alpha[j]);
-                self->tmp = (val * self->alpha[j]) + (self->y1[j] * self->beta[j]) + self->y2[j];
-                self->y2[j] = self->y1[j];
-                self->y1[j] = val;
-            }
-
-            self->data[i] = self->tmp;
-        }
-    }
-}
-
-static void Phaser_postprocessing_ii(Phaser *self) { POST_PROCESSING_II };
-static void Phaser_postprocessing_ai(Phaser *self) { POST_PROCESSING_AI };
-static void Phaser_postprocessing_ia(Phaser *self) { POST_PROCESSING_IA };
-static void Phaser_postprocessing_aa(Phaser *self) { POST_PROCESSING_AA };
-static void Phaser_postprocessing_ireva(Phaser *self) { POST_PROCESSING_IREVA };
-static void Phaser_postprocessing_areva(Phaser *self) { POST_PROCESSING_AREVA };
-static void Phaser_postprocessing_revai(Phaser *self) { POST_PROCESSING_REVAI };
-static void Phaser_postprocessing_revaa(Phaser *self) { POST_PROCESSING_REVAA };
-static void Phaser_postprocessing_revareva(Phaser *self) { POST_PROCESSING_REVAREVA };
-
-static void
-Phaser_setProcMode(Phaser *self)
-{
-    int procmode, muladdmode;
-    procmode = self->modebuffer[2] + self->modebuffer[3] * 10 + self->modebuffer[4] * 100;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
-
-    switch (procmode)
-    {
-        case 0:
-            Phaser_compute_variables(self, PyFloat_AS_DOUBLE(self->freq), PyFloat_AS_DOUBLE(self->spread), PyFloat_AS_DOUBLE(self->q));
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Phaser_filters_iii);
-            break;
-
-        case 1:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Phaser_filters_aii);
-            break;
-
-        case 10:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Phaser_filters_iai);
-            break;
-
-        case 11:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Phaser_filters_aai);
-            break;
-
-        case 100:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Phaser_filters_iia);
-            break;
-
-        case 101:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Phaser_filters_aia);
-            break;
-
-        case 110:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Phaser_filters_iaa);
-            break;
-
-        case 111:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Phaser_filters_aaa);
-            break;
-    }
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Phaser_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Phaser_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Phaser_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Phaser_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Phaser_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Phaser_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Phaser_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Phaser_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Phaser_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-Phaser_compute_next_data_frame(Phaser *self)
-{
-    (*self->proc_func_ptr)(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-Phaser_traverse(Phaser *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->input);
-    Py_VISIT(self->freq);
-    Py_VISIT(self->spread);
-    Py_VISIT(self->q);
-    Py_VISIT(self->feedback);
     return 0;
 }
 
-static int
-Phaser_clear(Phaser *self)
+static int Phaser_clear(Phaser *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->input);
-    Py_CLEAR(self->freq);
-    Py_CLEAR(self->spread);
-    Py_CLEAR(self->q);
-    Py_CLEAR(self->feedback);
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_phaser_destroy(&self->dsp);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Asig_ClearParameter(&self->input);
+    Asig_ClearParameter(&self->freq);
+    Asig_ClearParameter(&self->spread);
+    Asig_ClearParameter(&self->q);
+    Asig_ClearParameter(&self->feedback);
+    Py_CLEAR(self->server);
+
     return 0;
 }
 
-static void
-Phaser_dealloc(Phaser* self)
+static void Phaser_dealloc(Phaser *self)
 {
-    pyo_DEALLOC
-    PyMem_RawFree(self->y1);
-    PyMem_RawFree(self->y2);
-    PyMem_RawFree(self->alpha);
-    PyMem_RawFree(self->beta);
+    pyo_GC_UNTRACK(self);
     Phaser_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-Phaser_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject *Phaser_getServer(Phaser *self)
 {
-    int i;
-    PyObject *inputtmp, *input_streamtmp, *freqtmp = NULL, *spreadtmp = NULL, *qtmp = NULL, *feedbacktmp = NULL, *multmp = NULL, *addtmp = NULL;
-    Phaser *self;
-    self = (Phaser *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    GET_SERVER
+}
+
+static PyObject *Phaser_getStream(Phaser *self)
+{
+    GET_STREAM
+}
+
+static PyObject *Phaser_play(Phaser *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 0);
+}
+
+static PyObject *Phaser_stop(Phaser *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Stop(&self->dsp.base, args, kwds);
+}
+
+static PyObject *Phaser_setMul(Phaser *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *Phaser_setAdd(Phaser *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *Phaser_setDiv(Phaser *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *Phaser_setSub(Phaser *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *Phaser_multiply(Phaser *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject *Phaser_add(Phaser *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject *Phaser_sub(Phaser *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject *Phaser_div(Phaser *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject *Phaser_inplace_multiply(Phaser *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject *Phaser_inplace_add(Phaser *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject *Phaser_inplace_sub(Phaser *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject *Phaser_inplace_div(Phaser *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject *Phaser_get_mul(Phaser *self, void *closure)
+{
+    (void)closure;
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int Phaser_set_mul(Phaser *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = Phaser_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+    return 0;
+}
+
+static PyObject *Phaser_get_add(Phaser *self, void *closure)
+{
+    (void)closure;
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int Phaser_set_add(Phaser *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = Phaser_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+    return 0;
+}
+
+static PyObject *Phaser_out(Phaser *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 1);
+}
+
+static void Phaser_apply_freq(void *object, double value, const asig_stream *source)
+{
+    filter_error(asig_phaser_set_freq(object, value, source));
+}
+
+static PyObject *Phaser_setFreq(Phaser *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->freq, Phaser_apply_freq, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *Phaser_get_freq(Phaser *self, void *closure)
+{
+    return Asig_GetParameter(&self->freq, self->dsp.freq);
+}
+
+static int Phaser_set_freq(Phaser *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete freq.");
+
+        return -1;
+    }
+
+    PyObject *result = Phaser_setFreq(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void Phaser_apply_spread(void *object, double value, const asig_stream *source)
+{
+    filter_error(asig_phaser_set_spread(object, value, source));
+}
+
+static PyObject *Phaser_setSpread(Phaser *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->spread, Phaser_apply_spread, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *Phaser_get_spread(Phaser *self, void *closure)
+{
+    return Asig_GetParameter(&self->spread, self->dsp.spread);
+}
+
+static int Phaser_set_spread(Phaser *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete spread.");
+
+        return -1;
+    }
+
+    PyObject *result = Phaser_setSpread(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void Phaser_apply_q(void *object, double value, const asig_stream *source)
+{
+    filter_error(asig_phaser_set_q(object, value, source));
+}
+
+static PyObject *Phaser_setQ(Phaser *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->q, Phaser_apply_q, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *Phaser_get_q(Phaser *self, void *closure)
+{
+    return Asig_GetParameter(&self->q, self->dsp.q);
+}
+
+static int Phaser_set_q(Phaser *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete q.");
+
+        return -1;
+    }
+
+    PyObject *result = Phaser_setQ(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void Phaser_apply_feedback(void *object, double value, const asig_stream *source)
+{
+    filter_error(asig_phaser_set_feedback(object, value, source));
+}
+
+static PyObject *Phaser_setFeedback(Phaser *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->feedback, Phaser_apply_feedback, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *Phaser_get_feedback(Phaser *self, void *closure)
+{
+    return Asig_GetParameter(&self->feedback, self->dsp.feedback);
+}
+
+static int Phaser_set_feedback(Phaser *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete feedback.");
+
+        return -1;
+    }
+
+    PyObject *result = Phaser_setFeedback(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *Phaser_get_input(Phaser *self, void *closure)
+{
+    return Py_NewRef(self->input.object);
+}
+
+static int Phaser_set_input(Phaser *self, PyObject *value, void *closure)
+{
+    AsigParameter replacement = {0};
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete input.");
+
+        return -1;
+    }
+
+    if (filter_input(&replacement, value, self->dsp.base.bufsize) < 0)
+    {
+        return -1;
+    }
+
+    if (filter_error(asig_phaser_set_input(&self->dsp, replacement.stream->core)) < 0)
+    {
+        Asig_ClearParameter(&replacement);
+
+        return -1;
+    }
+
+    Asig_ClearParameter(&self->input);
+    self->input = replacement;
+
+    return 0;
+}
+
+static PyObject *Phaser_setInput(Phaser *self, PyObject *arg)
+{
+    if (Phaser_set_input(self, arg, NULL) < 0)
+    {
         return NULL;
+    }
 
-    self->freq = PyFloat_FromDouble(1000.0);
-    self->spread = PyFloat_FromDouble(1.0);
-    self->q = PyFloat_FromDouble(10.0);
-    self->feedback = PyFloat_FromDouble(0.0);
-    self->tmp = 0.0;
-    self->stages = 8;
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
-    self->modebuffer[2] = 0;
-    self->modebuffer[3] = 0;
-    self->modebuffer[4] = 0;
-    self->modebuffer[5] = 0;
+    Py_RETURN_NONE;
+}
 
-    INIT_OBJECT_COMMON
+static PyObject *Phaser_new(PyTypeObject *subtype, PyObject *args, PyObject *kwds)
+{
+    PyObject *input = NULL;
+    PyObject *freq = NULL;
+    PyObject *spread = NULL;
+    PyObject *q = NULL;
+    PyObject *feedback = NULL;
+    PyObject *mul = NULL;
+    PyObject *add = NULL;
+    int stages = 8;
 
-    self->halfSr = (MYFLT)self->sr * 0.49;
-    self->minusPiOnSr = -PI / self->sr;
-    self->twoPiOnSr = TWOPI / self->sr;
-    self->norm_arr_pos = 1.0 / PI * 512.0;
+    /* Public constructor keyword order. */
+    static char *keywords[] = {"input", "freq", "spread", "q", "feedback", "num", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(
+        args,
+        kwds,
+        "O|OOOOiOO",
+        keywords,
+        &input,
+        &freq,
+        &spread,
+        &q,
+        &feedback,
+        &stages,
+        &mul,
+        &add
+    ))
+    {
+        return NULL;
+    }
 
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Phaser_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(Phaser_setProcMode);
+    Phaser *self = (Phaser *)subtype->tp_alloc(subtype, 0);
+    if (!self)
+    {
+        return NULL;
+    }
 
-    static char *kwlist[] = {"input", "freq", "spread", "q", "feedback", "num", "mul", "add", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "O|OOOOiOO", kwlist, &inputtmp, &freqtmp, &spreadtmp, &qtmp, &feedbacktmp, &self->stages, &multmp, &addtmp)) {
+    INIT_OBJECT_COMMON_DSP
+    asig_server *server = &((Server *)self->server)->dsp;
+    int frames = asig_server_get_buffer_size(server);
+    if (filter_input(&self->input, input, frames) < 0)
+    {
         Py_DECREF(self);
+
         return NULL;
     }
 
-    INIT_INPUT_STREAM
-
-    self->y1 = (MYFLT *)PyMem_RawRealloc(self->y1, self->stages * sizeof(MYFLT));
-    self->y2 = (MYFLT *)PyMem_RawRealloc(self->y2, self->stages * sizeof(MYFLT));
-    self->alpha = (MYFLT *)PyMem_RawRealloc(self->alpha, self->stages * sizeof(MYFLT));
-    self->beta = (MYFLT *)PyMem_RawRealloc(self->beta, self->stages * sizeof(MYFLT));
-
-
-    if (freqtmp)
+    asig_status status = asig_phaser_init_from_server(
+        &self->dsp,
+        server,
+        self->input.stream->core,
+        stages,
+        NULL
+    );
+    if (filter_error(status) < 0)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFreq", freqtmp);
+        Py_DECREF(self);
+
+        return NULL;
     }
 
-    if (spreadtmp)
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Phaser_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    if (freq)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setSpread", spreadtmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFreq", freq);
     }
 
-    if (qtmp)
+    if (spread)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setQ", qtmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setSpread", spread);
     }
 
-    if (feedbacktmp)
+    if (q)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFeedback", feedbacktmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setQ", q);
     }
 
-    if (multmp)
+    if (feedback)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFeedback", feedback);
     }
 
-    if (addtmp)
+    if (mul)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", mul);
+    }
+
+    if (add)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", add);
     }
 
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
 
-    (*self->mode_func_ptr)(self);
-
-    for (i = 0; i < self->stages; i++)
-    {
-        self->y1[i] = self->y2[i] = 0.0;
-    }
-
     return (PyObject *)self;
 }
 
-static PyObject * Phaser_getServer(Phaser* self) { GET_SERVER };
-static PyObject * Phaser_getStream(Phaser* self) { GET_STREAM };
-static PyObject * Phaser_setMul(Phaser *self, PyObject *arg) { SET_MUL };
-static PyObject * Phaser_setAdd(Phaser *self, PyObject *arg) { SET_ADD };
-static PyObject * Phaser_setSub(Phaser *self, PyObject *arg) { SET_SUB };
-static PyObject * Phaser_setDiv(Phaser *self, PyObject *arg) { SET_DIV };
-
-static PyObject * Phaser_play(Phaser *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * Phaser_out(Phaser *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * Phaser_stop(Phaser *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * Phaser_multiply(Phaser *self, PyObject *arg) { MULTIPLY };
-static PyObject * Phaser_inplace_multiply(Phaser *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * Phaser_add(Phaser *self, PyObject *arg) { ADD };
-static PyObject * Phaser_inplace_add(Phaser *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * Phaser_sub(Phaser *self, PyObject *arg) { SUB };
-static PyObject * Phaser_inplace_sub(Phaser *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * Phaser_div(Phaser *self, PyObject *arg) { DIV };
-static PyObject * Phaser_inplace_div(Phaser *self, PyObject *arg) { INPLACE_DIV };
-
-static PyObject * Phaser_setFreq(Phaser *self, PyObject *arg) { SET_PARAM(self->freq, self->freq_stream, 2); }
-static PyObject * Phaser_setSpread(Phaser *self, PyObject *arg) { SET_PARAM(self->spread, self->spread_stream, 3); }
-static PyObject * Phaser_setQ(Phaser *self, PyObject *arg) { SET_PARAM(self->q, self->q_stream, 4); }
-static PyObject * Phaser_setFeedback(Phaser *self, PyObject *arg) { SET_PARAM(self->feedback, self->feedback_stream, 5); }
-
-static PyMemberDef Phaser_members[] =
-{
-    {"server", T_OBJECT_EX, offsetof(Phaser, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(Phaser, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(Phaser, input), 0, "Input sound object."},
-    {"freq", T_OBJECT_EX, offsetof(Phaser, freq), 0, "Base frequency in Hertz."},
-    {"spread", T_OBJECT_EX, offsetof(Phaser, spread), 0, "Frequencies spreading factor."},
-    {"q", T_OBJECT_EX, offsetof(Phaser, q), 0, "Q factor."},
-    {"feedback", T_OBJECT_EX, offsetof(Phaser, feedback), 0, "Feedback factor."},
-    {"mul", T_OBJECT_EX, offsetof(Phaser, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(Phaser, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
+/* Native-backed properties and immutable binding identities for Phaser. */
+static PyGetSetDef Phaser_getset[] = {
+    {"input", (getter)Phaser_get_input, (setter)Phaser_set_input, NULL, NULL},
+    {"freq", (getter)Phaser_get_freq, (setter)Phaser_set_freq, NULL, NULL},
+    {"spread", (getter)Phaser_get_spread, (setter)Phaser_set_spread, NULL, NULL},
+    {"q", (getter)Phaser_get_q, (setter)Phaser_set_q, NULL, NULL},
+    {"feedback", (getter)Phaser_get_feedback, (setter)Phaser_set_feedback, NULL, NULL},
+    {"mul", (getter)Phaser_get_mul, (setter)Phaser_set_mul, NULL, NULL},
+    {"add", (getter)Phaser_get_add, (setter)Phaser_set_add, NULL, NULL},
+    {NULL}
 };
 
-static PyMethodDef Phaser_methods[] =
-{
-    {"getServer", (PyCFunction)Phaser_getServer, METH_NOARGS, "Returns server object."},
-    {"_getStream", (PyCFunction)Phaser_getStream, METH_NOARGS, "Returns stream object."},
-    {"play", (PyCFunction)Phaser_play, METH_VARARGS | METH_KEYWORDS, "Starts computing without sending sound to soundcard."},
-    {"out", (PyCFunction)Phaser_out, METH_VARARGS | METH_KEYWORDS, "Starts computing and sends sound to soundcard channel speficied by argument."},
-    {"stop", (PyCFunction)Phaser_stop, METH_VARARGS | METH_KEYWORDS, "Stops computing."},
-    {"setFreq", (PyCFunction)Phaser_setFreq, METH_O, "Sets base frequency in Hertz."},
-    {"setSpread", (PyCFunction)Phaser_setSpread, METH_O, "Sets spreading factor."},
-    {"setQ", (PyCFunction)Phaser_setQ, METH_O, "Sets filter Q factor."},
-    {"setFeedback", (PyCFunction)Phaser_setFeedback, METH_O, "Sets filter Feedback factor."},
-    {"setMul", (PyCFunction)Phaser_setMul, METH_O, "Sets oscillator mul factor."},
-    {"setAdd", (PyCFunction)Phaser_setAdd, METH_O, "Sets oscillator add factor."},
-    {"setSub", (PyCFunction)Phaser_setSub, METH_O, "Sets inverse add factor."},
-    {"setDiv", (PyCFunction)Phaser_setDiv, METH_O, "Sets inverse mul factor."},
-    {NULL}  /* Sentinel */
+/* Read-only server and stream references for Phaser. */
+static PyMemberDef Phaser_members[] = {
+    {"server", T_OBJECT_EX, offsetof(Phaser, server), READONLY, "Server."},
+    {"stream", T_OBJECT_EX, offsetof(Phaser, stream), READONLY, "Stream."},
+    {NULL}
 };
 
+/* Public adapter methods for Phaser. */
+static PyMethodDef Phaser_methods[] = {
+    {"getServer", (PyCFunction)Phaser_getServer, METH_NOARGS, "getServer."},
+    {"_getStream", (PyCFunction)Phaser_getStream, METH_NOARGS, "_getStream."},
+    {"play", (PyCFunction)Phaser_play, METH_VARARGS | METH_KEYWORDS, "play."},
+    {"stop", (PyCFunction)Phaser_stop, METH_VARARGS | METH_KEYWORDS, "stop."},
+    {"out", (PyCFunction)Phaser_out, METH_VARARGS | METH_KEYWORDS, "out."},
+    {"setMul", (PyCFunction)Phaser_setMul, METH_O, "setMul."},
+    {"setAdd", (PyCFunction)Phaser_setAdd, METH_O, "setAdd."},
+    {"setDiv", (PyCFunction)Phaser_setDiv, METH_O, "setDiv."},
+    {"setSub", (PyCFunction)Phaser_setSub, METH_O, "setSub."},
+    {"setInput", (PyCFunction)Phaser_setInput, METH_O, "setInput."},
+    {"setFreq", (PyCFunction)Phaser_setFreq, METH_O, "setFreq."},
+    {"setSpread", (PyCFunction)Phaser_setSpread, METH_O, "setSpread."},
+    {"setQ", (PyCFunction)Phaser_setQ, METH_O, "setQ."},
+    {"setFeedback", (PyCFunction)Phaser_setFeedback, METH_O, "setFeedback."},
+    {NULL}
+};
+
+/* Python heap type slots for Phaser. */
 static PyType_Slot PhaserType_slots[] = {
-    {Py_tp_dealloc, Phaser_dealloc},
     {Py_tp_doc, "Phaser objects. Multi-stages second order allpass filters."},
+    {Py_tp_dealloc, Phaser_dealloc},
     {Py_tp_traverse, Phaser_traverse},
     {Py_tp_clear, Phaser_clear},
     {Py_tp_methods, Phaser_methods},
     {Py_tp_members, Phaser_members},
+    {Py_tp_getset, Phaser_getset},
+    {Py_tp_new, Phaser_new},
+    {Py_nb_multiply, Phaser_multiply},
     {Py_nb_add, Phaser_add},
     {Py_nb_subtract, Phaser_sub},
-    {Py_nb_multiply, Phaser_multiply},
     {Py_nb_true_divide, Phaser_div},
+    {Py_nb_inplace_multiply, Phaser_inplace_multiply},
     {Py_nb_inplace_add, Phaser_inplace_add},
     {Py_nb_inplace_subtract, Phaser_inplace_sub},
-    {Py_nb_inplace_multiply, Phaser_inplace_multiply},
     {Py_nb_inplace_true_divide, Phaser_inplace_div},
-    {Py_tp_new, Phaser_new},
     {0, NULL}
 };
 
-static PyType_Spec PhaserType_spec =
-{
-    "_pyo.Phaser_base",
-    sizeof(Phaser),
-    0,
-    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
-    PhaserType_slots
+/* Python heap type specification for Phaser. */
+static PyType_Spec PhaserType_spec = {
+    "_pyo.Phaser_base", sizeof(Phaser), 0,
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC, PhaserType_slots
 };
 
-PyTypeObject *
-PyoCreatePhaserType(PyObject *module)
+PyTypeObject *PyoCreatePhaserType(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &PhaserType_spec, NULL);
 }
 
+/* Python source owners and concrete native Vocoder state. */
 typedef struct
 {
-    pyo_audio_HEAD
-    PyObject *input;
-    Stream *input_stream;
-    PyObject *input2;
-    Stream *input2_stream;
-    PyObject *freq;
-    Stream *freq_stream;
-    PyObject *spread;
-    Stream *spread_stream;
-    PyObject *q;
-    Stream *q_stream;
-    PyObject *slope;
-    Stream *slope_stream;
-    MYFLT last_freq;
-    MYFLT last_spread;
-    MYFLT last_q;
-    MYFLT last_slope;
-    MYFLT factor;
-    int stages;
-    int last_stages;
-    int flag;
-    MYFLT nyquist;
-    MYFLT twoPiOnSr;
-    int modebuffer[6]; // need at least 2 slots for mul & add
-    // sample memories
-    MYFLT *y1;
-    MYFLT *y2;
-    MYFLT *yy1;
-    MYFLT *yy2;
-    // follower memories
-    MYFLT *follow;
-    // coefficients
-    MYFLT *b0;
-    MYFLT *b2;
-    MYFLT *a0;
-    MYFLT *a1;
-    MYFLT *a2;
+    asig_audio_HEAD
+    AsigParameter input;
+    AsigParameter input2;
+    AsigParameter freq;
+    AsigParameter spread;
+    AsigParameter q;
+    AsigParameter slope;
+    asig_vocoder dsp;
 } Vocoder;
 
-static void
-Vocoder_allocate_memories(Vocoder *self)
+static void Vocoder_compute(Vocoder *self)
 {
-    int i, i2j, j;
-    self->y1 = (MYFLT *)PyMem_RawRealloc(self->y1, self->stages * 2 *  sizeof(MYFLT));
-    self->y2 = (MYFLT *)PyMem_RawRealloc(self->y2, self->stages * 2 *  sizeof(MYFLT));
-    self->yy1 = (MYFLT *)PyMem_RawRealloc(self->yy1, self->stages * 2 *  sizeof(MYFLT));
-    self->yy2 = (MYFLT *)PyMem_RawRealloc(self->yy2, self->stages * 2 *  sizeof(MYFLT));
-    self->b0 = (MYFLT *)PyMem_RawRealloc(self->b0, self->stages *  sizeof(MYFLT));
-    self->b2 = (MYFLT *)PyMem_RawRealloc(self->b2, self->stages *  sizeof(MYFLT));
-    self->a0 = (MYFLT *)PyMem_RawRealloc(self->a0, self->stages *  sizeof(MYFLT));
-    self->a1 = (MYFLT *)PyMem_RawRealloc(self->a1, self->stages *  sizeof(MYFLT));
-    self->a2 = (MYFLT *)PyMem_RawRealloc(self->a2, self->stages *  sizeof(MYFLT));
-    self->follow = (MYFLT *)PyMem_RawRealloc(self->follow, self->stages *  sizeof(MYFLT));
-
-    for (i = 0; i < self->stages; i++)
-    {
-        self->b0[i] = self->b2[i] = self->a0[i] = self->a1[i] = self->a2[i] = self->follow[i] = 0.0;
-
-        for (j = 0; j < 2; j++)
-        {
-            i2j = i * 2 + j;
-            self->yy1[i2j] = self->yy2[i2j] = self->y1[i2j] = self->y2[i2j] = 0.0;
-        }
-    }
-
-    self->flag = 1;
+    asig_vocoder_process(&self->dsp);
 }
 
-static void
-Vocoder_compute_variables(Vocoder *self, MYFLT base, MYFLT spread, MYFLT q)
+static int Vocoder_traverse(Vocoder *self, visitproc visit, void *arg)
 {
-    int i;
-    MYFLT w0, c, alpha, freq, invqfac;
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
+    Py_VISIT(self->input.object);
+    Py_VISIT(self->input.stream);
+    Py_VISIT(self->input2.object);
+    Py_VISIT(self->input2.stream);
+    Py_VISIT(self->freq.object);
+    Py_VISIT(self->freq.stream);
+    Py_VISIT(self->spread.object);
+    Py_VISIT(self->spread.stream);
+    Py_VISIT(self->q.object);
+    Py_VISIT(self->q.stream);
+    Py_VISIT(self->slope.object);
+    Py_VISIT(self->slope.stream);
 
-    invqfac = 1.0 / (2.0 * q);
-
-    for (i = 0; i < self->stages; i++)
-    {
-        freq = base * MYPOW(i + 1, spread);
-
-        if (freq <= 10)
-            freq = 10.0;
-        else if (freq >= self->nyquist)
-            freq = self->nyquist;
-
-        w0 = self->twoPiOnSr * freq;
-        c = MYCOS(w0);
-        alpha = MYSIN(w0) * invqfac;
-        self->b0[i] = alpha;
-        self->b2[i] = -alpha;
-        self->a0[i] = 1.0 / (1.0 + alpha); /* Inversed to multiply */
-        self->a1[i] = -2.0 * c;
-        self->a2[i] = 1.0 - alpha;
-    }
-}
-
-static void
-Vocoder_filters_iii(Vocoder *self)
-{
-    int i, j, j2;
-    MYFLT vin, vout, vin2, vout2, w, w2, freq, spread, q, slope, output, amp;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT *in2 = Stream_getData((Stream *)self->input2_stream);
-
-    freq = PyFloat_AS_DOUBLE(self->freq);
-    spread = PyFloat_AS_DOUBLE(self->spread);
-    q = PyFloat_AS_DOUBLE(self->q);
-
-    if (q < 0.1)
-        q = 0.1;
-
-    amp = q * 10.0;
-
-    if (self->modebuffer[5] == 0)
-        slope = PyFloat_AS_DOUBLE(self->slope);
-    else
-        slope = Stream_getData((Stream *)self->slope_stream)[0];
-
-    if (slope < 0.0)
-        slope = 0.0;
-    else if (slope > 1.0)
-        slope = 1.0;
-
-    if (slope != self->last_slope)
-    {
-        self->last_slope = slope;
-        self->factor = MYEXP(-1.0 / (self->sr / ((slope * 48.0) + 2.0)));
-    }
-
-    if (freq != self->last_freq || spread != self->last_spread || q != self->last_q || self->stages != self->last_stages || self->flag)
-    {
-        self->last_freq = freq;
-        self->last_spread = spread;
-        self->last_q = q;
-        self->last_stages = self->stages;
-        self->flag = 0;
-        Vocoder_compute_variables(self, freq, spread, q);
-    }
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        output = 0.0;
-        vin = in[i];
-        vin2 = in2[i];
-
-        for (j = 0; j < self->stages; j++)
-        {
-            j2 = j * 2;
-            /* Analysis part filter 1 */
-            w = ( vin - (self->a1[j] * self->y1[j2]) - (self->a2[j] * self->y2[j2]) )  * self->a0[j];
-            vout = (self->b0[j] * w) + (self->b2[j] * self->y2[j2]);
-            self->y2[j2] = self->y1[j2];
-            self->y1[j2] = w;
-
-            /* Exciter part filter 1 */
-            w2 = ( vin2 - (self->a1[j] * self->yy1[j2]) - (self->a2[j] * self->yy2[j2]) ) * self->a0[j];
-            vout2 = (self->b0[j] * w2) + (self->b2[j] * self->yy2[j2]);
-            self->yy2[j2] = self->yy1[j2];
-            self->yy1[j2] = w2;
-
-            j2++;
-            /* Analysis part filter 2 */
-            w = ( vout - (self->a1[j] * self->y1[j2]) - (self->a2[j] * self->y2[j2]) ) * self->a0[j];
-            vout = (self->b0[j] * w) + (self->b2[j] * self->y2[j2]);
-            self->y2[j2] = self->y1[j2];
-            self->y1[j2] = w;
-
-            /* Exciter part filter 2 */
-            w2 = ( vout2 - (self->a1[j] * self->yy1[j2]) - (self->a2[j] * self->yy2[j2]) ) * self->a0[j];
-            vout2 = (self->b0[j] * w2) + (self->b2[j] * self->yy2[j2]);
-            self->yy2[j2] = self->yy1[j2];
-            self->yy1[j2] = w2;
-
-            /* Follower */
-            if (vout < 0.0)
-                vout = -vout;
-
-            self->follow[j] = vout + self->factor * (self->follow[j] - vout);
-            output += vout2 * self->follow[j];
-        }
-
-        self->data[i] = output * amp;
-    }
-}
-
-static void
-Vocoder_filters_aii(Vocoder *self)
-{
-    int i, j, j2;
-    int count = 0, maxcount = self->bufsize / 4;
-    MYFLT vin, vout, vin2, vout2, w, w2, spread, q, slope, output, amp;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT *in2 = Stream_getData((Stream *)self->input2_stream);
-
-    MYFLT *fr = Stream_getData((Stream *)self->freq_stream);
-    MYFLT freq = fr[0];
-    spread = PyFloat_AS_DOUBLE(self->spread);
-    q = PyFloat_AS_DOUBLE(self->q);
-
-    if (q < 0.1)
-        q = 0.1;
-
-    amp = q * 10.0;
-
-    if (self->modebuffer[5] == 0)
-        slope = PyFloat_AS_DOUBLE(self->slope);
-    else
-        slope = Stream_getData((Stream *)self->slope_stream)[0];
-
-    if (slope < 0.0)
-        slope = 0.0;
-    else if (slope > 1.0)
-        slope = 1.0;
-
-    if (slope != self->last_slope)
-    {
-        self->last_slope = slope;
-        self->factor = MYEXP(-1.0 / (self->sr / ((slope * 48.0) + 2.0)));
-    }
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        if (count == 0)
-            freq = fr[i];
-        else if (count >= maxcount)
-            count = 0;
-
-        count++;
-
-        if (freq != self->last_freq || spread != self->last_spread || q != self->last_q || self->stages != self->last_stages || self->flag)
-        {
-            self->last_freq = freq;
-            self->last_spread = spread;
-            self->last_q = q;
-            self->last_stages = self->stages;
-            self->flag = 0;
-            Vocoder_compute_variables(self, freq, spread, q);
-        }
-
-        output = 0.0;
-        vin = in[i];
-        vin2 = in2[i];
-
-        for (j = 0; j < self->stages; j++)
-        {
-            j2 = j * 2;
-            /* Analysis part filter 1 */
-            w = ( vin - (self->a1[j] * self->y1[j2]) - (self->a2[j] * self->y2[j2]) )  * self->a0[j];
-            vout = (self->b0[j] * w) + (self->b2[j] * self->y2[j2]);
-            self->y2[j2] = self->y1[j2];
-            self->y1[j2] = w;
-
-            /* Exciter part filter 1 */
-            w2 = ( vin2 - (self->a1[j] * self->yy1[j2]) - (self->a2[j] * self->yy2[j2]) ) * self->a0[j];
-            vout2 = (self->b0[j] * w2) + (self->b2[j] * self->yy2[j2]);
-            self->yy2[j2] = self->yy1[j2];
-            self->yy1[j2] = w2;
-
-            j2++;
-            /* Analysis part filter 2 */
-            w = ( vout - (self->a1[j] * self->y1[j2]) - (self->a2[j] * self->y2[j2]) ) * self->a0[j];
-            vout = (self->b0[j] * w) + (self->b2[j] * self->y2[j2]);
-            self->y2[j2] = self->y1[j2];
-            self->y1[j2] = w;
-
-            /* Exciter part filter 2 */
-            w2 = ( vout2 - (self->a1[j] * self->yy1[j2]) - (self->a2[j] * self->yy2[j2]) ) * self->a0[j];
-            vout2 = (self->b0[j] * w2) + (self->b2[j] * self->yy2[j2]);
-            self->yy2[j2] = self->yy1[j2];
-            self->yy1[j2] = w2;
-
-            /* Follower */
-            if (vout < 0.0)
-                vout = -vout;
-
-            self->follow[j] = vout + self->factor * (self->follow[j] - vout);
-            output += vout2 * self->follow[j];
-        }
-
-        self->data[i] = output * amp;
-    }
-}
-
-static void
-Vocoder_filters_iai(Vocoder *self)
-{
-    int i, j, j2;
-    int count = 0, maxcount = self->bufsize / 4;
-    MYFLT vin, vout, vin2, vout2, w, w2, freq, q, slope, output, amp;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT *in2 = Stream_getData((Stream *)self->input2_stream);
-
-    freq = PyFloat_AS_DOUBLE(self->freq);
-    MYFLT *sprd = Stream_getData((Stream *)self->spread_stream);
-    MYFLT spread = sprd[0];
-    q = PyFloat_AS_DOUBLE(self->q);
-
-    if (q < 0.1)
-        q = 0.1;
-
-    amp = q * 10.0;
-
-    if (self->modebuffer[5] == 0)
-        slope = PyFloat_AS_DOUBLE(self->slope);
-    else
-        slope = Stream_getData((Stream *)self->slope_stream)[0];
-
-    if (slope < 0.0)
-        slope = 0.0;
-    else if (slope > 1.0)
-        slope = 1.0;
-
-    if (slope != self->last_slope)
-    {
-        self->last_slope = slope;
-        self->factor = MYEXP(-1.0 / (self->sr / ((slope * 48.0) + 2.0)));
-    }
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        if (count == 0)
-            spread = sprd[i];
-        else if (count >= maxcount)
-            count = 0;
-
-        count++;
-
-        if (freq != self->last_freq || spread != self->last_spread || q != self->last_q || self->stages != self->last_stages || self->flag)
-        {
-            self->last_freq = freq;
-            self->last_spread = spread;
-            self->last_q = q;
-            self->last_stages = self->stages;
-            self->flag = 0;
-            Vocoder_compute_variables(self, freq, spread, q);
-        }
-
-        output = 0.0;
-        vin = in[i];
-        vin2 = in2[i];
-
-        for (j = 0; j < self->stages; j++)
-        {
-            j2 = j * 2;
-            /* Analysis part filter 1 */
-            w = ( vin - (self->a1[j] * self->y1[j2]) - (self->a2[j] * self->y2[j2]) )  * self->a0[j];
-            vout = (self->b0[j] * w) + (self->b2[j] * self->y2[j2]);
-            self->y2[j2] = self->y1[j2];
-            self->y1[j2] = w;
-
-            /* Exciter part filter 1 */
-            w2 = ( vin2 - (self->a1[j] * self->yy1[j2]) - (self->a2[j] * self->yy2[j2]) ) * self->a0[j];
-            vout2 = (self->b0[j] * w2) + (self->b2[j] * self->yy2[j2]);
-            self->yy2[j2] = self->yy1[j2];
-            self->yy1[j2] = w2;
-
-            j2++;
-            /* Analysis part filter 2 */
-            w = ( vout - (self->a1[j] * self->y1[j2]) - (self->a2[j] * self->y2[j2]) ) * self->a0[j];
-            vout = (self->b0[j] * w) + (self->b2[j] * self->y2[j2]);
-            self->y2[j2] = self->y1[j2];
-            self->y1[j2] = w;
-
-            /* Exciter part filter 2 */
-            w2 = ( vout2 - (self->a1[j] * self->yy1[j2]) - (self->a2[j] * self->yy2[j2]) ) * self->a0[j];
-            vout2 = (self->b0[j] * w2) + (self->b2[j] * self->yy2[j2]);
-            self->yy2[j2] = self->yy1[j2];
-            self->yy1[j2] = w2;
-
-            /* Follower */
-            if (vout < 0.0)
-                vout = -vout;
-
-            self->follow[j] = vout + self->factor * (self->follow[j] - vout);
-            output += vout2 * self->follow[j];
-        }
-
-        self->data[i] = output * amp;
-    }
-}
-
-static void
-Vocoder_filters_aai(Vocoder *self)
-{
-    int i, j, j2;
-    int count = 0, maxcount = self->bufsize / 4;
-    MYFLT vin, vout, vin2, vout2, w, w2, q, slope, output, amp;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT *in2 = Stream_getData((Stream *)self->input2_stream);
-
-    MYFLT *fr = Stream_getData((Stream *)self->freq_stream);
-    MYFLT freq = fr[0];
-    MYFLT *sprd = Stream_getData((Stream *)self->spread_stream);
-    MYFLT spread = sprd[0];
-    q = PyFloat_AS_DOUBLE(self->q);
-
-    if (q < 0.1)
-        q = 0.1;
-
-    amp = q * 10.0;
-
-    if (self->modebuffer[5] == 0)
-        slope = PyFloat_AS_DOUBLE(self->slope);
-    else
-        slope = Stream_getData((Stream *)self->slope_stream)[0];
-
-    if (slope < 0.0)
-        slope = 0.0;
-    else if (slope > 1.0)
-        slope = 1.0;
-
-    if (slope != self->last_slope)
-    {
-        self->last_slope = slope;
-        self->factor = MYEXP(-1.0 / (self->sr / ((slope * 48.0) + 2.0)));
-    }
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        if (count == 0)
-        {
-            freq = fr[i];
-            spread = sprd[i];
-        }
-        else if (count >= maxcount)
-            count = 0;
-
-        count++;
-
-        if (freq != self->last_freq || spread != self->last_spread || q != self->last_q || self->stages != self->last_stages || self->flag)
-        {
-            self->last_freq = freq;
-            self->last_spread = spread;
-            self->last_q = q;
-            self->last_stages = self->stages;
-            self->flag = 0;
-            Vocoder_compute_variables(self, freq, spread, q);
-        }
-
-        output = 0.0;
-        vin = in[i];
-        vin2 = in2[i];
-
-        for (j = 0; j < self->stages; j++)
-        {
-            j2 = j * 2;
-            /* Analysis part filter 1 */
-            w = ( vin - (self->a1[j] * self->y1[j2]) - (self->a2[j] * self->y2[j2]) )  * self->a0[j];
-            vout = (self->b0[j] * w) + (self->b2[j] * self->y2[j2]);
-            self->y2[j2] = self->y1[j2];
-            self->y1[j2] = w;
-
-            /* Exciter part filter 1 */
-            w2 = ( vin2 - (self->a1[j] * self->yy1[j2]) - (self->a2[j] * self->yy2[j2]) ) * self->a0[j];
-            vout2 = (self->b0[j] * w2) + (self->b2[j] * self->yy2[j2]);
-            self->yy2[j2] = self->yy1[j2];
-            self->yy1[j2] = w2;
-
-            j2++;
-            /* Analysis part filter 2 */
-            w = ( vout - (self->a1[j] * self->y1[j2]) - (self->a2[j] * self->y2[j2]) ) * self->a0[j];
-            vout = (self->b0[j] * w) + (self->b2[j] * self->y2[j2]);
-            self->y2[j2] = self->y1[j2];
-            self->y1[j2] = w;
-
-            /* Exciter part filter 2 */
-            w2 = ( vout2 - (self->a1[j] * self->yy1[j2]) - (self->a2[j] * self->yy2[j2]) ) * self->a0[j];
-            vout2 = (self->b0[j] * w2) + (self->b2[j] * self->yy2[j2]);
-            self->yy2[j2] = self->yy1[j2];
-            self->yy1[j2] = w2;
-
-            /* Follower */
-            if (vout < 0.0)
-                vout = -vout;
-
-            self->follow[j] = vout + self->factor * (self->follow[j] - vout);
-            output += vout2 * self->follow[j];
-        }
-
-        self->data[i] = output * amp;
-    }
-}
-
-static void
-Vocoder_filters_iia(Vocoder *self)
-{
-    int i, j, j2;
-    int count = 0, maxcount = self->bufsize / 4;
-    MYFLT vin, vout, vin2, vout2, w, w2, freq, spread, slope, output, amp = 1.0;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT *in2 = Stream_getData((Stream *)self->input2_stream);
-
-    freq = PyFloat_AS_DOUBLE(self->freq);
-    spread = PyFloat_AS_DOUBLE(self->spread);
-    MYFLT *qstr = Stream_getData((Stream *)self->q_stream);
-    MYFLT q = qstr[0];
-
-    if (self->modebuffer[5] == 0)
-        slope = PyFloat_AS_DOUBLE(self->slope);
-    else
-        slope = Stream_getData((Stream *)self->slope_stream)[0];
-
-    if (slope < 0.0)
-        slope = 0.0;
-    else if (slope > 1.0)
-        slope = 1.0;
-
-    if (slope != self->last_slope)
-    {
-        self->last_slope = slope;
-        self->factor = MYEXP(-1.0 / (self->sr / ((slope * 48.0) + 2.0)));
-    }
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        if (count == 0)
-        {
-            q = qstr[i];
-
-            if (q < 0.1)
-                q = 0.1;
-
-            amp = q * 10.0;
-        }
-        else if (count >= maxcount)
-            count = 0;
-
-        count++;
-
-        if (freq != self->last_freq || spread != self->last_spread || q != self->last_q || self->stages != self->last_stages || self->flag)
-        {
-            self->last_freq = freq;
-            self->last_spread = spread;
-            self->last_q = q;
-            self->last_stages = self->stages;
-            self->flag = 0;
-            Vocoder_compute_variables(self, freq, spread, q);
-        }
-
-        output = 0.0;
-        vin = in[i];
-        vin2 = in2[i];
-
-        for (j = 0; j < self->stages; j++)
-        {
-            j2 = j * 2;
-            /* Analysis part filter 1 */
-            w = ( vin - (self->a1[j] * self->y1[j2]) - (self->a2[j] * self->y2[j2]) )  * self->a0[j];
-            vout = (self->b0[j] * w) + (self->b2[j] * self->y2[j2]);
-            self->y2[j2] = self->y1[j2];
-            self->y1[j2] = w;
-
-            /* Exciter part filter 1 */
-            w2 = ( vin2 - (self->a1[j] * self->yy1[j2]) - (self->a2[j] * self->yy2[j2]) ) * self->a0[j];
-            vout2 = (self->b0[j] * w2) + (self->b2[j] * self->yy2[j2]);
-            self->yy2[j2] = self->yy1[j2];
-            self->yy1[j2] = w2;
-
-            j2++;
-            /* Analysis part filter 2 */
-            w = ( vout - (self->a1[j] * self->y1[j2]) - (self->a2[j] * self->y2[j2]) ) * self->a0[j];
-            vout = (self->b0[j] * w) + (self->b2[j] * self->y2[j2]);
-            self->y2[j2] = self->y1[j2];
-            self->y1[j2] = w;
-
-            /* Exciter part filter 2 */
-            w2 = ( vout2 - (self->a1[j] * self->yy1[j2]) - (self->a2[j] * self->yy2[j2]) ) * self->a0[j];
-            vout2 = (self->b0[j] * w2) + (self->b2[j] * self->yy2[j2]);
-            self->yy2[j2] = self->yy1[j2];
-            self->yy1[j2] = w2;
-
-            /* Follower */
-            if (vout < 0.0)
-                vout = -vout;
-
-            self->follow[j] = vout + self->factor * (self->follow[j] - vout);
-            output += vout2 * self->follow[j];
-        }
-
-        self->data[i] = output * amp;
-    }
-}
-
-static void
-Vocoder_filters_aia(Vocoder *self)
-{
-    int i, j, j2;
-    int count = 0, maxcount = self->bufsize / 4;
-    MYFLT vin, vout, vin2, vout2, w, w2, spread, slope, output, amp = 1.0;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT *in2 = Stream_getData((Stream *)self->input2_stream);
-
-    MYFLT *fr = Stream_getData((Stream *)self->freq_stream);
-    MYFLT freq = fr[0];
-    spread = PyFloat_AS_DOUBLE(self->spread);
-    MYFLT *qstr = Stream_getData((Stream *)self->q_stream);
-    MYFLT q = qstr[0];
-
-    if (self->modebuffer[5] == 0)
-        slope = PyFloat_AS_DOUBLE(self->slope);
-    else
-        slope = Stream_getData((Stream *)self->slope_stream)[0];
-
-    if (slope < 0.0)
-        slope = 0.0;
-    else if (slope > 1.0)
-        slope = 1.0;
-
-    if (slope != self->last_slope)
-    {
-        self->last_slope = slope;
-        self->factor = MYEXP(-1.0 / (self->sr / ((slope * 48.0) + 2.0)));
-    }
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        if (count == 0)
-        {
-            freq = fr[i];
-            q = qstr[i];
-
-            if (q < 0.1)
-                q = 0.1;
-
-            amp = q * 10.0;
-        }
-        else if (count >= maxcount)
-            count = 0;
-
-        count++;
-
-        if (freq != self->last_freq || spread != self->last_spread || q != self->last_q || self->stages != self->last_stages || self->flag)
-        {
-            self->last_freq = freq;
-            self->last_spread = spread;
-            self->last_q = q;
-            self->last_stages = self->stages;
-            self->flag = 0;
-            Vocoder_compute_variables(self, freq, spread, q);
-        }
-
-        output = 0.0;
-        vin = in[i];
-        vin2 = in2[i];
-
-        for (j = 0; j < self->stages; j++)
-        {
-            j2 = j * 2;
-            /* Analysis part filter 1 */
-            w = ( vin - (self->a1[j] * self->y1[j2]) - (self->a2[j] * self->y2[j2]) )  * self->a0[j];
-            vout = (self->b0[j] * w) + (self->b2[j] * self->y2[j2]);
-            self->y2[j2] = self->y1[j2];
-            self->y1[j2] = w;
-
-            /* Exciter part filter 1 */
-            w2 = ( vin2 - (self->a1[j] * self->yy1[j2]) - (self->a2[j] * self->yy2[j2]) ) * self->a0[j];
-            vout2 = (self->b0[j] * w2) + (self->b2[j] * self->yy2[j2]);
-            self->yy2[j2] = self->yy1[j2];
-            self->yy1[j2] = w2;
-
-            j2++;
-            /* Analysis part filter 2 */
-            w = ( vout - (self->a1[j] * self->y1[j2]) - (self->a2[j] * self->y2[j2]) ) * self->a0[j];
-            vout = (self->b0[j] * w) + (self->b2[j] * self->y2[j2]);
-            self->y2[j2] = self->y1[j2];
-            self->y1[j2] = w;
-
-            /* Exciter part filter 2 */
-            w2 = ( vout2 - (self->a1[j] * self->yy1[j2]) - (self->a2[j] * self->yy2[j2]) ) * self->a0[j];
-            vout2 = (self->b0[j] * w2) + (self->b2[j] * self->yy2[j2]);
-            self->yy2[j2] = self->yy1[j2];
-            self->yy1[j2] = w2;
-
-            /* Follower */
-            if (vout < 0.0)
-                vout = -vout;
-
-            self->follow[j] = vout + self->factor * (self->follow[j] - vout);
-            output += vout2 * self->follow[j];
-        }
-
-        self->data[i] = output * amp;
-    }
-}
-
-static void
-Vocoder_filters_iaa(Vocoder *self)
-{
-    int i, j, j2;
-    int count = 0, maxcount = self->bufsize / 4;
-    MYFLT vin, vout, vin2, vout2, w, w2, freq, slope, output, amp = 1.0;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT *in2 = Stream_getData((Stream *)self->input2_stream);
-
-    freq = PyFloat_AS_DOUBLE(self->freq);
-    MYFLT *sprd = Stream_getData((Stream *)self->spread_stream);
-    MYFLT spread = sprd[0];
-    MYFLT *qstr = Stream_getData((Stream *)self->q_stream);
-    MYFLT q = qstr[0];
-
-    if (self->modebuffer[5] == 0)
-        slope = PyFloat_AS_DOUBLE(self->slope);
-    else
-        slope = Stream_getData((Stream *)self->slope_stream)[0];
-
-    if (slope < 0.0)
-        slope = 0.0;
-    else if (slope > 1.0)
-        slope = 1.0;
-
-    if (slope != self->last_slope)
-    {
-        self->last_slope = slope;
-        self->factor = MYEXP(-1.0 / (self->sr / ((slope * 48.0) + 2.0)));
-    }
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        if (count == 0)
-        {
-            spread = sprd[i];
-            q = qstr[i];
-
-            if (q < 0.1)
-                q = 0.1;
-
-            amp = q * 10.0;
-        }
-        else if (count >= maxcount)
-            count = 0;
-
-        count++;
-
-        if (freq != self->last_freq || spread != self->last_spread || q != self->last_q || self->stages != self->last_stages || self->flag)
-        {
-            self->last_freq = freq;
-            self->last_spread = spread;
-            self->last_q = q;
-            self->last_stages = self->stages;
-            self->flag = 0;
-            Vocoder_compute_variables(self, freq, spread, q);
-        }
-
-        output = 0.0;
-        vin = in[i];
-        vin2 = in2[i];
-
-        for (j = 0; j < self->stages; j++)
-        {
-            j2 = j * 2;
-            /* Analysis part filter 1 */
-            w = ( vin - (self->a1[j] * self->y1[j2]) - (self->a2[j] * self->y2[j2]) )  * self->a0[j];
-            vout = (self->b0[j] * w) + (self->b2[j] * self->y2[j2]);
-            self->y2[j2] = self->y1[j2];
-            self->y1[j2] = w;
-
-            /* Exciter part filter 1 */
-            w2 = ( vin2 - (self->a1[j] * self->yy1[j2]) - (self->a2[j] * self->yy2[j2]) ) * self->a0[j];
-            vout2 = (self->b0[j] * w2) + (self->b2[j] * self->yy2[j2]);
-            self->yy2[j2] = self->yy1[j2];
-            self->yy1[j2] = w2;
-
-            j2++;
-            /* Analysis part filter 2 */
-            w = ( vout - (self->a1[j] * self->y1[j2]) - (self->a2[j] * self->y2[j2]) ) * self->a0[j];
-            vout = (self->b0[j] * w) + (self->b2[j] * self->y2[j2]);
-            self->y2[j2] = self->y1[j2];
-            self->y1[j2] = w;
-
-            /* Exciter part filter 2 */
-            w2 = ( vout2 - (self->a1[j] * self->yy1[j2]) - (self->a2[j] * self->yy2[j2]) ) * self->a0[j];
-            vout2 = (self->b0[j] * w2) + (self->b2[j] * self->yy2[j2]);
-            self->yy2[j2] = self->yy1[j2];
-            self->yy1[j2] = w2;
-
-            /* Follower */
-            if (vout < 0.0)
-                vout = -vout;
-
-            self->follow[j] = vout + self->factor * (self->follow[j] - vout);
-            output += vout2 * self->follow[j];
-        }
-
-        self->data[i] = output * amp;
-    }
-}
-
-static void
-Vocoder_filters_aaa(Vocoder *self)
-{
-    int i, j, j2;
-    int count = 0, maxcount = self->bufsize / 4;
-    MYFLT vin, vout, vin2, vout2, w, w2, slope, output, amp = 1.0;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT *in2 = Stream_getData((Stream *)self->input2_stream);
-
-    MYFLT *fr = Stream_getData((Stream *)self->freq_stream);
-    MYFLT freq = fr[0];
-    MYFLT *sprd = Stream_getData((Stream *)self->spread_stream);
-    MYFLT spread = sprd[0];
-    MYFLT *qstr = Stream_getData((Stream *)self->q_stream);
-    MYFLT q = qstr[0];
-
-    if (self->modebuffer[5] == 0)
-        slope = PyFloat_AS_DOUBLE(self->slope);
-    else
-        slope = Stream_getData((Stream *)self->slope_stream)[0];
-
-    if (slope < 0.0)
-        slope = 0.0;
-    else if (slope > 1.0)
-        slope = 1.0;
-
-    if (slope != self->last_slope)
-    {
-        self->last_slope = slope;
-        self->factor = MYEXP(-1.0 / (self->sr / ((slope * 99.0) + 1.0)));
-    }
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        if (count == 0)
-        {
-            freq = fr[i];
-            spread = sprd[i];
-            q = qstr[i];
-
-            if (q < 0.1)
-                q = 0.1;
-
-            amp = q * 10.0;
-        }
-        else if (count >= maxcount)
-            count = 0;
-
-        count++;
-
-        if (freq != self->last_freq || spread != self->last_spread || q != self->last_q || self->stages != self->last_stages || self->flag)
-        {
-            self->last_freq = freq;
-            self->last_spread = spread;
-            self->last_q = q;
-            self->last_stages = self->stages;
-            self->flag = 0;
-            Vocoder_compute_variables(self, freq, spread, q);
-        }
-
-        output = 0.0;
-        vin = in[i];
-        vin2 = in2[i];
-
-        for (j = 0; j < self->stages; j++)
-        {
-            j2 = j * 2;
-            /* Analysis part filter 1 */
-            w = ( vin - (self->a1[j] * self->y1[j2]) - (self->a2[j] * self->y2[j2]) )  * self->a0[j];
-            vout = (self->b0[j] * w) + (self->b2[j] * self->y2[j2]);
-            self->y2[j2] = self->y1[j2];
-            self->y1[j2] = w;
-
-            /* Exciter part filter 1 */
-            w2 = ( vin2 - (self->a1[j] * self->yy1[j2]) - (self->a2[j] * self->yy2[j2]) ) * self->a0[j];
-            vout2 = (self->b0[j] * w2) + (self->b2[j] * self->yy2[j2]);
-            self->yy2[j2] = self->yy1[j2];
-            self->yy1[j2] = w2;
-
-            j2++;
-            /* Analysis part filter 2 */
-            w = ( vout - (self->a1[j] * self->y1[j2]) - (self->a2[j] * self->y2[j2]) ) * self->a0[j];
-            vout = (self->b0[j] * w) + (self->b2[j] * self->y2[j2]);
-            self->y2[j2] = self->y1[j2];
-            self->y1[j2] = w;
-
-            /* Exciter part filter 2 */
-            w2 = ( vout2 - (self->a1[j] * self->yy1[j2]) - (self->a2[j] * self->yy2[j2]) ) * self->a0[j];
-            vout2 = (self->b0[j] * w2) + (self->b2[j] * self->yy2[j2]);
-            self->yy2[j2] = self->yy1[j2];
-            self->yy1[j2] = w2;
-
-            /* Follower */
-            if (vout < 0.0)
-                vout = -vout;
-
-            self->follow[j] = vout + self->factor * (self->follow[j] - vout);
-            output += vout2 * self->follow[j];
-        }
-
-        self->data[i] = output * amp;
-    }
-}
-
-static void Vocoder_postprocessing_ii(Vocoder *self) { POST_PROCESSING_II };
-static void Vocoder_postprocessing_ai(Vocoder *self) { POST_PROCESSING_AI };
-static void Vocoder_postprocessing_ia(Vocoder *self) { POST_PROCESSING_IA };
-static void Vocoder_postprocessing_aa(Vocoder *self) { POST_PROCESSING_AA };
-static void Vocoder_postprocessing_ireva(Vocoder *self) { POST_PROCESSING_IREVA };
-static void Vocoder_postprocessing_areva(Vocoder *self) { POST_PROCESSING_AREVA };
-static void Vocoder_postprocessing_revai(Vocoder *self) { POST_PROCESSING_REVAI };
-static void Vocoder_postprocessing_revaa(Vocoder *self) { POST_PROCESSING_REVAA };
-static void Vocoder_postprocessing_revareva(Vocoder *self) { POST_PROCESSING_REVAREVA };
-
-static void
-Vocoder_setProcMode(Vocoder *self)
-{
-    int procmode, muladdmode;
-    procmode = self->modebuffer[2] + self->modebuffer[3] * 10 + self->modebuffer[4] * 100;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
-
-    switch (procmode)
-    {
-        case 0:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Vocoder_filters_iii);
-            break;
-
-        case 1:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Vocoder_filters_aii);
-            break;
-
-        case 10:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Vocoder_filters_iai);
-            break;
-
-        case 11:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Vocoder_filters_aai);
-            break;
-
-        case 100:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Vocoder_filters_iia);
-            break;
-
-        case 101:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Vocoder_filters_aia);
-            break;
-
-        case 110:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Vocoder_filters_iaa);
-            break;
-
-        case 111:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Vocoder_filters_aaa);
-            break;
-    }
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Vocoder_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Vocoder_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Vocoder_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Vocoder_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Vocoder_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Vocoder_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Vocoder_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Vocoder_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Vocoder_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-Vocoder_compute_next_data_frame(Vocoder *self)
-{
-    (*self->proc_func_ptr)(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-Vocoder_traverse(Vocoder *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->input);
-    Py_VISIT(self->input2);
-    Py_VISIT(self->freq);
-    Py_VISIT(self->spread);
-    Py_VISIT(self->q);
-    Py_VISIT(self->slope);
     return 0;
 }
 
-static int
-Vocoder_clear(Vocoder *self)
+static int Vocoder_clear(Vocoder *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->input);
-    Py_CLEAR(self->input2);
-    Py_CLEAR(self->freq);
-    Py_CLEAR(self->spread);
-    Py_CLEAR(self->q);
-    Py_CLEAR(self->slope);
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_vocoder_destroy(&self->dsp);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Asig_ClearParameter(&self->input);
+    Asig_ClearParameter(&self->input2);
+    Asig_ClearParameter(&self->freq);
+    Asig_ClearParameter(&self->spread);
+    Asig_ClearParameter(&self->q);
+    Asig_ClearParameter(&self->slope);
+    Py_CLEAR(self->server);
+
     return 0;
 }
 
-static void
-Vocoder_dealloc(Vocoder* self)
+static void Vocoder_dealloc(Vocoder *self)
 {
-    pyo_DEALLOC
-    PyMem_RawFree(self->y1);
-    PyMem_RawFree(self->y2);
-    PyMem_RawFree(self->yy1);
-    PyMem_RawFree(self->yy2);
-    PyMem_RawFree(self->b0);
-    PyMem_RawFree(self->b2);
-    PyMem_RawFree(self->a0);
-    PyMem_RawFree(self->a1);
-    PyMem_RawFree(self->a2);
-    PyMem_RawFree(self->follow);
+    pyo_GC_UNTRACK(self);
     Vocoder_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-Vocoder_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject *Vocoder_getServer(Vocoder *self)
 {
-    int i;
-    PyObject *inputtmp, *input_streamtmp, *input2tmp, *input2_streamtmp, *freqtmp = NULL, *spreadtmp = NULL, *qtmp = NULL, *slopetmp = NULL, *multmp = NULL, *addtmp = NULL;
-    Vocoder *self;
-    self = (Vocoder *)type->tp_alloc(type, 0);
-    if (self == NULL)
-        return NULL;
-
-    self->freq = PyFloat_FromDouble(60);
-    self->spread = PyFloat_FromDouble(1.25);
-    self->q = PyFloat_FromDouble(20);
-    self->slope = PyFloat_FromDouble(0.5);
-    self->last_freq = self->last_spread = self->last_q = self->last_slope = -1.0;
-    self->factor = 0.99;
-    self->stages = 24;
-    self->last_stages = -1;
-    self->flag = 0;
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
-    self->modebuffer[2] = 0;
-    self->modebuffer[3] = 0;
-    self->modebuffer[4] = 0;
-    self->modebuffer[5] = 0;
-
-    INIT_OBJECT_COMMON
-
-    self->nyquist = (MYFLT)self->sr * 0.49;
-    self->twoPiOnSr = (MYFLT)(TWOPI / self->sr);
-
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Vocoder_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(Vocoder_setProcMode);
-
-    static char *kwlist[] = {"input", "input2", "freq", "spread", "q", "slope", "stages", "mul", "add", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "OO|OOOOiOO", kwlist, &inputtmp, &input2tmp, &freqtmp, &spreadtmp, &qtmp, &slopetmp, &self->stages, &multmp, &addtmp)) {
-        Py_DECREF(self);
-        return NULL;
-    }
-
-    INIT_INPUT_STREAM
-
-    if ( PyObject_HasAttrString((PyObject *)input2tmp, "server") == 0 )
-    {
-        PyErr_SetString(PyExc_TypeError, "\"input2\" argument of Vocoder must be a PyoObject.\n");
-        Py_RETURN_NONE;
-    }
-
-    self->input2 = input2tmp;
-    Py_INCREF(self->input2);
-    input2_streamtmp = PYO_CALL_METHOD_RET((PyObject *)self->input2, "_getStream", NULL);
-    self->input2_stream = (Stream *)input2_streamtmp;
-    Py_INCREF(self->input2_stream);
-
-    if (freqtmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFreq", freqtmp);
-    }
-
-    if (spreadtmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setSpread", spreadtmp);
-    }
-
-    if (qtmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setQ", qtmp);
-    }
-
-    if (slopetmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setSlope", slopetmp);
-    }
-
-    if (multmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
-    }
-
-    if (addtmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
-    }
-
-    PYO_ADD_STREAM_OR_RETURN_NULL(self);
-
-    Vocoder_allocate_memories(self);
-
-    (*self->mode_func_ptr)(self);
-
-    return (PyObject *)self;
+    GET_SERVER
 }
 
-static PyObject * Vocoder_getServer(Vocoder* self) { GET_SERVER };
-static PyObject * Vocoder_getStream(Vocoder* self) { GET_STREAM };
-static PyObject * Vocoder_setMul(Vocoder *self, PyObject *arg) { SET_MUL };
-static PyObject * Vocoder_setAdd(Vocoder *self, PyObject *arg) { SET_ADD };
-static PyObject * Vocoder_setSub(Vocoder *self, PyObject *arg) { SET_SUB };
-static PyObject * Vocoder_setDiv(Vocoder *self, PyObject *arg) { SET_DIV };
-
-static PyObject * Vocoder_play(Vocoder *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * Vocoder_out(Vocoder *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * Vocoder_stop(Vocoder *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * Vocoder_multiply(Vocoder *self, PyObject *arg) { MULTIPLY };
-static PyObject * Vocoder_inplace_multiply(Vocoder *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * Vocoder_add(Vocoder *self, PyObject *arg) { ADD };
-static PyObject * Vocoder_inplace_add(Vocoder *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * Vocoder_sub(Vocoder *self, PyObject *arg) { SUB };
-static PyObject * Vocoder_inplace_sub(Vocoder *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * Vocoder_div(Vocoder *self, PyObject *arg) { DIV };
-static PyObject * Vocoder_inplace_div(Vocoder *self, PyObject *arg) { INPLACE_DIV };
-
-static PyObject * Vocoder_setFreq(Vocoder *self, PyObject *arg) { SET_PARAM(self->freq, self->freq_stream, 2); }
-static PyObject * Vocoder_setSpread(Vocoder *self, PyObject *arg) { SET_PARAM(self->spread, self->spread_stream, 3); }
-static PyObject * Vocoder_setQ(Vocoder *self, PyObject *arg) { SET_PARAM(self->q, self->q_stream, 4); }
-static PyObject * Vocoder_setSlope(Vocoder *self, PyObject *arg) { SET_PARAM(self->slope, self->slope_stream, 5); }
-
-static PyObject *
-Vocoder_setStages(Vocoder *self, PyObject *arg)
+static PyObject *Vocoder_getStream(Vocoder *self)
 {
-    ASSERT_ARG_NOT_NULL
+    GET_STREAM
+}
 
-    if (PyLong_Check(arg))
+static PyObject *Vocoder_play(Vocoder *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 0);
+}
+
+static PyObject *Vocoder_stop(Vocoder *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Stop(&self->dsp.base, args, kwds);
+}
+
+static PyObject *Vocoder_setMul(Vocoder *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *Vocoder_setAdd(Vocoder *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *Vocoder_setDiv(Vocoder *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *Vocoder_setSub(Vocoder *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *Vocoder_multiply(Vocoder *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject *Vocoder_add(Vocoder *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject *Vocoder_sub(Vocoder *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject *Vocoder_div(Vocoder *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject *Vocoder_inplace_multiply(Vocoder *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject *Vocoder_inplace_add(Vocoder *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject *Vocoder_inplace_sub(Vocoder *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject *Vocoder_inplace_div(Vocoder *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject *Vocoder_get_mul(Vocoder *self, void *closure)
+{
+    (void)closure;
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int Vocoder_set_mul(Vocoder *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
     {
-        self->stages = PyLong_AsLong(arg);
-        Vocoder_allocate_memories(self);
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = Vocoder_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+    return 0;
+}
+
+static PyObject *Vocoder_get_add(Vocoder *self, void *closure)
+{
+    (void)closure;
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int Vocoder_set_add(Vocoder *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = Vocoder_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+    return 0;
+}
+
+static PyObject *Vocoder_out(Vocoder *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 1);
+}
+
+static void Vocoder_apply_freq(void *object, double value, const asig_stream *source)
+{
+    filter_error(asig_vocoder_set_freq(object, value, source));
+}
+
+static PyObject *Vocoder_setFreq(Vocoder *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->freq, Vocoder_apply_freq, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *Vocoder_get_freq(Vocoder *self, void *closure)
+{
+    return Asig_GetParameter(&self->freq, self->dsp.freq);
+}
+
+static int Vocoder_set_freq(Vocoder *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete freq.");
+
+        return -1;
+    }
+
+    PyObject *result = Vocoder_setFreq(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void Vocoder_apply_spread(void *object, double value, const asig_stream *source)
+{
+    filter_error(asig_vocoder_set_spread(object, value, source));
+}
+
+static PyObject *Vocoder_setSpread(Vocoder *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->spread, Vocoder_apply_spread, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *Vocoder_get_spread(Vocoder *self, void *closure)
+{
+    return Asig_GetParameter(&self->spread, self->dsp.spread);
+}
+
+static int Vocoder_set_spread(Vocoder *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete spread.");
+
+        return -1;
+    }
+
+    PyObject *result = Vocoder_setSpread(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void Vocoder_apply_q(void *object, double value, const asig_stream *source)
+{
+    filter_error(asig_vocoder_set_q(object, value, source));
+}
+
+static PyObject *Vocoder_setQ(Vocoder *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->q, Vocoder_apply_q, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *Vocoder_get_q(Vocoder *self, void *closure)
+{
+    return Asig_GetParameter(&self->q, self->dsp.q);
+}
+
+static int Vocoder_set_q(Vocoder *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete q.");
+
+        return -1;
+    }
+
+    PyObject *result = Vocoder_setQ(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void Vocoder_apply_slope(void *object, double value, const asig_stream *source)
+{
+    filter_error(asig_vocoder_set_slope(object, value, source));
+}
+
+static PyObject *Vocoder_setSlope(Vocoder *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->slope, Vocoder_apply_slope, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *Vocoder_get_slope(Vocoder *self, void *closure)
+{
+    return Asig_GetParameter(&self->slope, self->dsp.slope);
+}
+
+static int Vocoder_set_slope(Vocoder *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete slope.");
+
+        return -1;
+    }
+
+    PyObject *result = Vocoder_setSlope(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *Vocoder_get_input(Vocoder *self, void *closure)
+{
+    return Py_NewRef(self->input.object);
+}
+
+static int Vocoder_set_input(Vocoder *self, PyObject *value, void *closure)
+{
+    AsigParameter replacement = {0};
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete input.");
+
+        return -1;
+    }
+
+    if (filter_input(&replacement, value, self->dsp.base.bufsize) < 0)
+    {
+        return -1;
+    }
+
+    if (filter_error(asig_vocoder_set_input(&self->dsp, replacement.stream->core)) < 0)
+    {
+        Asig_ClearParameter(&replacement);
+
+        return -1;
+    }
+
+    Asig_ClearParameter(&self->input);
+    self->input = replacement;
+
+    return 0;
+}
+
+static PyObject *Vocoder_setInput(Vocoder *self, PyObject *arg)
+{
+    if (Vocoder_set_input(self, arg, NULL) < 0)
+    {
+        return NULL;
     }
 
     Py_RETURN_NONE;
 }
 
-static PyMemberDef Vocoder_members[] =
+static PyObject *Vocoder_get_input2(Vocoder *self, void *closure)
 {
-    {"server", T_OBJECT_EX, offsetof(Vocoder, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(Vocoder, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(Vocoder, input), 0, "Spectral envelope signal."},
-    {"input2", T_OBJECT_EX, offsetof(Vocoder, input2), 0, "Exciter signal."},
-    {"freq", T_OBJECT_EX, offsetof(Vocoder, freq), 0, "Base frequency in cycle per second."},
-    {"spread", T_OBJECT_EX, offsetof(Vocoder, spread), 0, "Frequency expansion factor."},
-    {"q", T_OBJECT_EX, offsetof(Vocoder, q), 0, "Q factor."},
-    {"slope", T_OBJECT_EX, offsetof(Vocoder, slope), 0, "Responsiveness of the follower lowpass filter."},
-    {"mul", T_OBJECT_EX, offsetof(Vocoder, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(Vocoder, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
+    return Py_NewRef(self->input2.object);
+}
+
+static int Vocoder_set_input2(Vocoder *self, PyObject *value, void *closure)
+{
+    AsigParameter replacement = {0};
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete input2.");
+
+        return -1;
+    }
+
+    if (filter_input(&replacement, value, self->dsp.base.bufsize) < 0)
+    {
+        return -1;
+    }
+
+    if (filter_error(asig_vocoder_set_input2(&self->dsp, replacement.stream->core)) < 0)
+    {
+        Asig_ClearParameter(&replacement);
+
+        return -1;
+    }
+
+    Asig_ClearParameter(&self->input2);
+    self->input2 = replacement;
+
+    return 0;
+}
+
+static PyObject *Vocoder_setInput2(Vocoder *self, PyObject *arg)
+{
+    if (Vocoder_set_input2(self, arg, NULL) < 0)
+    {
+        return NULL;
+    }
+
+    Py_RETURN_NONE;
+}
+
+static PyObject *Vocoder_setStages(Vocoder *self, PyObject *arg)
+{
+    int value;
+    if (filter_int(arg, &value) < 0 || filter_error(asig_vocoder_set_stages(&self->dsp, value)) < 0)
+    {
+        return NULL;
+    }
+
+    Py_RETURN_NONE;
+}
+
+static PyObject *Vocoder_new(PyTypeObject *subtype, PyObject *args, PyObject *kwds)
+{
+    PyObject *input = NULL;
+    PyObject *input2 = NULL;
+    PyObject *freq = NULL;
+    PyObject *spread = NULL;
+    PyObject *q = NULL;
+    PyObject *slope = NULL;
+    PyObject *mul = NULL;
+    PyObject *add = NULL;
+    int stages = 24;
+
+    /* Public constructor keyword order. */
+    static char *keywords[] = {"input", "input2", "freq", "spread", "q", "slope", "stages", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(
+        args,
+        kwds,
+        "OO|OOOOiOO",
+        keywords,
+        &input,
+        &input2,
+        &freq,
+        &spread,
+        &q,
+        &slope,
+        &stages,
+        &mul,
+        &add
+    ))
+    {
+        return NULL;
+    }
+
+    Vocoder *self = (Vocoder *)subtype->tp_alloc(subtype, 0);
+    if (!self)
+    {
+        return NULL;
+    }
+
+    INIT_OBJECT_COMMON_DSP
+    asig_server *server = &((Server *)self->server)->dsp;
+    int frames = asig_server_get_buffer_size(server);
+    if (filter_input(&self->input, input, frames) < 0 ||
+        filter_input(&self->input2, input2, frames) < 0)
+    {
+        Py_DECREF(self);
+
+        return NULL;
+    }
+
+    asig_status status = asig_vocoder_init_from_server(
+        &self->dsp,
+        server,
+        self->input.stream->core,
+        self->input2.stream->core,
+        stages,
+        NULL
+    );
+    if (filter_error(status) < 0)
+    {
+        Py_DECREF(self);
+
+        return NULL;
+    }
+
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Vocoder_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    if (freq)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFreq", freq);
+    }
+
+    if (spread)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setSpread", spread);
+    }
+
+    if (q)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setQ", q);
+    }
+
+    if (slope)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setSlope", slope);
+    }
+
+    if (mul)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", mul);
+    }
+
+    if (add)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", add);
+    }
+
+    PYO_ADD_STREAM_OR_RETURN_NULL(self);
+
+    return (PyObject *)self;
+}
+
+/* Native-backed properties and immutable binding identities for Vocoder. */
+static PyGetSetDef Vocoder_getset[] = {
+    {"input", (getter)Vocoder_get_input, (setter)Vocoder_set_input, NULL, NULL},
+    {"input2", (getter)Vocoder_get_input2, (setter)Vocoder_set_input2, NULL, NULL},
+    {"freq", (getter)Vocoder_get_freq, (setter)Vocoder_set_freq, NULL, NULL},
+    {"spread", (getter)Vocoder_get_spread, (setter)Vocoder_set_spread, NULL, NULL},
+    {"q", (getter)Vocoder_get_q, (setter)Vocoder_set_q, NULL, NULL},
+    {"slope", (getter)Vocoder_get_slope, (setter)Vocoder_set_slope, NULL, NULL},
+    {"mul", (getter)Vocoder_get_mul, (setter)Vocoder_set_mul, NULL, NULL},
+    {"add", (getter)Vocoder_get_add, (setter)Vocoder_set_add, NULL, NULL},
+    {NULL}
 };
 
-static PyMethodDef Vocoder_methods[] =
-{
-    {"getServer", (PyCFunction)Vocoder_getServer, METH_NOARGS, "Returns server object."},
-    {"_getStream", (PyCFunction)Vocoder_getStream, METH_NOARGS, "Returns stream object."},
-    {"play", (PyCFunction)Vocoder_play, METH_VARARGS | METH_KEYWORDS, "Starts computing without sending sound to soundcard."},
-    {"out", (PyCFunction)Vocoder_out, METH_VARARGS | METH_KEYWORDS, "Starts computing and sends sound to soundcard channel speficied by argument."},
-    {"stop", (PyCFunction)Vocoder_stop, METH_VARARGS | METH_KEYWORDS, "Stops computing."},
-    {"setFreq", (PyCFunction)Vocoder_setFreq, METH_O, "Sets filter base frequency in cycle per second."},
-    {"setSpread", (PyCFunction)Vocoder_setSpread, METH_O, "Sets frequency expansion factor."},
-    {"setQ", (PyCFunction)Vocoder_setQ, METH_O, "Sets filter Q factor."},
-    {"setSlope", (PyCFunction)Vocoder_setSlope, METH_O, "Sets responsiveness of the follower."},
-    {"setStages", (PyCFunction)Vocoder_setStages, METH_O, "Sets the number of filtering stages."},
-    {"setMul", (PyCFunction)Vocoder_setMul, METH_O, "Sets oscillator mul factor."},
-    {"setAdd", (PyCFunction)Vocoder_setAdd, METH_O, "Sets oscillator add factor."},
-    {"setSub", (PyCFunction)Vocoder_setSub, METH_O, "Sets inverse add factor."},
-    {"setDiv", (PyCFunction)Vocoder_setDiv, METH_O, "Sets inverse mul factor."},
-    {NULL}  /* Sentinel */
+/* Read-only server and stream references for Vocoder. */
+static PyMemberDef Vocoder_members[] = {
+    {"server", T_OBJECT_EX, offsetof(Vocoder, server), READONLY, "Server."},
+    {"stream", T_OBJECT_EX, offsetof(Vocoder, stream), READONLY, "Stream."},
+    {NULL}
 };
 
+/* Public adapter methods for Vocoder. */
+static PyMethodDef Vocoder_methods[] = {
+    {"getServer", (PyCFunction)Vocoder_getServer, METH_NOARGS, "getServer."},
+    {"_getStream", (PyCFunction)Vocoder_getStream, METH_NOARGS, "_getStream."},
+    {"play", (PyCFunction)Vocoder_play, METH_VARARGS | METH_KEYWORDS, "play."},
+    {"stop", (PyCFunction)Vocoder_stop, METH_VARARGS | METH_KEYWORDS, "stop."},
+    {"out", (PyCFunction)Vocoder_out, METH_VARARGS | METH_KEYWORDS, "out."},
+    {"setMul", (PyCFunction)Vocoder_setMul, METH_O, "setMul."},
+    {"setAdd", (PyCFunction)Vocoder_setAdd, METH_O, "setAdd."},
+    {"setDiv", (PyCFunction)Vocoder_setDiv, METH_O, "setDiv."},
+    {"setSub", (PyCFunction)Vocoder_setSub, METH_O, "setSub."},
+    {"setInput", (PyCFunction)Vocoder_setInput, METH_O, "setInput."},
+    {"setInput2", (PyCFunction)Vocoder_setInput2, METH_O, "setInput2."},
+    {"setFreq", (PyCFunction)Vocoder_setFreq, METH_O, "setFreq."},
+    {"setSpread", (PyCFunction)Vocoder_setSpread, METH_O, "setSpread."},
+    {"setQ", (PyCFunction)Vocoder_setQ, METH_O, "setQ."},
+    {"setSlope", (PyCFunction)Vocoder_setSlope, METH_O, "setSlope."},
+    {"setStages", (PyCFunction)Vocoder_setStages, METH_O, "setStages."},
+    {NULL}
+};
+
+/* Python heap type slots for Vocoder. */
 static PyType_Slot VocoderType_slots[] = {
-    {Py_tp_dealloc, Vocoder_dealloc},
     {Py_tp_doc, "Vocoder objects. Bank of bandpass filters implementing the vocoder effect."},
+    {Py_tp_dealloc, Vocoder_dealloc},
     {Py_tp_traverse, Vocoder_traverse},
     {Py_tp_clear, Vocoder_clear},
     {Py_tp_methods, Vocoder_methods},
     {Py_tp_members, Vocoder_members},
+    {Py_tp_getset, Vocoder_getset},
+    {Py_tp_new, Vocoder_new},
+    {Py_nb_multiply, Vocoder_multiply},
     {Py_nb_add, Vocoder_add},
     {Py_nb_subtract, Vocoder_sub},
-    {Py_nb_multiply, Vocoder_multiply},
     {Py_nb_true_divide, Vocoder_div},
+    {Py_nb_inplace_multiply, Vocoder_inplace_multiply},
     {Py_nb_inplace_add, Vocoder_inplace_add},
     {Py_nb_inplace_subtract, Vocoder_inplace_sub},
-    {Py_nb_inplace_multiply, Vocoder_inplace_multiply},
     {Py_nb_inplace_true_divide, Vocoder_inplace_div},
-    {Py_tp_new, Vocoder_new},
     {0, NULL}
 };
 
-static PyType_Spec VocoderType_spec =
-{
-    "_pyo.Vocoder_base",
-    sizeof(Vocoder),
-    0,
-    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
-    VocoderType_slots
+/* Python heap type specification for Vocoder. */
+static PyType_Spec VocoderType_spec = {
+    "_pyo.Vocoder_base", sizeof(Vocoder), 0,
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC, VocoderType_slots
 };
 
-PyTypeObject *
-PyoCreateVocoderType(PyObject *module)
+PyTypeObject *PyoCreateVocoderType(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &VocoderType_spec, NULL);
 }
 
+/* Python source owners and concrete native SVF state. */
 typedef struct
 {
-    pyo_audio_HEAD
-    PyObject *input;
-    Stream *input_stream;
-    PyObject *freq;
-    Stream *freq_stream;
-    PyObject *q;
-    Stream *q_stream;
-    PyObject *type;
-    Stream *type_stream;
-    int modebuffer[5]; // need at least 2 slots for mul & add
-    MYFLT srOverSix;
-    MYFLT last_freq;
-    MYFLT piOverSr;
-    // sample memories
-    MYFLT y1;
-    MYFLT y2;
-    MYFLT y3;
-    MYFLT y4;
-    // variables
-    MYFLT w;
+    asig_audio_HEAD
+    AsigParameter input;
+    AsigParameter freq;
+    AsigParameter q;
+    AsigParameter type;
+    asig_svf dsp;
 } SVF;
 
-static void
-SVF_filters_iii(SVF *self)
+static void SVF_compute(SVF *self)
 {
-    int i;
-    MYFLT val, freq, q, type, q1, low, high, band, lowgain, highgain, bandgain;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    freq = PyFloat_AS_DOUBLE(self->freq);
-    q = PyFloat_AS_DOUBLE(self->q);
-    type = PyFloat_AS_DOUBLE(self->type);
-
-    if (freq < 0.1)
-        freq = 0.1;
-    else if (freq > self->srOverSix)
-        freq = self->srOverSix;
-
-    if (freq != self->last_freq)
-    {
-        self->last_freq = freq;
-        self->w = 2.0 * MYSIN(freq * self->piOverSr);
-    }
-
-    if (q < 0.5)
-        q = 0.5;
-
-    q1 = 1.0 / q;
-
-    if (type < 0.0)
-        type = 0.0;
-    else if (type > 1.0)
-        type = 1.0;
-
-    lowgain = (type <= 0.5) ? (0.5 - type) : 0.0;
-    highgain = (type >= 0.5) ? (type - 0.5) : 0.0;
-    bandgain = (type <= 0.5) ? type : (1.0 - type);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        low = self->y2 + self->w * self->y1;
-        high = in[i] - low - q1 * self->y1;
-        band = self->w * high + self->y1;
-        self->y1 = band;
-        self->y2 = low;
-        val = low * lowgain + high * highgain + band * bandgain;
-        low = self->y4 + self->w * self->y3;
-        high = val - low - q1 * self->y3;
-        band = self->w * high + self->y3;
-        self->y3 = band;
-        self->y4 = low;
-        self->data[i] = low * lowgain + high * highgain + band * bandgain;
-    }
+    asig_svf_process(&self->dsp);
 }
 
-static void
-SVF_filters_aii(SVF *self)
+static int SVF_traverse(SVF *self, visitproc visit, void *arg)
 {
-    int i;
-    MYFLT val, freq, q, type, q1, low, high, band, lowgain, highgain, bandgain;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT *fr = Stream_getData((Stream *)self->freq_stream);
-    q = PyFloat_AS_DOUBLE(self->q);
-    type = PyFloat_AS_DOUBLE(self->type);
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
+    Py_VISIT(self->input.object);
+    Py_VISIT(self->input.stream);
+    Py_VISIT(self->freq.object);
+    Py_VISIT(self->freq.stream);
+    Py_VISIT(self->q.object);
+    Py_VISIT(self->q.stream);
+    Py_VISIT(self->type.object);
+    Py_VISIT(self->type.stream);
 
-    if (q < 0.5)
-        q = 0.5;
-
-    q1 = 1.0 / q;
-
-    if (type < 0.0)
-        type = 0.0;
-    else if (type > 1.0)
-        type = 1.0;
-
-    lowgain = (type <= 0.5) ? (0.5 - type) : 0.0;
-    highgain = (type >= 0.5) ? (type - 0.5) : 0.0;
-    bandgain = (type <= 0.5) ? type : (1.0 - type);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        freq = fr[i];
-
-        if (freq < 0.1)
-            freq = 0.1;
-        else if (freq > self->srOverSix)
-            freq = self->srOverSix;
-
-        if (freq != self->last_freq)
-        {
-            self->last_freq = freq;
-            self->w = 2.0 * MYSIN(freq * self->piOverSr);
-        }
-
-        low = self->y2 + self->w * self->y1;
-        high = in[i] - low - q1 * self->y1;
-        band = self->w * high + self->y1;
-        self->y1 = band;
-        self->y2 = low;
-        val = low * lowgain + high * highgain + band * bandgain;
-        low = self->y4 + self->w * self->y3;
-        high = val - low - q1 * self->y3;
-        band = self->w * high + self->y3;
-        self->y3 = band;
-        self->y4 = low;
-        self->data[i] = low * lowgain + high * highgain + band * bandgain;
-    }
-}
-
-static void
-SVF_filters_iai(SVF *self)
-{
-    int i;
-    MYFLT val, freq, q, type, q1, low, high, band, lowgain, highgain, bandgain;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    freq = PyFloat_AS_DOUBLE(self->freq);
-    MYFLT *qst = Stream_getData((Stream *)self->q_stream);
-    type = PyFloat_AS_DOUBLE(self->type);
-
-    if (freq < 0.1)
-        freq = 0.1;
-    else if (freq > self->srOverSix)
-        freq = self->srOverSix;
-
-    if (freq != self->last_freq)
-    {
-        self->last_freq = freq;
-        self->w = 2.0 * MYSIN(freq * self->piOverSr);
-    }
-
-    if (type < 0.0)
-        type = 0.0;
-    else if (type > 1.0)
-        type = 1.0;
-
-    lowgain = (type <= 0.5) ? (0.5 - type) : 0.0;
-    highgain = (type >= 0.5) ? (type - 0.5) : 0.0;
-    bandgain = (type <= 0.5) ? type : (1.0 - type);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        q = qst[i];
-
-        if (q < 0.5)
-            q = 0.5;
-
-        q1 = 1.0 / q;
-        low = self->y2 + self->w * self->y1;
-        high = in[i] - low - q1 * self->y1;
-        band = self->w * high + self->y1;
-        self->y1 = band;
-        self->y2 = low;
-        val = low * lowgain + high * highgain + band * bandgain;
-        low = self->y4 + self->w * self->y3;
-        high = val - low - q1 * self->y3;
-        band = self->w * high + self->y3;
-        self->y3 = band;
-        self->y4 = low;
-        self->data[i] = low * lowgain + high * highgain + band * bandgain;
-    }
-}
-
-static void
-SVF_filters_aai(SVF *self)
-{
-    int i;
-    MYFLT val, freq, q, type, q1, low, high, band, lowgain, highgain, bandgain;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT *fr = Stream_getData((Stream *)self->freq_stream);
-    MYFLT *qst = Stream_getData((Stream *)self->q_stream);
-    type = PyFloat_AS_DOUBLE(self->type);
-
-    if (type < 0.0)
-        type = 0.0;
-    else if (type > 1.0)
-        type = 1.0;
-
-    lowgain = (type <= 0.5) ? (0.5 - type) : 0.0;
-    highgain = (type >= 0.5) ? (type - 0.5) : 0.0;
-    bandgain = (type <= 0.5) ? type : (1.0 - type);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        freq = fr[i];
-        q = qst[i];
-
-        if (freq < 0.1)
-            freq = 0.1;
-        else if (freq > self->srOverSix)
-            freq = self->srOverSix;
-
-        if (freq != self->last_freq)
-        {
-            self->last_freq = freq;
-            self->w = 2.0 * MYSIN(freq * self->piOverSr);
-        }
-
-        if (q < 0.5)
-            q = 0.5;
-
-        q1 = 1.0 / q;
-        low = self->y2 + self->w * self->y1;
-        high = in[i] - low - q1 * self->y1;
-        band = self->w * high + self->y1;
-        self->y1 = band;
-        self->y2 = low;
-        val = low * lowgain + high * highgain + band * bandgain;
-        low = self->y4 + self->w * self->y3;
-        high = val - low - q1 * self->y3;
-        band = self->w * high + self->y3;
-        self->y3 = band;
-        self->y4 = low;
-        self->data[i] = low * lowgain + high * highgain + band * bandgain;
-    }
-}
-
-static void
-SVF_filters_iia(SVF *self)
-{
-    int i;
-    MYFLT val, freq, q, type, q1, low, high, band, lowgain, highgain, bandgain;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    freq = PyFloat_AS_DOUBLE(self->freq);
-    q = PyFloat_AS_DOUBLE(self->q);
-    MYFLT *tp = Stream_getData((Stream *)self->type_stream);
-
-    if (freq < 0.1)
-        freq = 0.1;
-    else if (freq > self->srOverSix)
-        freq = self->srOverSix;
-
-    if (freq != self->last_freq)
-    {
-        self->last_freq = freq;
-        self->w = 2.0 * MYSIN(freq * self->piOverSr);
-    }
-
-    if (q < 0.5)
-        q = 0.5;
-
-    q1 = 1.0 / q;
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        type = tp[i];
-
-        if (type < 0.0)
-            type = 0.0;
-        else if (type > 1.0)
-            type = 1.0;
-
-        lowgain = (type <= 0.5) ? (0.5 - type) : 0.0;
-        highgain = (type >= 0.5) ? (type - 0.5) : 0.0;
-        bandgain = (type <= 0.5) ? type : (1.0 - type);
-        low = self->y2 + self->w * self->y1;
-        high = in[i] - low - q1 * self->y1;
-        band = self->w * high + self->y1;
-        self->y1 = band;
-        self->y2 = low;
-        val = low * lowgain + high * highgain + band * bandgain;
-        low = self->y4 + self->w * self->y3;
-        high = val - low - q1 * self->y3;
-        band = self->w * high + self->y3;
-        self->y3 = band;
-        self->y4 = low;
-        self->data[i] = low * lowgain + high * highgain + band * bandgain;
-    }
-}
-
-static void
-SVF_filters_aia(SVF *self)
-{
-    int i;
-    MYFLT val, freq, q, type, q1, low, high, band, lowgain, highgain, bandgain;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT *fr = Stream_getData((Stream *)self->freq_stream);
-    q = PyFloat_AS_DOUBLE(self->q);
-    MYFLT *tp = Stream_getData((Stream *)self->type_stream);
-
-    if (q < 0.5)
-        q = 0.5;
-
-    q1 = 1.0 / q;
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        freq = fr[i];
-        type = tp[i];
-
-        if (freq < 0.1)
-            freq = 0.1;
-        else if (freq > self->srOverSix)
-            freq = self->srOverSix;
-
-        if (freq != self->last_freq)
-        {
-            self->last_freq = freq;
-            self->w = 2.0 * MYSIN(freq * self->piOverSr);
-        }
-
-        if (type < 0.0)
-            type = 0.0;
-        else if (type > 1.0)
-            type = 1.0;
-
-        lowgain = (type <= 0.5) ? (0.5 - type) : 0.0;
-        highgain = (type >= 0.5) ? (type - 0.5) : 0.0;
-        bandgain = (type <= 0.5) ? type : (1.0 - type);
-        low = self->y2 + self->w * self->y1;
-        high = in[i] - low - q1 * self->y1;
-        band = self->w * high + self->y1;
-        self->y1 = band;
-        self->y2 = low;
-        val = low * lowgain + high * highgain + band * bandgain;
-        low = self->y4 + self->w * self->y3;
-        high = val - low - q1 * self->y3;
-        band = self->w * high + self->y3;
-        self->y3 = band;
-        self->y4 = low;
-        self->data[i] = low * lowgain + high * highgain + band * bandgain;
-    }
-}
-
-static void
-SVF_filters_iaa(SVF *self)
-{
-    int i;
-    MYFLT val, freq, q, type, q1, low, high, band, lowgain, highgain, bandgain;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    freq = PyFloat_AS_DOUBLE(self->freq);
-    MYFLT *qst = Stream_getData((Stream *)self->q_stream);
-    MYFLT *tp = Stream_getData((Stream *)self->type_stream);
-
-    if (freq < 0.1)
-        freq = 0.1;
-    else if (freq > self->srOverSix)
-        freq = self->srOverSix;
-
-    if (freq != self->last_freq)
-    {
-        self->last_freq = freq;
-        self->w = 2.0 * MYSIN(freq * self->piOverSr);
-    }
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        q = qst[i];
-        type = tp[i];
-
-        if (q < 0.5)
-            q = 0.5;
-
-        q1 = 1.0 / q;
-
-        if (type < 0.0)
-            type = 0.0;
-        else if (type > 1.0)
-            type = 1.0;
-
-        lowgain = (type <= 0.5) ? (0.5 - type) : 0.0;
-        highgain = (type >= 0.5) ? (type - 0.5) : 0.0;
-        bandgain = (type <= 0.5) ? type : (1.0 - type);
-        low = self->y2 + self->w * self->y1;
-        high = in[i] - low - q1 * self->y1;
-        band = self->w * high + self->y1;
-        self->y1 = band;
-        self->y2 = low;
-        val = low * lowgain + high * highgain + band * bandgain;
-        low = self->y4 + self->w * self->y3;
-        high = val - low - q1 * self->y3;
-        band = self->w * high + self->y3;
-        self->y3 = band;
-        self->y4 = low;
-        self->data[i] = low * lowgain + high * highgain + band * bandgain;
-    }
-}
-
-static void
-SVF_filters_aaa(SVF *self)
-{
-    int i;
-    MYFLT val, freq, q, type, q1, low, high, band, lowgain, highgain, bandgain;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT *fr = Stream_getData((Stream *)self->freq_stream);
-    MYFLT *qst = Stream_getData((Stream *)self->q_stream);
-    MYFLT *tp = Stream_getData((Stream *)self->type_stream);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        freq = fr[i];
-        q = qst[i];
-        type = tp[i];
-
-        if (freq < 0.1)
-            freq = 0.1;
-        else if (freq > self->srOverSix)
-            freq = self->srOverSix;
-
-        if (freq != self->last_freq)
-        {
-            self->last_freq = freq;
-            self->w = 2.0 * MYSIN(freq * self->piOverSr);
-        }
-
-        if (q < 0.5)
-            q = 0.5;
-
-        q1 = 1.0 / q;
-
-        if (type < 0.0)
-            type = 0.0;
-        else if (type > 1.0)
-            type = 1.0;
-
-        lowgain = (type <= 0.5) ? (0.5 - type) : 0.0;
-        highgain = (type >= 0.5) ? (type - 0.5) : 0.0;
-        bandgain = (type <= 0.5) ? type : (1.0 - type);
-        low = self->y2 + self->w * self->y1;
-        high = in[i] - low - q1 * self->y1;
-        band = self->w * high + self->y1;
-        self->y1 = band;
-        self->y2 = low;
-        val = low * lowgain + high * highgain + band * bandgain;
-        low = self->y4 + self->w * self->y3;
-        high = val - low - q1 * self->y3;
-        band = self->w * high + self->y3;
-        self->y3 = band;
-        self->y4 = low;
-        self->data[i] = low * lowgain + high * highgain + band * bandgain;
-    }
-}
-
-static void SVF_postprocessing_ii(SVF *self) { POST_PROCESSING_II };
-static void SVF_postprocessing_ai(SVF *self) { POST_PROCESSING_AI };
-static void SVF_postprocessing_ia(SVF *self) { POST_PROCESSING_IA };
-static void SVF_postprocessing_aa(SVF *self) { POST_PROCESSING_AA };
-static void SVF_postprocessing_ireva(SVF *self) { POST_PROCESSING_IREVA };
-static void SVF_postprocessing_areva(SVF *self) { POST_PROCESSING_AREVA };
-static void SVF_postprocessing_revai(SVF *self) { POST_PROCESSING_REVAI };
-static void SVF_postprocessing_revaa(SVF *self) { POST_PROCESSING_REVAA };
-static void SVF_postprocessing_revareva(SVF *self) { POST_PROCESSING_REVAREVA };
-
-static void
-SVF_setProcMode(SVF *self)
-{
-    int procmode, muladdmode;
-    procmode = self->modebuffer[2] + self->modebuffer[3] * 10 + self->modebuffer[4] * 100;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
-
-    switch (procmode)
-    {
-        case 0:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(SVF_filters_iii);
-            break;
-
-        case 1:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(SVF_filters_aii);
-            break;
-
-        case 10:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(SVF_filters_iai);
-            break;
-
-        case 11:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(SVF_filters_aai);
-            break;
-
-        case 100:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(SVF_filters_iia);
-            break;
-
-        case 101:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(SVF_filters_aia);
-            break;
-
-        case 110:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(SVF_filters_iaa);
-            break;
-
-        case 111:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(SVF_filters_aaa);
-            break;
-    }
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(SVF_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(SVF_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(SVF_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(SVF_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(SVF_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(SVF_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(SVF_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(SVF_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(SVF_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-SVF_compute_next_data_frame(SVF *self)
-{
-    (*self->proc_func_ptr)(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-SVF_traverse(SVF *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->input);
-    Py_VISIT(self->freq);
-    Py_VISIT(self->q);
-    Py_VISIT(self->type);
     return 0;
 }
 
-static int
-SVF_clear(SVF *self)
+static int SVF_clear(SVF *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->input);
-    Py_CLEAR(self->freq);
-    Py_CLEAR(self->q);
-    Py_CLEAR(self->type);
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_svf_destroy(&self->dsp);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Asig_ClearParameter(&self->input);
+    Asig_ClearParameter(&self->freq);
+    Asig_ClearParameter(&self->q);
+    Asig_ClearParameter(&self->type);
+    Py_CLEAR(self->server);
+
     return 0;
 }
 
-static void
-SVF_dealloc(SVF* self)
+static void SVF_dealloc(SVF *self)
 {
-    pyo_DEALLOC
+    pyo_GC_UNTRACK(self);
     SVF_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-SVF_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject *SVF_getServer(SVF *self)
 {
-    int i;
-    PyObject *inputtmp, *input_streamtmp, *freqtmp = NULL, *qtmp = NULL, *typetmp = NULL, *multmp = NULL, *addtmp = NULL;
-    SVF *self;
-    self = (SVF *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    GET_SERVER
+}
+
+static PyObject *SVF_getStream(SVF *self)
+{
+    GET_STREAM
+}
+
+static PyObject *SVF_play(SVF *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 0);
+}
+
+static PyObject *SVF_stop(SVF *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Stop(&self->dsp.base, args, kwds);
+}
+
+static PyObject *SVF_setMul(SVF *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *SVF_setAdd(SVF *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *SVF_setDiv(SVF *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *SVF_setSub(SVF *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *SVF_multiply(SVF *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject *SVF_add(SVF *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject *SVF_sub(SVF *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject *SVF_div(SVF *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject *SVF_inplace_multiply(SVF *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject *SVF_inplace_add(SVF *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject *SVF_inplace_sub(SVF *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject *SVF_inplace_div(SVF *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject *SVF_get_mul(SVF *self, void *closure)
+{
+    (void)closure;
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int SVF_set_mul(SVF *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = SVF_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+    return 0;
+}
+
+static PyObject *SVF_get_add(SVF *self, void *closure)
+{
+    (void)closure;
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int SVF_set_add(SVF *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = SVF_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+    return 0;
+}
+
+static PyObject *SVF_out(SVF *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 1);
+}
+
+static void SVF_apply_freq(void *object, double value, const asig_stream *source)
+{
+    filter_error(asig_svf_set_freq(object, value, source));
+}
+
+static PyObject *SVF_setFreq(SVF *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->freq, SVF_apply_freq, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *SVF_get_freq(SVF *self, void *closure)
+{
+    return Asig_GetParameter(&self->freq, self->dsp.freq);
+}
+
+static int SVF_set_freq(SVF *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete freq.");
+
+        return -1;
+    }
+
+    PyObject *result = SVF_setFreq(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void SVF_apply_q(void *object, double value, const asig_stream *source)
+{
+    filter_error(asig_svf_set_q(object, value, source));
+}
+
+static PyObject *SVF_setQ(SVF *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->q, SVF_apply_q, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *SVF_get_q(SVF *self, void *closure)
+{
+    return Asig_GetParameter(&self->q, self->dsp.q);
+}
+
+static int SVF_set_q(SVF *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete q.");
+
+        return -1;
+    }
+
+    PyObject *result = SVF_setQ(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void SVF_apply_type(void *object, double value, const asig_stream *source)
+{
+    filter_error(asig_svf_set_type(object, value, source));
+}
+
+static PyObject *SVF_setType(SVF *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->type, SVF_apply_type, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *SVF_get_type(SVF *self, void *closure)
+{
+    return Asig_GetParameter(&self->type, self->dsp.type);
+}
+
+static int SVF_set_type(SVF *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete type.");
+
+        return -1;
+    }
+
+    PyObject *result = SVF_setType(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *SVF_get_input(SVF *self, void *closure)
+{
+    return Py_NewRef(self->input.object);
+}
+
+static int SVF_set_input(SVF *self, PyObject *value, void *closure)
+{
+    AsigParameter replacement = {0};
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete input.");
+
+        return -1;
+    }
+
+    if (filter_input(&replacement, value, self->dsp.base.bufsize) < 0)
+    {
+        return -1;
+    }
+
+    if (filter_error(asig_svf_set_input(&self->dsp, replacement.stream->core)) < 0)
+    {
+        Asig_ClearParameter(&replacement);
+
+        return -1;
+    }
+
+    Asig_ClearParameter(&self->input);
+    self->input = replacement;
+
+    return 0;
+}
+
+static PyObject *SVF_setInput(SVF *self, PyObject *arg)
+{
+    if (SVF_set_input(self, arg, NULL) < 0)
+    {
         return NULL;
+    }
 
-    self->freq = PyFloat_FromDouble(1000);
-    self->q = PyFloat_FromDouble(1);
-    self->type = PyFloat_FromDouble(0);
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
-    self->modebuffer[2] = 0;
-    self->modebuffer[3] = 0;
-    self->modebuffer[4] = 0;
-    self->y1 = self->y2 = self->y3 = self->y4 = self->w = 0.0;
-    self->last_freq = -1.0;
+    Py_RETURN_NONE;
+}
 
-    INIT_OBJECT_COMMON
+static PyObject *SVF_new(PyTypeObject *subtype, PyObject *args, PyObject *kwds)
+{
+    PyObject *input = NULL;
+    PyObject *freq = NULL;
+    PyObject *q = NULL;
+    PyObject *type = NULL;
+    PyObject *mul = NULL;
+    PyObject *add = NULL;
 
-    self->srOverSix = (MYFLT)self->sr / 6.0;
-    self->piOverSr = PI / self->sr;
+    /* Public constructor keyword order. */
+    static char *keywords[] = {"input", "freq", "q", "type", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(
+        args,
+        kwds,
+        "O|OOOOO",
+        keywords,
+        &input,
+        &freq,
+        &q,
+        &type,
+        &mul,
+        &add
+    ))
+    {
+        return NULL;
+    }
 
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(SVF_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(SVF_setProcMode);
+    SVF *self = (SVF *)subtype->tp_alloc(subtype, 0);
+    if (!self)
+    {
+        return NULL;
+    }
 
-    static char *kwlist[] = {"input", "freq", "q", "type", "mul", "add", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "O|OOOOO", kwlist, &inputtmp, &freqtmp, &qtmp, &typetmp, &multmp, &addtmp)) {
+    INIT_OBJECT_COMMON_DSP
+    asig_server *server = &((Server *)self->server)->dsp;
+    int frames = asig_server_get_buffer_size(server);
+    if (filter_input(&self->input, input, frames) < 0)
+    {
         Py_DECREF(self);
+
         return NULL;
     }
 
-    INIT_INPUT_STREAM
-
-    if (freqtmp)
+    asig_status status = asig_svf_init_from_server(
+        &self->dsp,
+        server,
+        self->input.stream->core,
+        NULL
+    );
+    if (filter_error(status) < 0)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFreq", freqtmp);
+        Py_DECREF(self);
+
+        return NULL;
     }
 
-    if (qtmp)
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(SVF_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    if (freq)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setQ", qtmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFreq", freq);
     }
 
-    if (typetmp)
+    if (q)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setType", typetmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setQ", q);
     }
 
-    if (multmp)
+    if (type)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setType", type);
     }
 
-    if (addtmp)
+    if (mul)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", mul);
+    }
+
+    if (add)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", add);
     }
 
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
 
-    (*self->mode_func_ptr)(self);
-
     return (PyObject *)self;
 }
 
-static PyObject * SVF_getServer(SVF* self) { GET_SERVER };
-static PyObject * SVF_getStream(SVF* self) { GET_STREAM };
-static PyObject * SVF_setMul(SVF *self, PyObject *arg) { SET_MUL };
-static PyObject * SVF_setAdd(SVF *self, PyObject *arg) { SET_ADD };
-static PyObject * SVF_setSub(SVF *self, PyObject *arg) { SET_SUB };
-static PyObject * SVF_setDiv(SVF *self, PyObject *arg) { SET_DIV };
-
-static PyObject * SVF_play(SVF *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * SVF_out(SVF *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * SVF_stop(SVF *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * SVF_multiply(SVF *self, PyObject *arg) { MULTIPLY };
-static PyObject * SVF_inplace_multiply(SVF *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * SVF_add(SVF *self, PyObject *arg) { ADD };
-static PyObject * SVF_inplace_add(SVF *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * SVF_sub(SVF *self, PyObject *arg) { SUB };
-static PyObject * SVF_inplace_sub(SVF *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * SVF_div(SVF *self, PyObject *arg) { DIV };
-static PyObject * SVF_inplace_div(SVF *self, PyObject *arg) { INPLACE_DIV };
-
-static PyObject * SVF_setFreq(SVF *self, PyObject *arg) { SET_PARAM(self->freq, self->freq_stream, 2); }
-static PyObject * SVF_setQ(SVF *self, PyObject *arg) { SET_PARAM(self->q, self->q_stream, 3); }
-static PyObject * SVF_setType(SVF *self, PyObject *arg) { SET_PARAM(self->type, self->type_stream, 4); }
-
-static PyMemberDef SVF_members[] =
-{
-    {"server", T_OBJECT_EX, offsetof(SVF, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(SVF, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(SVF, input), 0, "Input sound object."},
-    {"freq", T_OBJECT_EX, offsetof(SVF, freq), 0, "Cutoff frequency in cycle per second."},
-    {"q", T_OBJECT_EX, offsetof(SVF, q), 0, "Q factor."},
-    {"type", T_OBJECT_EX, offsetof(SVF, type), 0, "Filter type."},
-    {"mul", T_OBJECT_EX, offsetof(SVF, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(SVF, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
+/* Native-backed properties and immutable binding identities for SVF. */
+static PyGetSetDef SVF_getset[] = {
+    {"input", (getter)SVF_get_input, (setter)SVF_set_input, NULL, NULL},
+    {"freq", (getter)SVF_get_freq, (setter)SVF_set_freq, NULL, NULL},
+    {"q", (getter)SVF_get_q, (setter)SVF_set_q, NULL, NULL},
+    {"type", (getter)SVF_get_type, (setter)SVF_set_type, NULL, NULL},
+    {"mul", (getter)SVF_get_mul, (setter)SVF_set_mul, NULL, NULL},
+    {"add", (getter)SVF_get_add, (setter)SVF_set_add, NULL, NULL},
+    {NULL}
 };
 
-static PyMethodDef SVF_methods[] =
-{
-    {"getServer", (PyCFunction)SVF_getServer, METH_NOARGS, "Returns server object."},
-    {"_getStream", (PyCFunction)SVF_getStream, METH_NOARGS, "Returns stream object."},
-    {"play", (PyCFunction)SVF_play, METH_VARARGS | METH_KEYWORDS, "Starts computing without sending sound to soundcard."},
-    {"out", (PyCFunction)SVF_out, METH_VARARGS | METH_KEYWORDS, "Starts computing and sends sound to soundcard channel speficied by argument."},
-    {"stop", (PyCFunction)SVF_stop, METH_VARARGS | METH_KEYWORDS, "Stops computing."},
-    {"setFreq", (PyCFunction)SVF_setFreq, METH_O, "Sets filter cutoff frequency in cycle per second."},
-    {"setQ", (PyCFunction)SVF_setQ, METH_O, "Sets filter Q factor."},
-    {"setType", (PyCFunction)SVF_setType, METH_O, "Sets filter type factor."},
-    {"setMul", (PyCFunction)SVF_setMul, METH_O, "Sets mul factor."},
-    {"setAdd", (PyCFunction)SVF_setAdd, METH_O, "Sets add factor."},
-    {"setSub", (PyCFunction)SVF_setSub, METH_O, "Sets inverse add factor."},
-    {"setDiv", (PyCFunction)SVF_setDiv, METH_O, "Sets inverse mul factor."},
-    {NULL}  /* Sentinel */
+/* Read-only server and stream references for SVF. */
+static PyMemberDef SVF_members[] = {
+    {"server", T_OBJECT_EX, offsetof(SVF, server), READONLY, "Server."},
+    {"stream", T_OBJECT_EX, offsetof(SVF, stream), READONLY, "Stream."},
+    {NULL}
 };
 
+/* Public adapter methods for SVF. */
+static PyMethodDef SVF_methods[] = {
+    {"getServer", (PyCFunction)SVF_getServer, METH_NOARGS, "getServer."},
+    {"_getStream", (PyCFunction)SVF_getStream, METH_NOARGS, "_getStream."},
+    {"play", (PyCFunction)SVF_play, METH_VARARGS | METH_KEYWORDS, "play."},
+    {"stop", (PyCFunction)SVF_stop, METH_VARARGS | METH_KEYWORDS, "stop."},
+    {"out", (PyCFunction)SVF_out, METH_VARARGS | METH_KEYWORDS, "out."},
+    {"setMul", (PyCFunction)SVF_setMul, METH_O, "setMul."},
+    {"setAdd", (PyCFunction)SVF_setAdd, METH_O, "setAdd."},
+    {"setDiv", (PyCFunction)SVF_setDiv, METH_O, "setDiv."},
+    {"setSub", (PyCFunction)SVF_setSub, METH_O, "setSub."},
+    {"setInput", (PyCFunction)SVF_setInput, METH_O, "setInput."},
+    {"setFreq", (PyCFunction)SVF_setFreq, METH_O, "setFreq."},
+    {"setQ", (PyCFunction)SVF_setQ, METH_O, "setQ."},
+    {"setType", (PyCFunction)SVF_setType, METH_O, "setType."},
+    {NULL}
+};
+
+/* Python heap type slots for SVF. */
 static PyType_Slot SVFType_slots[] = {
-    {Py_tp_dealloc, SVF_dealloc},
     {Py_tp_doc, "SVF objects. Generates a state variable filter."},
+    {Py_tp_dealloc, SVF_dealloc},
     {Py_tp_traverse, SVF_traverse},
     {Py_tp_clear, SVF_clear},
     {Py_tp_methods, SVF_methods},
     {Py_tp_members, SVF_members},
+    {Py_tp_getset, SVF_getset},
+    {Py_tp_new, SVF_new},
+    {Py_nb_multiply, SVF_multiply},
     {Py_nb_add, SVF_add},
     {Py_nb_subtract, SVF_sub},
-    {Py_nb_multiply, SVF_multiply},
     {Py_nb_true_divide, SVF_div},
+    {Py_nb_inplace_multiply, SVF_inplace_multiply},
     {Py_nb_inplace_add, SVF_inplace_add},
     {Py_nb_inplace_subtract, SVF_inplace_sub},
-    {Py_nb_inplace_multiply, SVF_inplace_multiply},
     {Py_nb_inplace_true_divide, SVF_inplace_div},
-    {Py_tp_new, SVF_new},
     {0, NULL}
 };
 
-static PyType_Spec SVFType_spec =
-{
-    "_pyo.SVF_base",
-    sizeof(SVF),
-    0,
-    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
-    SVFType_slots
+/* Python heap type specification for SVF. */
+static PyType_Spec SVFType_spec = {
+    "_pyo.SVF_base", sizeof(SVF), 0,
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC, SVFType_slots
 };
 
-PyTypeObject *
-PyoCreateSVFType(PyObject *module)
+PyTypeObject *PyoCreateSVFType(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &SVFType_spec, NULL);
 }
 
+/* Python source owners and concrete native SVF2 state. */
 typedef struct
 {
-    pyo_audio_HEAD
-    PyObject *input;
-    Stream *input_stream;
-    PyObject *freq;
-    Stream *freq_stream;
-    PyObject *shelf;
-    Stream *shelf_stream;
-    PyObject *q;
-    Stream *q_stream;
-    PyObject *type;
-    Stream *type_stream;
-    int modebuffer[6]; // need at least 2 slots for mul & add
-    MYFLT oneOverSr;
-    MYFLT last_freq;
-    MYFLT last_shelf;
-    MYFLT last_q;
-    // sample memories
-    MYFLT y1;
-    MYFLT y2;
-    // variables
-    MYFLT g;
-    MYFLT r;
-    MYFLT k;
-    int order[10];
+    asig_audio_HEAD
+    AsigParameter input;
+    AsigParameter freq;
+    AsigParameter shelf;
+    AsigParameter q;
+    AsigParameter type;
+    asig_svf2 dsp;
 } SVF2;
 
-static void
-SVF2_filters_ii(SVF2 *self)
+static void SVF2_compute(SVF2 *self)
 {
-    int i, j, ipart;
-    MYFLT freq, q, shelf, type, wd, wa, fpart;
-    MYFLT hp, lp, bp, ubp, bs, notch, peak, ap, ls, hs;
-    MYFLT g_d, r_d, k_d;
-    MYFLT deflt[11], interp[11];
-
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    freq = PyFloat_AS_DOUBLE(self->freq);
-
-    if (self->modebuffer[3] == 0)
-        q = PyFloat_AS_DOUBLE(self->q);
-    else
-        q = Stream_getData((Stream *)self->q_stream)[0];
-
-    if (self->modebuffer[4] == 0)
-        shelf = PyFloat_AS_DOUBLE(self->shelf);
-    else
-        shelf = Stream_getData((Stream *)self->shelf_stream)[0];
-
-    type = PyFloat_AS_DOUBLE(self->type);
-
-    g_d = r_d = k_d = 0.0;
-
-    if (freq < 0.1)
-        freq = 0.1;
-    else if (freq > self->sr / 2.0)
-        freq = self->sr / 2.0;
-
-    if (freq != self->last_freq)
-    {
-        self->last_freq = freq;
-        wd = freq * TWOPI;
-        wa = (2.0 / self->oneOverSr) * MYTAN(wd * self->oneOverSr / 2.0);
-        g_d = ((wa * self->oneOverSr / 2.0) - self->g) / self->bufsize;
-    }
-
-    if (q < 0.5)
-        q = 0.5;
-
-    if (q != self->last_q)
-    {
-        self->last_q = q;
-        r_d = ((1.0 / (2.0 * q)) - self->r) / self->bufsize;
-    }
-
-    if (shelf < -24.0)
-        shelf = -24.0;
-    else if (shelf > 24.0)
-        shelf = 24.0;
-
-    if (shelf != self->last_shelf)
-    {
-        self->last_shelf = shelf;
-        k_d = ((MYPOW(10.0, shelf * 0.05) - 1.0) - self->k) / self->bufsize;
-    }
-
-    if (type < 0.0)
-        type = 0.0;
-    else if (type >= 10.0)
-        type = 10.0;
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        hp = (in[i] - (2.0 * self->r + self->g) * self->y1 - self->y2) / (1.0 + (2.0 * self->r * self->g) + self->g * self->g);
-        bp = hp * self->g + self->y1;
-        lp = bp * self->g + self->y2;
-        ubp = 2.0 * self->r * bp;
-        bs = in[i] + ubp * self->k;
-        ls = in[i] + lp * self->k;
-        hs = in[i] + hp * self->k;
-        notch = in[i] - ubp;
-        peak = lp - hp;
-        ap = in[i] - (4.0 * self->r * bp);
-        self->y1 = self->g * hp + bp;
-        self->y2 = self->g * bp + lp;
-
-        self->g += g_d;
-        self->r += r_d;
-        self->k += k_d;
-
-        // default: lp - bp - hp - hs - bs - ls - notch - peak - ap - ubp
-        deflt[0] = lp;
-        deflt[1] = bp;
-        deflt[2] = hp;
-        deflt[3] = hs;
-        deflt[4] = bs;
-        deflt[5] = ls;
-        deflt[6] = notch;
-        deflt[7] = peak;
-        deflt[8] = ap;
-        deflt[9] = ubp;
-        deflt[10] = lp;
-
-        for (j = 0; j < 10; j++)
-        {
-            interp[j] = deflt[self->order[j]];
-        }
-        interp[10] = interp[0];
-
-        ipart = (int)type;
-        fpart = type - ipart;
-        if (type >= 10.0)
-            self->data[i] = interp[0];
-        else
-            self->data[i] = interp[ipart] + (interp[ipart + 1] - interp[ipart]) * fpart;
-    }
+    asig_svf2_process(&self->dsp);
 }
 
-static void
-SVF2_filters_ai(SVF2 *self)
+static int SVF2_traverse(SVF2 *self, visitproc visit, void *arg)
 {
-    int i, j, ipart;
-    MYFLT freq, q, shelf, type, wd, wa, fpart;
-    MYFLT hp, lp, bp, ubp, bs, notch, peak, ap, ls, hs;
-    MYFLT g_d, r_d, k_d;
-    MYFLT deflt[11], interp[11];
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
+    Py_VISIT(self->input.object);
+    Py_VISIT(self->input.stream);
+    Py_VISIT(self->freq.object);
+    Py_VISIT(self->freq.stream);
+    Py_VISIT(self->shelf.object);
+    Py_VISIT(self->shelf.stream);
+    Py_VISIT(self->q.object);
+    Py_VISIT(self->q.stream);
+    Py_VISIT(self->type.object);
+    Py_VISIT(self->type.stream);
 
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    MYFLT *fr = Stream_getData((Stream *)self->freq_stream);
-
-    if (self->modebuffer[3] == 0)
-        q = PyFloat_AS_DOUBLE(self->q);
-    else
-        q = Stream_getData((Stream *)self->q_stream)[0];
-
-    if (self->modebuffer[4] == 0)
-        shelf = PyFloat_AS_DOUBLE(self->shelf);
-    else
-        shelf = Stream_getData((Stream *)self->shelf_stream)[0];
-
-    type = PyFloat_AS_DOUBLE(self->type);
-
-    g_d = r_d = k_d = 0.0;
-
-    if (q < 0.5)
-        q = 0.5;
-
-    if (q != self->last_q)
-    {
-        self->last_q = q;
-        r_d = ((1.0 / (2.0 * q)) - self->r) / self->bufsize;
-    }
-
-    if (shelf < -24.0)
-        shelf = -24.0;
-    else if (shelf > 24.0)
-        shelf = 24.0;
-
-    if (shelf != self->last_shelf)
-    {
-        self->last_shelf = shelf;
-        k_d = ((MYPOW(10.0, shelf * 0.05) - 1.0) - self->k) / self->bufsize;
-    }
-
-    if (type < 0.0)
-        type = 0.0;
-    else if (type >= 10.0)
-        type = 10.0;
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        freq = fr[i];
-
-        if (freq < 0.1)
-            freq = 0.1;
-        else if (freq > self->sr / 2.0)
-            freq = self->sr / 2.0;
-
-        if (freq != self->last_freq)
-        {
-            self->last_freq = freq;
-            wd = freq * TWOPI;
-            wa = (2.0 / self->oneOverSr) * MYTAN(wd * self->oneOverSr / 2.0);
-            g_d = ((wa * self->oneOverSr / 2.0) - self->g) / self->bufsize;
-        }
-
-        hp = (in[i] - (2.0 * self->r + self->g) * self->y1 - self->y2) / (1.0 + (2.0 * self->r * self->g) + self->g * self->g);
-        bp = hp * self->g + self->y1;
-        lp = bp * self->g + self->y2;
-        ubp = 2.0 * self->r * bp;
-        bs = in[i] + ubp * self->k;
-        ls = in[i] + lp * self->k;
-        hs = in[i] + hp * self->k;
-        notch = in[i] - ubp;
-        peak = lp - hp;
-        ap = in[i] - (4.0 * self->r * bp);
-        self->y1 = self->g * hp + bp;
-        self->y2 = self->g * bp + lp;
-
-        self->g += g_d;
-        self->r += r_d;
-        self->k += k_d;
-
-        // default: lp - bp - hp - hs - bs - ls - notch - peak - ap - ubp
-        deflt[0] = lp;
-        deflt[1] = bp;
-        deflt[2] = hp;
-        deflt[3] = hs;
-        deflt[4] = bs;
-        deflt[5] = ls;
-        deflt[6] = notch;
-        deflt[7] = peak;
-        deflt[8] = ap;
-        deflt[9] = ubp;
-        deflt[10] = lp;
-
-        for (j = 0; j < 10; j++)
-        {
-            interp[j] = deflt[self->order[j]];
-        }
-        interp[10] = interp[0];
-
-        ipart = (int)type;
-        fpart = type - ipart;
-        if (type >= 10.0)
-            self->data[i] = interp[0];
-        else
-            self->data[i] = interp[ipart] + (interp[ipart + 1] - interp[ipart]) * fpart;
-    }
-}
-
-static void
-SVF2_filters_ia(SVF2 *self)
-{
-    int i, j, ipart;
-    MYFLT freq, q, shelf, type, wd, wa, fpart;
-    MYFLT hp, lp, bp, ubp, bs, notch, peak, ap, ls, hs;
-    MYFLT g_d, r_d, k_d;
-    MYFLT deflt[11], interp[11];
-
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    freq = PyFloat_AS_DOUBLE(self->freq);
-
-    if (self->modebuffer[3] == 0)
-        q = PyFloat_AS_DOUBLE(self->q);
-    else
-        q = Stream_getData((Stream *)self->q_stream)[0];
-
-    if (self->modebuffer[4] == 0)
-        shelf = PyFloat_AS_DOUBLE(self->shelf);
-    else
-        shelf = Stream_getData((Stream *)self->shelf_stream)[0];
-
-    MYFLT *tp = Stream_getData((Stream *)self->type_stream);
-
-    g_d = r_d = k_d = 0.0;
-
-    if (freq < 0.1)
-        freq = 0.1;
-    else if (freq > self->sr / 2.0)
-        freq = self->sr / 2.0;
-
-    if (freq != self->last_freq)
-    {
-        self->last_freq = freq;
-        wd = freq * TWOPI;
-        wa = (2.0 / self->oneOverSr) * MYTAN(wd * self->oneOverSr / 2.0);
-        g_d = ((wa * self->oneOverSr / 2.0) - self->g) / self->bufsize;
-    }
-
-    if (q < 0.5)
-        q = 0.5;
-
-    if (q != self->last_q)
-    {
-        self->last_q = q;
-        r_d = ((1.0 / (2.0 * q)) - self->r) / self->bufsize;
-    }
-
-    if (shelf < -24.0)
-        shelf = -24.0;
-    else if (shelf > 24.0)
-        shelf = 24.0;
-
-    if (shelf != self->last_shelf)
-    {
-        self->last_shelf = shelf;
-        k_d = ((MYPOW(10.0, shelf * 0.05) - 1.0) - self->k) / self->bufsize;
-    }
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        hp = (in[i] - (2.0 * self->r + self->g) * self->y1 - self->y2) / (1.0 + (2.0 * self->r * self->g) + self->g * self->g);
-        bp = hp * self->g + self->y1;
-        lp = bp * self->g + self->y2;
-        ubp = 2.0 * self->r * bp;
-        bs = in[i] + ubp * self->k;
-        ls = in[i] + lp * self->k;
-        hs = in[i] + hp * self->k;
-        notch = in[i] - ubp;
-        peak = lp - hp;
-        ap = in[i] - (4.0 * self->r * bp);
-        self->y1 = self->g * hp + bp;
-        self->y2 = self->g * bp + lp;
-
-        self->g += g_d;
-        self->r += r_d;
-        self->k += k_d;
-
-        // default: lp - bp - hp - hs - bs - ls - notch - peak - ap - ubp
-        deflt[0] = lp;
-        deflt[1] = bp;
-        deflt[2] = hp;
-        deflt[3] = hs;
-        deflt[4] = bs;
-        deflt[5] = ls;
-        deflt[6] = notch;
-        deflt[7] = peak;
-        deflt[8] = ap;
-        deflt[9] = ubp;
-        deflt[10] = lp;
-
-        for (j = 0; j < 10; j++)
-        {
-            interp[j] = deflt[self->order[j]];
-        }
-        interp[10] = interp[0];
-
-        type = tp[i];
-
-        if (type < 0.0)
-            type = 0.0;
-        else if (type >= 10.0)
-            type = 10.0;
-
-        ipart = (int)type;
-        fpart = type - ipart;
-        if (type >= 10.0)
-            self->data[i] = interp[0];
-        else
-            self->data[i] = interp[ipart] + (interp[ipart + 1] - interp[ipart]) * fpart;
-    }
-}
-
-static void
-SVF2_filters_aa(SVF2 *self)
-{
-    int i, j, ipart;
-    MYFLT freq, q, shelf, type, wd, wa, fpart;
-    MYFLT hp, lp, bp, ubp, bs, notch, peak, ap, ls, hs;
-    MYFLT g_d, r_d, k_d;
-    MYFLT deflt[11], interp[11];
-
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    MYFLT *fr = Stream_getData((Stream *)self->freq_stream);
-
-    if (self->modebuffer[3] == 0)
-        q = PyFloat_AS_DOUBLE(self->q);
-    else
-        q = Stream_getData((Stream *)self->q_stream)[0];
-
-    if (self->modebuffer[4] == 0)
-        shelf = PyFloat_AS_DOUBLE(self->shelf);
-    else
-        shelf = Stream_getData((Stream *)self->shelf_stream)[0];
-
-    MYFLT *tp = Stream_getData((Stream *)self->type_stream);
-
-    g_d = r_d = k_d = 0.0;
-
-    if (q < 0.5)
-        q = 0.5;
-
-    if (q != self->last_q)
-    {
-        self->last_q = q;
-        r_d = ((1.0 / (2.0 * q)) - self->r) / self->bufsize;
-    }
-
-    if (shelf < -24.0)
-        shelf = -24.0;
-    else if (shelf > 24.0)
-        shelf = 24.0;
-
-    if (shelf != self->last_shelf)
-    {
-        self->last_shelf = shelf;
-        k_d = ((MYPOW(10.0, shelf * 0.05) - 1.0) - self->k) / self->bufsize;
-    }
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        freq = fr[i];
-
-        if (freq < 0.1)
-            freq = 0.1;
-        else if (freq > self->sr / 2.0)
-            freq = self->sr / 2.0;
-
-        if (freq != self->last_freq)
-        {
-            self->last_freq = freq;
-            wd = freq * TWOPI;
-            wa = (2.0 / self->oneOverSr) * MYTAN(wd * self->oneOverSr / 2.0);
-            g_d = ((wa * self->oneOverSr / 2.0) - self->g) / self->bufsize;
-        }
-
-        hp = (in[i] - (2.0 * self->r + self->g) * self->y1 - self->y2) / (1.0 + (2.0 * self->r * self->g) + self->g * self->g);
-        bp = hp * self->g + self->y1;
-        lp = bp * self->g + self->y2;
-        ubp = 2.0 * self->r * bp;
-        bs = in[i] + ubp * self->k;
-        ls = in[i] + lp * self->k;
-        hs = in[i] + hp * self->k;
-        notch = in[i] - ubp;
-        peak = lp - hp;
-        ap = in[i] - (4.0 * self->r * bp);
-        self->y1 = self->g * hp + bp;
-        self->y2 = self->g * bp + lp;
-
-        self->g += g_d;
-        self->r += r_d;
-        self->k += k_d;
-
-        // default: lp - bp - hp - hs - bs - ls - notch - peak - ap - ubp
-        deflt[0] = lp;
-        deflt[1] = bp;
-        deflt[2] = hp;
-        deflt[3] = hs;
-        deflt[4] = bs;
-        deflt[5] = ls;
-        deflt[6] = notch;
-        deflt[7] = peak;
-        deflt[8] = ap;
-        deflt[9] = ubp;
-        deflt[10] = lp;
-
-        for (j = 0; j < 10; j++)
-        {
-            interp[j] = deflt[self->order[j]];
-        }
-        interp[10] = interp[0];
-
-        type = tp[i];
-
-        if (type < 0.0)
-            type = 0.0;
-        else if (type >= 10.0)
-            type = 10.0;
-
-        ipart = (int)type;
-        fpart = type - ipart;
-        if (type >= 10.0)
-            self->data[i] = interp[0];
-        else
-            self->data[i] = interp[ipart] + (interp[ipart + 1] - interp[ipart]) * fpart;
-    }
-}
-
-static void SVF2_postprocessing_ii(SVF2 *self) { POST_PROCESSING_II };
-static void SVF2_postprocessing_ai(SVF2 *self) { POST_PROCESSING_AI };
-static void SVF2_postprocessing_ia(SVF2 *self) { POST_PROCESSING_IA };
-static void SVF2_postprocessing_aa(SVF2 *self) { POST_PROCESSING_AA };
-static void SVF2_postprocessing_ireva(SVF2 *self) { POST_PROCESSING_IREVA };
-static void SVF2_postprocessing_areva(SVF2 *self) { POST_PROCESSING_AREVA };
-static void SVF2_postprocessing_revai(SVF2 *self) { POST_PROCESSING_REVAI };
-static void SVF2_postprocessing_revaa(SVF2 *self) { POST_PROCESSING_REVAA };
-static void SVF2_postprocessing_revareva(SVF2 *self) { POST_PROCESSING_REVAREVA };
-
-static void
-SVF2_setProcMode(SVF2 *self)
-{
-    int procmode, muladdmode;
-    procmode = self->modebuffer[2] + self->modebuffer[5] * 10;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
-
-    switch (procmode)
-    {
-        case 0:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(SVF2_filters_ii);
-            break;
-
-        case 1:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(SVF2_filters_ai);
-            break;
-
-        case 10:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(SVF2_filters_ia);
-            break;
-
-        case 11:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(SVF2_filters_aa);
-            break;
-    }
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(SVF2_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(SVF2_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(SVF2_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(SVF2_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(SVF2_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(SVF2_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(SVF2_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(SVF2_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(SVF2_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-SVF2_compute_next_data_frame(SVF2 *self)
-{
-    (*self->proc_func_ptr)(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-SVF2_traverse(SVF2 *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->input);
-    Py_VISIT(self->freq);
-    Py_VISIT(self->shelf);
-    Py_VISIT(self->q);
-    Py_VISIT(self->type);
     return 0;
 }
 
-static int
-SVF2_clear(SVF2 *self)
+static int SVF2_clear(SVF2 *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->input);
-    Py_CLEAR(self->freq);
-    Py_CLEAR(self->shelf);
-    Py_CLEAR(self->q);
-    Py_CLEAR(self->type);
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_svf2_destroy(&self->dsp);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Asig_ClearParameter(&self->input);
+    Asig_ClearParameter(&self->freq);
+    Asig_ClearParameter(&self->shelf);
+    Asig_ClearParameter(&self->q);
+    Asig_ClearParameter(&self->type);
+    Py_CLEAR(self->server);
+
     return 0;
 }
 
-static void
-SVF2_dealloc(SVF2* self)
+static void SVF2_dealloc(SVF2 *self)
 {
-    pyo_DEALLOC
+    pyo_GC_UNTRACK(self);
     SVF2_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-SVF2_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject *SVF2_getServer(SVF2 *self)
 {
-    int i;
-    PyObject *inputtmp, *input_streamtmp, *freqtmp = NULL, *shelftmp = NULL, *qtmp = NULL, *typetmp = NULL, *multmp = NULL, *addtmp = NULL;
-    SVF2 *self;
-    self = (SVF2 *)type->tp_alloc(type, 0);
-    if (self == NULL)
-        return NULL;
-
-    self->freq = PyFloat_FromDouble(1000);
-    self->shelf = PyFloat_FromDouble(-3.0);
-    self->q = PyFloat_FromDouble(1);
-    self->type = PyFloat_FromDouble(0);
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
-    self->modebuffer[2] = 0;
-    self->modebuffer[3] = 0;
-    self->modebuffer[4] = 0;
-    self->modebuffer[5] = 0;
-    self->y1 = self->y2 = 0.0;
-    self->g = self->r = 0.0;
-    self->k = 0.0;
-    self->last_freq = self->last_q = self->last_shelf = -1.0;
-
-    for (i = 0; i < 10; i++)
-    {
-        self->order[i] = i;
-    }
-
-    INIT_OBJECT_COMMON
-
-    self->oneOverSr = 1.0 / (MYFLT)self->sr;
-
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(SVF2_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(SVF2_setProcMode);
-
-    static char *kwlist[] = {"input", "freq", "q", "shelf", "type", "mul", "add", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "O|OOOOOO", kwlist, &inputtmp, &freqtmp, &qtmp, &shelftmp, &typetmp, &multmp, &addtmp)) {
-        Py_DECREF(self);
-        return NULL;
-    }
-
-    INIT_INPUT_STREAM
-
-    if (freqtmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFreq", freqtmp);
-    }
-
-    if (qtmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setQ", qtmp);
-    }
-
-    if (shelftmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setShelf", shelftmp);
-    }
-
-    if (typetmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setType", typetmp);
-    }
-
-    if (multmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
-    }
-
-    if (addtmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
-    }
-
-    PYO_ADD_STREAM_OR_RETURN_NULL(self);
-
-    (*self->mode_func_ptr)(self);
-
-    return (PyObject *)self;
+    GET_SERVER
 }
 
-static PyObject * SVF2_getServer(SVF2* self) { GET_SERVER };
-static PyObject * SVF2_getStream(SVF2* self) { GET_STREAM };
-static PyObject * SVF2_setMul(SVF2 *self, PyObject *arg) { SET_MUL };
-static PyObject * SVF2_setAdd(SVF2 *self, PyObject *arg) { SET_ADD };
-static PyObject * SVF2_setSub(SVF2 *self, PyObject *arg) { SET_SUB };
-static PyObject * SVF2_setDiv(SVF2 *self, PyObject *arg) { SET_DIV };
-
-static PyObject * SVF2_play(SVF2 *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * SVF2_out(SVF2 *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * SVF2_stop(SVF2 *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * SVF2_multiply(SVF2 *self, PyObject *arg) { MULTIPLY };
-static PyObject * SVF2_inplace_multiply(SVF2 *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * SVF2_add(SVF2 *self, PyObject *arg) { ADD };
-static PyObject * SVF2_inplace_add(SVF2 *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * SVF2_sub(SVF2 *self, PyObject *arg) { SUB };
-static PyObject * SVF2_inplace_sub(SVF2 *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * SVF2_div(SVF2 *self, PyObject *arg) { DIV };
-static PyObject * SVF2_inplace_div(SVF2 *self, PyObject *arg) { INPLACE_DIV };
-
-static PyObject * SVF2_setFreq(SVF2 *self, PyObject *arg) { SET_PARAM(self->freq, self->freq_stream, 2); }
-static PyObject * SVF2_setQ(SVF2 *self, PyObject *arg) { SET_PARAM(self->q, self->q_stream, 3); }
-static PyObject * SVF2_setShelf(SVF2 *self, PyObject *arg) { SET_PARAM(self->shelf, self->shelf_stream, 4); }
-static PyObject * SVF2_setType(SVF2 *self, PyObject *arg) {SET_PARAM(self->type, self->type_stream, 5); }
-
-static PyObject *
-SVF2_setOrder(SVF2 *self, PyObject *arg)
+static PyObject *SVF2_getStream(SVF2 *self)
 {
-    int i, order[10];
-    Py_ssize_t size;
-    long value;
+    GET_STREAM
+}
 
-    if (PyList_Check(arg))
+static PyObject *SVF2_play(SVF2 *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 0);
+}
+
+static PyObject *SVF2_stop(SVF2 *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Stop(&self->dsp.base, args, kwds);
+}
+
+static PyObject *SVF2_setMul(SVF2 *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *SVF2_setAdd(SVF2 *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *SVF2_setDiv(SVF2 *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *SVF2_setSub(SVF2 *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *SVF2_multiply(SVF2 *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject *SVF2_add(SVF2 *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject *SVF2_sub(SVF2 *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject *SVF2_div(SVF2 *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject *SVF2_inplace_multiply(SVF2 *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject *SVF2_inplace_add(SVF2 *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject *SVF2_inplace_sub(SVF2 *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject *SVF2_inplace_div(SVF2 *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject *SVF2_get_mul(SVF2 *self, void *closure)
+{
+    (void)closure;
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int SVF2_set_mul(SVF2 *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
     {
-        size = PyList_Size(arg);
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
 
-        if (size > 10)
-            size = 10;
+    PyObject *result = SVF2_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
 
-        for (i = 0; i < size; i++)
-        {
-            value = PyLong_AsLong(PyList_GetItem(arg, i));
-            if (PyErr_Occurred())
-                return NULL;
+    Py_DECREF(result);
+    return 0;
+}
 
-            if (value < 0 || value > 9)
-            {
-                PyErr_SetString(PyExc_ValueError, "SVF2 order entries must be between 0 and 9.");
-                return NULL;
-            }
+static PyObject *SVF2_get_add(SVF2 *self, void *closure)
+{
+    (void)closure;
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
 
-            order[i] = (int)value;
-        }
+static int SVF2_set_add(SVF2 *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
 
-        for (i = 0; i < size; i++)
-            self->order[i] = order[i];
+    PyObject *result = SVF2_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
 
-        if (size < 10)
-            self->order[size] = self->order[0];
+    Py_DECREF(result);
+    return 0;
+}
+
+static PyObject *SVF2_out(SVF2 *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 1);
+}
+
+static void SVF2_apply_freq(void *object, double value, const asig_stream *source)
+{
+    filter_error(asig_svf2_set_freq(object, value, source));
+}
+
+static PyObject *SVF2_setFreq(SVF2 *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->freq, SVF2_apply_freq, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *SVF2_get_freq(SVF2 *self, void *closure)
+{
+    return Asig_GetParameter(&self->freq, self->dsp.freq);
+}
+
+static int SVF2_set_freq(SVF2 *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete freq.");
+
+        return -1;
+    }
+
+    PyObject *result = SVF2_setFreq(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void SVF2_apply_shelf(void *object, double value, const asig_stream *source)
+{
+    filter_error(asig_svf2_set_shelf(object, value, source));
+}
+
+static PyObject *SVF2_setShelf(SVF2 *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->shelf, SVF2_apply_shelf, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *SVF2_get_shelf(SVF2 *self, void *closure)
+{
+    return Asig_GetParameter(&self->shelf, self->dsp.shelf);
+}
+
+static int SVF2_set_shelf(SVF2 *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete shelf.");
+
+        return -1;
+    }
+
+    PyObject *result = SVF2_setShelf(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void SVF2_apply_q(void *object, double value, const asig_stream *source)
+{
+    filter_error(asig_svf2_set_q(object, value, source));
+}
+
+static PyObject *SVF2_setQ(SVF2 *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->q, SVF2_apply_q, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *SVF2_get_q(SVF2 *self, void *closure)
+{
+    return Asig_GetParameter(&self->q, self->dsp.q);
+}
+
+static int SVF2_set_q(SVF2 *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete q.");
+
+        return -1;
+    }
+
+    PyObject *result = SVF2_setQ(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void SVF2_apply_type(void *object, double value, const asig_stream *source)
+{
+    filter_error(asig_svf2_set_type(object, value, source));
+}
+
+static PyObject *SVF2_setType(SVF2 *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->type, SVF2_apply_type, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *SVF2_get_type(SVF2 *self, void *closure)
+{
+    return Asig_GetParameter(&self->type, self->dsp.type);
+}
+
+static int SVF2_set_type(SVF2 *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete type.");
+
+        return -1;
+    }
+
+    PyObject *result = SVF2_setType(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *SVF2_get_input(SVF2 *self, void *closure)
+{
+    return Py_NewRef(self->input.object);
+}
+
+static int SVF2_set_input(SVF2 *self, PyObject *value, void *closure)
+{
+    AsigParameter replacement = {0};
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete input.");
+
+        return -1;
+    }
+
+    if (filter_input(&replacement, value, self->dsp.base.bufsize) < 0)
+    {
+        return -1;
+    }
+
+    if (filter_error(asig_svf2_set_input(&self->dsp, replacement.stream->core)) < 0)
+    {
+        Asig_ClearParameter(&replacement);
+
+        return -1;
+    }
+
+    Asig_ClearParameter(&self->input);
+    self->input = replacement;
+
+    return 0;
+}
+
+static PyObject *SVF2_setInput(SVF2 *self, PyObject *arg)
+{
+    if (SVF2_set_input(self, arg, NULL) < 0)
+    {
+        return NULL;
     }
 
     Py_RETURN_NONE;
 }
 
-static PyMemberDef SVF2_members[] =
+static PyObject *SVF2_setOrder(SVF2 *self, PyObject *arg)
 {
-    {"server", T_OBJECT_EX, offsetof(SVF2, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(SVF2, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(SVF2, input), 0, "Input sound object."},
-    {"freq", T_OBJECT_EX, offsetof(SVF2, freq), 0, "Cutoff frequency in cycle per second."},
-    {"q", T_OBJECT_EX, offsetof(SVF2, q), 0, "Q factor."},
-    {"type", T_OBJECT_EX, offsetof(SVF2, type), 0, "Filter type."},
-    {"mul", T_OBJECT_EX, offsetof(SVF2, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(SVF2, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
+    if (!PyList_Check(arg))
+    {
+        PyErr_SetString(PyExc_TypeError, "Order must be a list of response indices.");
+
+        return NULL;
+    }
+
+    Py_ssize_t count = PyList_GET_SIZE(arg);
+    if (count > 10)
+    {
+        count = 10;
+    }
+
+    int order[10];
+    for (Py_ssize_t i = 0; i < count; i++)
+    {
+        if (filter_int(PyList_GET_ITEM(arg, i), &order[i]) < 0)
+        {
+            return NULL;
+        }
+    }
+
+    if (filter_error(asig_svf2_set_order(&self->dsp, order, (size_t)count)) < 0)
+    {
+        return NULL;
+    }
+
+    Py_RETURN_NONE;
+}
+
+static PyObject *SVF2_new(PyTypeObject *subtype, PyObject *args, PyObject *kwds)
+{
+    PyObject *input = NULL;
+    PyObject *freq = NULL;
+    PyObject *q = NULL;
+    PyObject *shelf = NULL;
+    PyObject *type = NULL;
+    PyObject *mul = NULL;
+    PyObject *add = NULL;
+
+    /* Public constructor keyword order. */
+    static char *keywords[] = {"input", "freq", "q", "shelf", "type", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(
+        args,
+        kwds,
+        "O|OOOOOO",
+        keywords,
+        &input,
+        &freq,
+        &q,
+        &shelf,
+        &type,
+        &mul,
+        &add
+    ))
+    {
+        return NULL;
+    }
+
+    SVF2 *self = (SVF2 *)subtype->tp_alloc(subtype, 0);
+    if (!self)
+    {
+        return NULL;
+    }
+
+    INIT_OBJECT_COMMON_DSP
+    asig_server *server = &((Server *)self->server)->dsp;
+    int frames = asig_server_get_buffer_size(server);
+    if (filter_input(&self->input, input, frames) < 0)
+    {
+        Py_DECREF(self);
+
+        return NULL;
+    }
+
+    asig_status status = asig_svf2_init_from_server(
+        &self->dsp,
+        server,
+        self->input.stream->core,
+        NULL
+    );
+    if (filter_error(status) < 0)
+    {
+        Py_DECREF(self);
+
+        return NULL;
+    }
+
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(SVF2_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    if (freq)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFreq", freq);
+    }
+
+    if (shelf)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setShelf", shelf);
+    }
+
+    if (q)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setQ", q);
+    }
+
+    if (type)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setType", type);
+    }
+
+    if (mul)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", mul);
+    }
+
+    if (add)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", add);
+    }
+
+    PYO_ADD_STREAM_OR_RETURN_NULL(self);
+
+    return (PyObject *)self;
+}
+
+/* Native-backed properties and immutable binding identities for SVF2. */
+static PyGetSetDef SVF2_getset[] = {
+    {"input", (getter)SVF2_get_input, (setter)SVF2_set_input, NULL, NULL},
+    {"freq", (getter)SVF2_get_freq, (setter)SVF2_set_freq, NULL, NULL},
+    {"shelf", (getter)SVF2_get_shelf, (setter)SVF2_set_shelf, NULL, NULL},
+    {"q", (getter)SVF2_get_q, (setter)SVF2_set_q, NULL, NULL},
+    {"type", (getter)SVF2_get_type, (setter)SVF2_set_type, NULL, NULL},
+    {"mul", (getter)SVF2_get_mul, (setter)SVF2_set_mul, NULL, NULL},
+    {"add", (getter)SVF2_get_add, (setter)SVF2_set_add, NULL, NULL},
+    {NULL}
 };
 
-static PyMethodDef SVF2_methods[] =
-{
-    {"getServer", (PyCFunction)SVF2_getServer, METH_NOARGS, "Returns server object."},
-    {"_getStream", (PyCFunction)SVF2_getStream, METH_NOARGS, "Returns stream object."},
-    {"play", (PyCFunction)SVF2_play, METH_VARARGS | METH_KEYWORDS, "Starts computing without sending sound to soundcard."},
-    {"out", (PyCFunction)SVF2_out, METH_VARARGS | METH_KEYWORDS, "Starts computing and sends sound to soundcard channel speficied by argument."},
-    {"stop", (PyCFunction)SVF2_stop, METH_VARARGS | METH_KEYWORDS, "Stops computing."},
-    {"setFreq", (PyCFunction)SVF2_setFreq, METH_O, "Sets filter cutoff frequency in cycle per second."},
-    {"setQ", (PyCFunction)SVF2_setQ, METH_O, "Sets filter Q factor."},
-    {"setShelf", (PyCFunction)SVF2_setShelf, METH_O, "Sets filter shelving gain."},
-    {"setType", (PyCFunction)SVF2_setType, METH_O, "Sets filter type factor."},
-    {"setOrder", (PyCFunction)SVF2_setOrder, METH_O, "Sets filter type ordering."},
-    {"setMul", (PyCFunction)SVF2_setMul, METH_O, "Sets mul factor."},
-    {"setAdd", (PyCFunction)SVF2_setAdd, METH_O, "Sets add factor."},
-    {"setSub", (PyCFunction)SVF2_setSub, METH_O, "Sets inverse add factor."},
-    {"setDiv", (PyCFunction)SVF2_setDiv, METH_O, "Sets inverse mul factor."},
-    {NULL}  /* Sentinel */
+/* Read-only server and stream references for SVF2. */
+static PyMemberDef SVF2_members[] = {
+    {"server", T_OBJECT_EX, offsetof(SVF2, server), READONLY, "Server."},
+    {"stream", T_OBJECT_EX, offsetof(SVF2, stream), READONLY, "Stream."},
+    {NULL}
 };
 
+/* Public adapter methods for SVF2. */
+static PyMethodDef SVF2_methods[] = {
+    {"getServer", (PyCFunction)SVF2_getServer, METH_NOARGS, "getServer."},
+    {"_getStream", (PyCFunction)SVF2_getStream, METH_NOARGS, "_getStream."},
+    {"play", (PyCFunction)SVF2_play, METH_VARARGS | METH_KEYWORDS, "play."},
+    {"stop", (PyCFunction)SVF2_stop, METH_VARARGS | METH_KEYWORDS, "stop."},
+    {"out", (PyCFunction)SVF2_out, METH_VARARGS | METH_KEYWORDS, "out."},
+    {"setMul", (PyCFunction)SVF2_setMul, METH_O, "setMul."},
+    {"setAdd", (PyCFunction)SVF2_setAdd, METH_O, "setAdd."},
+    {"setDiv", (PyCFunction)SVF2_setDiv, METH_O, "setDiv."},
+    {"setSub", (PyCFunction)SVF2_setSub, METH_O, "setSub."},
+    {"setInput", (PyCFunction)SVF2_setInput, METH_O, "setInput."},
+    {"setFreq", (PyCFunction)SVF2_setFreq, METH_O, "setFreq."},
+    {"setShelf", (PyCFunction)SVF2_setShelf, METH_O, "setShelf."},
+    {"setQ", (PyCFunction)SVF2_setQ, METH_O, "setQ."},
+    {"setType", (PyCFunction)SVF2_setType, METH_O, "setType."},
+    {"setOrder", (PyCFunction)SVF2_setOrder, METH_O, "setOrder."},
+    {NULL}
+};
+
+/* Python heap type slots for SVF2. */
 static PyType_Slot SVF2Type_slots[] = {
-    {Py_tp_dealloc, SVF2_dealloc},
     {Py_tp_doc, "SVF2 objects. Generates a state variable filter."},
+    {Py_tp_dealloc, SVF2_dealloc},
     {Py_tp_traverse, SVF2_traverse},
     {Py_tp_clear, SVF2_clear},
     {Py_tp_methods, SVF2_methods},
     {Py_tp_members, SVF2_members},
+    {Py_tp_getset, SVF2_getset},
+    {Py_tp_new, SVF2_new},
+    {Py_nb_multiply, SVF2_multiply},
     {Py_nb_add, SVF2_add},
     {Py_nb_subtract, SVF2_sub},
-    {Py_nb_multiply, SVF2_multiply},
     {Py_nb_true_divide, SVF2_div},
+    {Py_nb_inplace_multiply, SVF2_inplace_multiply},
     {Py_nb_inplace_add, SVF2_inplace_add},
     {Py_nb_inplace_subtract, SVF2_inplace_sub},
-    {Py_nb_inplace_multiply, SVF2_inplace_multiply},
     {Py_nb_inplace_true_divide, SVF2_inplace_div},
-    {Py_tp_new, SVF2_new},
     {0, NULL}
 };
 
-static PyType_Spec SVF2Type_spec =
-{
-    "_pyo.SVF2_base",
-    sizeof(SVF2),
-    0,
-    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
-    SVF2Type_slots
+/* Python heap type specification for SVF2. */
+static PyType_Spec SVF2Type_spec = {
+    "_pyo.SVF2_base", sizeof(SVF2), 0,
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC, SVF2Type_slots
 };
 
-PyTypeObject *
-PyoCreateSVF2Type(PyObject *module)
+PyTypeObject *PyoCreateSVF2Type(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &SVF2Type_spec, NULL);
 }
 
+/* Python source owners and concrete native Average state. */
 typedef struct
 {
-    pyo_audio_HEAD
-    PyObject *input;
-    Stream *input_stream;
-    int size;
-    int halfSize;
-    int in_count;
-    int init;
-    double currentValue;
-    double oneOnSize;
-    int modebuffer[2];
-    MYFLT *buffer; // samples memory
+    asig_audio_HEAD
+    AsigParameter input;
+    asig_average dsp;
 } Average;
 
-static void
-Average_process_i(Average *self)
+static void Average_compute(Average *self)
 {
-    int i;
-
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-
-    if (self->init)
-    {
-        for (i = 0; i < self->bufsize; i++)
-        {
-            if (self->init)
-            {
-                self->buffer[self->in_count] = in[i];
-                self->currentValue += (double)in[i];
-                self->in_count++;
-
-                if (self->in_count < self->halfSize)
-                    self->data[i] = 0.0;
-                else
-                    self->data[i] = (MYFLT)(self->currentValue * self->oneOnSize);
-
-                if (self->in_count >= self->size)
-                {
-                    self->in_count = 0;
-                    self->init = 0;
-                }
-            }
-            else
-            {
-                self->buffer[self->in_count] = in[i];
-                self->currentValue += (double)in[i];
-                self->in_count++;
-
-                if (self->in_count >= self->size)
-                    self->in_count = 0;
-
-                self->currentValue -= (double)self->buffer[self->in_count];
-                self->data[i] = (MYFLT)(self->currentValue * self->oneOnSize);
-            }
-        }
-    }
-    else
-    {
-        for (i = 0; i < self->bufsize; i++)
-        {
-            self->buffer[self->in_count] = in[i];
-            self->currentValue += (double)in[i];
-            self->in_count++;
-
-            if (self->in_count >= self->size)
-                self->in_count = 0;
-
-            self->currentValue -= (double)self->buffer[self->in_count];
-            self->data[i] = (MYFLT)(self->currentValue * self->oneOnSize);
-        }
-    }
+    asig_average_process(&self->dsp);
 }
 
-static void Average_postprocessing_ii(Average *self) { POST_PROCESSING_II };
-static void Average_postprocessing_ai(Average *self) { POST_PROCESSING_AI };
-static void Average_postprocessing_ia(Average *self) { POST_PROCESSING_IA };
-static void Average_postprocessing_aa(Average *self) { POST_PROCESSING_AA };
-static void Average_postprocessing_ireva(Average *self) { POST_PROCESSING_IREVA };
-static void Average_postprocessing_areva(Average *self) { POST_PROCESSING_AREVA };
-static void Average_postprocessing_revai(Average *self) { POST_PROCESSING_REVAI };
-static void Average_postprocessing_revaa(Average *self) { POST_PROCESSING_REVAA };
-static void Average_postprocessing_revareva(Average *self) { POST_PROCESSING_REVAREVA };
-
-static void
-Average_setProcMode(Average *self)
+static int Average_traverse(Average *self, visitproc visit, void *arg)
 {
-    int muladdmode;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
+    Py_VISIT(self->input.object);
+    Py_VISIT(self->input.stream);
 
-    self->proc_func_ptr = PYO_AUDIO_CALLBACK(Average_process_i);
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Average_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Average_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Average_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Average_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Average_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Average_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Average_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Average_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Average_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-Average_compute_next_data_frame(Average *self)
-{
-    (*self->proc_func_ptr)(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-Average_traverse(Average *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->input);
     return 0;
 }
 
-static int
-Average_clear(Average *self)
+static int Average_clear(Average *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->input);
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_average_destroy(&self->dsp);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Asig_ClearParameter(&self->input);
+    Py_CLEAR(self->server);
+
     return 0;
 }
 
-static void
-Average_dealloc(Average* self)
+static void Average_dealloc(Average *self)
 {
-    pyo_DEALLOC
-    PyMem_RawFree(self->buffer);
+    pyo_GC_UNTRACK(self);
     Average_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-Average_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject *Average_getServer(Average *self)
 {
-    int i;
-    PyObject *inputtmp, *input_streamtmp, *multmp = NULL, *addtmp = NULL;
-    Average *self;
-    self = (Average *)type->tp_alloc(type, 0);
-    if (self == NULL)
-        return NULL;
-
-    self->size = 10;
-    self->init = 1;
-    self->in_count = 0;
-    self->currentValue = 0.0;
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
-
-    INIT_OBJECT_COMMON
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Average_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(Average_setProcMode);
-
-    static char *kwlist[] = {"input", "size", "mul", "add", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "O|iOO", kwlist, &inputtmp, &self->size, &multmp, &addtmp)) {
-        Py_DECREF(self);
-        return NULL;
-    }
-
-    INIT_INPUT_STREAM
-
-    if (multmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
-    }
-
-    if (addtmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
-    }
-
-    PYO_ADD_STREAM_OR_RETURN_NULL(self);
-
-    self->halfSize = (int)(self->size / 2);
-    self->oneOnSize = 1.0 / (double)self->size;
-
-    self->buffer = (MYFLT *)PyMem_RawRealloc(self->buffer, (self->size) * sizeof(MYFLT));
-
-    for (i = 0; i < (self->size); i++)
-    {
-        self->buffer[i] = 0.;
-    }
-
-    (*self->mode_func_ptr)(self);
-
-    return (PyObject *)self;
+    GET_SERVER
 }
 
-static PyObject * Average_getServer(Average* self) { GET_SERVER };
-static PyObject * Average_getStream(Average* self) { GET_STREAM };
-static PyObject * Average_setMul(Average *self, PyObject *arg) { SET_MUL };
-static PyObject * Average_setAdd(Average *self, PyObject *arg) { SET_ADD };
-static PyObject * Average_setSub(Average *self, PyObject *arg) { SET_SUB };
-static PyObject * Average_setDiv(Average *self, PyObject *arg) { SET_DIV };
-
-static PyObject * Average_play(Average *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * Average_out(Average *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * Average_stop(Average *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * Average_multiply(Average *self, PyObject *arg) { MULTIPLY };
-static PyObject * Average_inplace_multiply(Average *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * Average_add(Average *self, PyObject *arg) { ADD };
-static PyObject * Average_inplace_add(Average *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * Average_sub(Average *self, PyObject *arg) { SUB };
-static PyObject * Average_inplace_sub(Average *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * Average_div(Average *self, PyObject *arg) { DIV };
-static PyObject * Average_inplace_div(Average *self, PyObject *arg) { INPLACE_DIV };
-
-static PyObject *
-Average_setSize(Average *self, PyObject *arg)
+static PyObject *Average_getStream(Average *self)
 {
-    int i;
+    GET_STREAM
+}
 
-    ASSERT_ARG_NOT_NULL
+static PyObject *Average_play(Average *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 0);
+}
 
-    if (PyLong_Check(arg))
+static PyObject *Average_stop(Average *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Stop(&self->dsp.base, args, kwds);
+}
+
+static PyObject *Average_setMul(Average *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *Average_setAdd(Average *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *Average_setDiv(Average *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *Average_setSub(Average *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *Average_multiply(Average *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject *Average_add(Average *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject *Average_sub(Average *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject *Average_div(Average *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject *Average_inplace_multiply(Average *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject *Average_inplace_add(Average *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject *Average_inplace_sub(Average *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject *Average_inplace_div(Average *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject *Average_get_mul(Average *self, void *closure)
+{
+    (void)closure;
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int Average_set_mul(Average *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
     {
-        self->size = PyLong_AsLong(arg);
-        self->halfSize = (int)(self->size / 2);
-        self->oneOnSize = 1.0 / (double)self->size;
-        self->init = 1;
-        self->in_count = 0;
-        self->currentValue = 0.0;
-        self->buffer = (MYFLT *)PyMem_RawRealloc(self->buffer, (self->size) * sizeof(MYFLT));
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
 
-        for (i = 0; i < (self->size); i++)
-        {
-            self->buffer[i] = 0.;
-        }
+    PyObject *result = Average_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+    return 0;
+}
+
+static PyObject *Average_get_add(Average *self, void *closure)
+{
+    (void)closure;
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int Average_set_add(Average *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = Average_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+    return 0;
+}
+
+static PyObject *Average_out(Average *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 1);
+}
+
+static PyObject *Average_get_input(Average *self, void *closure)
+{
+    return Py_NewRef(self->input.object);
+}
+
+static int Average_set_input(Average *self, PyObject *value, void *closure)
+{
+    AsigParameter replacement = {0};
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete input.");
+
+        return -1;
+    }
+
+    if (filter_input(&replacement, value, self->dsp.base.bufsize) < 0)
+    {
+        return -1;
+    }
+
+    if (filter_error(asig_average_set_input(&self->dsp, replacement.stream->core)) < 0)
+    {
+        Asig_ClearParameter(&replacement);
+
+        return -1;
+    }
+
+    Asig_ClearParameter(&self->input);
+    self->input = replacement;
+
+    return 0;
+}
+
+static PyObject *Average_setInput(Average *self, PyObject *arg)
+{
+    if (Average_set_input(self, arg, NULL) < 0)
+    {
+        return NULL;
     }
 
     Py_RETURN_NONE;
 }
 
-static PyMemberDef Average_members[] =
+static PyObject *Average_setSize(Average *self, PyObject *arg)
 {
-    {"server", T_OBJECT_EX, offsetof(Average, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(Average, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(Average, input), 0, "Input sound object."},
-    {"mul", T_OBJECT_EX, offsetof(Average, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(Average, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
+    int value;
+    if (filter_int(arg, &value) < 0 || filter_error(asig_average_set_size(&self->dsp, value)) < 0)
+    {
+        return NULL;
+    }
+
+    Py_RETURN_NONE;
+}
+
+static PyObject *Average_new(PyTypeObject *subtype, PyObject *args, PyObject *kwds)
+{
+    PyObject *input = NULL;
+    PyObject *mul = NULL;
+    PyObject *add = NULL;
+    int size = 10;
+
+    /* Public constructor keyword order. */
+    static char *keywords[] = {"input", "size", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(
+        args,
+        kwds,
+        "O|iOO",
+        keywords,
+        &input,
+        &size,
+        &mul,
+        &add
+    ))
+    {
+        return NULL;
+    }
+
+    Average *self = (Average *)subtype->tp_alloc(subtype, 0);
+    if (!self)
+    {
+        return NULL;
+    }
+
+    INIT_OBJECT_COMMON_DSP
+    asig_server *server = &((Server *)self->server)->dsp;
+    int frames = asig_server_get_buffer_size(server);
+    if (filter_input(&self->input, input, frames) < 0)
+    {
+        Py_DECREF(self);
+
+        return NULL;
+    }
+
+    asig_status status = asig_average_init_from_server(
+        &self->dsp,
+        server,
+        self->input.stream->core,
+        size,
+        NULL
+    );
+    if (filter_error(status) < 0)
+    {
+        Py_DECREF(self);
+
+        return NULL;
+    }
+
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Average_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    if (mul)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", mul);
+    }
+
+    if (add)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", add);
+    }
+
+    PYO_ADD_STREAM_OR_RETURN_NULL(self);
+
+    return (PyObject *)self;
+}
+
+/* Native-backed properties and immutable binding identities for Average. */
+static PyGetSetDef Average_getset[] = {
+    {"input", (getter)Average_get_input, (setter)Average_set_input, NULL, NULL},
+    {"mul", (getter)Average_get_mul, (setter)Average_set_mul, NULL, NULL},
+    {"add", (getter)Average_get_add, (setter)Average_set_add, NULL, NULL},
+    {NULL}
 };
 
-static PyMethodDef Average_methods[] =
-{
-    {"getServer", (PyCFunction)Average_getServer, METH_NOARGS, "Returns server object."},
-    {"_getStream", (PyCFunction)Average_getStream, METH_NOARGS, "Returns stream object."},
-    {"play", (PyCFunction)Average_play, METH_VARARGS | METH_KEYWORDS, "Starts computing without sending sound to soundcard."},
-    {"out", (PyCFunction)Average_out, METH_VARARGS | METH_KEYWORDS, "Starts computing and sends sound to soundcard channel speficied by argument."},
-    {"stop", (PyCFunction)Average_stop, METH_VARARGS | METH_KEYWORDS, "Stops computing."},
-    {"setSize", (PyCFunction)Average_setSize, METH_O, "Sets filter kernel size."},
-    {"setMul", (PyCFunction)Average_setMul, METH_O, "Sets oscillator mul factor."},
-    {"setAdd", (PyCFunction)Average_setAdd, METH_O, "Sets oscillator add factor."},
-    {"setSub", (PyCFunction)Average_setSub, METH_O, "Sets inverse add factor."},
-    {"setDiv", (PyCFunction)Average_setDiv, METH_O, "Sets inverse mul factor."},
-    {NULL}  /* Sentinel */
+/* Read-only server and stream references for Average. */
+static PyMemberDef Average_members[] = {
+    {"server", T_OBJECT_EX, offsetof(Average, server), READONLY, "Server."},
+    {"stream", T_OBJECT_EX, offsetof(Average, stream), READONLY, "Stream."},
+    {NULL}
 };
 
+/* Public adapter methods for Average. */
+static PyMethodDef Average_methods[] = {
+    {"getServer", (PyCFunction)Average_getServer, METH_NOARGS, "getServer."},
+    {"_getStream", (PyCFunction)Average_getStream, METH_NOARGS, "_getStream."},
+    {"play", (PyCFunction)Average_play, METH_VARARGS | METH_KEYWORDS, "play."},
+    {"stop", (PyCFunction)Average_stop, METH_VARARGS | METH_KEYWORDS, "stop."},
+    {"out", (PyCFunction)Average_out, METH_VARARGS | METH_KEYWORDS, "out."},
+    {"setMul", (PyCFunction)Average_setMul, METH_O, "setMul."},
+    {"setAdd", (PyCFunction)Average_setAdd, METH_O, "setAdd."},
+    {"setDiv", (PyCFunction)Average_setDiv, METH_O, "setDiv."},
+    {"setSub", (PyCFunction)Average_setSub, METH_O, "setSub."},
+    {"setInput", (PyCFunction)Average_setInput, METH_O, "setInput."},
+    {"setSize", (PyCFunction)Average_setSize, METH_O, "setSize."},
+    {NULL}
+};
+
+/* Python heap type slots for Average. */
 static PyType_Slot AverageType_slots[] = {
-    {Py_tp_dealloc, Average_dealloc},
     {Py_tp_doc, "Average objects. Moving average filter."},
+    {Py_tp_dealloc, Average_dealloc},
     {Py_tp_traverse, Average_traverse},
     {Py_tp_clear, Average_clear},
     {Py_tp_methods, Average_methods},
     {Py_tp_members, Average_members},
+    {Py_tp_getset, Average_getset},
+    {Py_tp_new, Average_new},
+    {Py_nb_multiply, Average_multiply},
     {Py_nb_add, Average_add},
     {Py_nb_subtract, Average_sub},
-    {Py_nb_multiply, Average_multiply},
     {Py_nb_true_divide, Average_div},
+    {Py_nb_inplace_multiply, Average_inplace_multiply},
     {Py_nb_inplace_add, Average_inplace_add},
     {Py_nb_inplace_subtract, Average_inplace_sub},
-    {Py_nb_inplace_multiply, Average_inplace_multiply},
     {Py_nb_inplace_true_divide, Average_inplace_div},
-    {Py_tp_new, Average_new},
     {0, NULL}
 };
 
-static PyType_Spec AverageType_spec =
-{
-    "_pyo.Average_base",
-    sizeof(Average),
-    0,
-    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
-    AverageType_slots
+/* Python heap type specification for Average. */
+static PyType_Spec AverageType_spec = {
+    "_pyo.Average_base", sizeof(Average), 0,
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC, AverageType_slots
 };
 
-PyTypeObject *
-PyoCreateAverageType(PyObject *module)
+PyTypeObject *PyoCreateAverageType(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &AverageType_spec, NULL);
 }
 
+/* Python source owners and concrete native Reson state. */
 typedef struct
 {
-    pyo_audio_HEAD
-    PyObject *input;
-    Stream *input_stream;
-    PyObject *freq;
-    Stream *freq_stream;
-    PyObject *q;
-    Stream *q_stream;
-    int modebuffer[4]; // need at least 2 slots for mul & add
-    MYFLT nyquist;
-    MYFLT last_freq;
-    MYFLT last_q;
-    MYFLT twopiOverSr;
-    // sample memories
-    MYFLT x1;
-    MYFLT x2;
-    MYFLT y1;
-    MYFLT y2;
-    // coefficients
-    MYFLT b1;
-    MYFLT b2;
-    MYFLT a;
+    asig_audio_HEAD
+    AsigParameter input;
+    AsigParameter freq;
+    AsigParameter q;
+    asig_reson dsp;
 } Reson;
 
-static void
-Reson_compute_coeffs(Reson *self, MYFLT freq, MYFLT q)
+static void Reson_compute(Reson *self)
 {
-    MYFLT bw;
-
-    if (freq < 0.1)
-        freq = 0.1;
-    else if (freq > self->nyquist)
-        freq = self->nyquist;
-
-    if (q < 0.1)
-        q = 0.1;
-
-    bw = freq / q;
-
-    self->b2 = MYEXP(-self->twopiOverSr * bw);
-    self->b1 = (-4.0 * self->b2) / (1.0 + self->b2) * MYCOS(freq * self->twopiOverSr);
-    self->a = 1.0 - MYSQRT(self->b2);
+    asig_reson_process(&self->dsp);
 }
 
-static void
-Reson_filters_ii(Reson *self)
+static int Reson_traverse(Reson *self, visitproc visit, void *arg)
 {
-    MYFLT val, fr, q;
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    fr = PyFloat_AS_DOUBLE(self->freq);
-    q = PyFloat_AS_DOUBLE(self->q);
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
+    Py_VISIT(self->input.object);
+    Py_VISIT(self->input.stream);
+    Py_VISIT(self->freq.object);
+    Py_VISIT(self->freq.stream);
+    Py_VISIT(self->q.object);
+    Py_VISIT(self->q.stream);
 
-    if (fr != self->last_freq || q != self->last_q)
-    {
-        self->last_freq = fr;
-        self->last_q = q;
-        Reson_compute_coeffs(self, fr, q);
-    }
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        val = self->a * (in[i] - self->x2) - (self->b1 * self->y1) - (self->b2 * self->y2);
-        self->y2 = self->y1;
-        self->data[i] = self->y1 = val;
-        self->x2 = self->x1;
-        self->x1 = in[i];
-    }
-}
-
-static void
-Reson_filters_ai(Reson *self)
-{
-    MYFLT val, fr, q;
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT *freq = Stream_getData((Stream *)self->freq_stream);
-    q = PyFloat_AS_DOUBLE(self->q);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        fr = freq[i];
-
-        if (fr != self->last_freq || q != self->last_q)
-        {
-            self->last_freq = fr;
-            self->last_q = q;
-            Reson_compute_coeffs(self, fr, q);
-        }
-
-        val = self->a * (in[i] - self->x2) - (self->b1 * self->y1) - (self->b2 * self->y2);
-        self->y2 = self->y1;
-        self->data[i] = self->y1 = val;
-        self->x2 = self->x1;
-        self->x1 = in[i];
-    }
-}
-
-static void
-Reson_filters_ia(Reson *self)
-{
-    MYFLT val, fr, q;
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    fr = PyFloat_AS_DOUBLE(self->freq);
-    MYFLT *qst = Stream_getData((Stream *)self->q_stream);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        q = qst[i];
-
-        if (fr != self->last_freq || q != self->last_q)
-        {
-            self->last_freq = fr;
-            self->last_q = q;
-            Reson_compute_coeffs(self, fr, q);
-        }
-
-        val = self->a * (in[i] - self->x2) - (self->b1 * self->y1) - (self->b2 * self->y2);
-        self->y2 = self->y1;
-        self->data[i] = self->y1 = val;
-        self->x2 = self->x1;
-        self->x1 = in[i];
-    }
-}
-
-static void
-Reson_filters_aa(Reson *self)
-{
-    MYFLT val, fr, q;
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT *freq = Stream_getData((Stream *)self->freq_stream);
-    MYFLT *qst = Stream_getData((Stream *)self->q_stream);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        fr = freq[i];
-        q = qst[i];
-
-        if (fr != self->last_freq || q != self->last_q)
-        {
-            self->last_freq = fr;
-            self->last_q = q;
-            Reson_compute_coeffs(self, fr, q);
-        }
-
-        val = self->a * (in[i] - self->x2) - (self->b1 * self->y1) - (self->b2 * self->y2);
-        self->y2 = self->y1;
-        self->data[i] = self->y1 = val;
-        self->x2 = self->x1;
-        self->x1 = in[i];
-    }
-}
-
-static void Reson_postprocessing_ii(Reson *self) { POST_PROCESSING_II };
-static void Reson_postprocessing_ai(Reson *self) { POST_PROCESSING_AI };
-static void Reson_postprocessing_ia(Reson *self) { POST_PROCESSING_IA };
-static void Reson_postprocessing_aa(Reson *self) { POST_PROCESSING_AA };
-static void Reson_postprocessing_ireva(Reson *self) { POST_PROCESSING_IREVA };
-static void Reson_postprocessing_areva(Reson *self) { POST_PROCESSING_AREVA };
-static void Reson_postprocessing_revai(Reson *self) { POST_PROCESSING_REVAI };
-static void Reson_postprocessing_revaa(Reson *self) { POST_PROCESSING_REVAA };
-static void Reson_postprocessing_revareva(Reson *self) { POST_PROCESSING_REVAREVA };
-
-static void
-Reson_setProcMode(Reson *self)
-{
-    int procmode, muladdmode;
-    procmode = self->modebuffer[2] + self->modebuffer[3] * 10;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
-
-    switch (procmode)
-    {
-        case 0:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Reson_filters_ii);
-            break;
-
-        case 1:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Reson_filters_ai);
-            break;
-
-        case 10:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Reson_filters_ia);
-            break;
-
-        case 11:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Reson_filters_aa);
-            break;
-    }
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Reson_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Reson_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Reson_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Reson_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Reson_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Reson_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Reson_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Reson_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Reson_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-Reson_compute_next_data_frame(Reson *self)
-{
-    (*self->proc_func_ptr)(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-Reson_traverse(Reson *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->input);
-    Py_VISIT(self->freq);
-    Py_VISIT(self->q);
     return 0;
 }
 
-static int
-Reson_clear(Reson *self)
+static int Reson_clear(Reson *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->input);
-    Py_CLEAR(self->freq);
-    Py_CLEAR(self->q);
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_reson_destroy(&self->dsp);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Asig_ClearParameter(&self->input);
+    Asig_ClearParameter(&self->freq);
+    Asig_ClearParameter(&self->q);
+    Py_CLEAR(self->server);
+
     return 0;
 }
 
-static void
-Reson_dealloc(Reson* self)
+static void Reson_dealloc(Reson *self)
 {
-    pyo_DEALLOC
+    pyo_GC_UNTRACK(self);
     Reson_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-Reson_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject *Reson_getServer(Reson *self)
 {
-    int i;
-    PyObject *inputtmp, *input_streamtmp, *freqtmp = NULL, *qtmp = NULL, *multmp = NULL, *addtmp = NULL;
-    Reson *self;
-    self = (Reson *)type->tp_alloc(type, 0);
-    if (self == NULL)
-        return NULL;
-
-    self->freq = PyFloat_FromDouble(1000);
-    self->q = PyFloat_FromDouble(1);
-    self->last_freq = self->last_q = -1.0;
-    self->x1 = self->x2 = self->y1 = self->y2 = 0.0;
-    self->a = self->b1 = self->b2 = 0.0;
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
-    self->modebuffer[2] = 0;
-    self->modebuffer[3] = 0;
-
-    INIT_OBJECT_COMMON
-
-    self->nyquist = (MYFLT)self->sr * 0.49;
-    self->twopiOverSr = TWOPI / (MYFLT)self->sr;
-
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Reson_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(Reson_setProcMode);
-
-    static char *kwlist[] = {"input", "freq", "q", "mul", "add", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "O|OOOO", kwlist, &inputtmp, &freqtmp, &qtmp, &multmp, &addtmp)) {
-        Py_DECREF(self);
-        return NULL;
-    }
-
-    INIT_INPUT_STREAM
-
-    if (freqtmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFreq", freqtmp);
-    }
-
-    if (qtmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setQ", qtmp);
-    }
-
-    if (multmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
-    }
-
-    if (addtmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
-    }
-
-    PYO_ADD_STREAM_OR_RETURN_NULL(self);
-
-    (*self->mode_func_ptr)(self);
-
-    return (PyObject *)self;
+    GET_SERVER
 }
 
-static PyObject * Reson_getServer(Reson* self) { GET_SERVER };
-static PyObject * Reson_getStream(Reson* self) { GET_STREAM };
-static PyObject * Reson_setMul(Reson *self, PyObject *arg) { SET_MUL };
-static PyObject * Reson_setAdd(Reson *self, PyObject *arg) { SET_ADD };
-static PyObject * Reson_setSub(Reson *self, PyObject *arg) { SET_SUB };
-static PyObject * Reson_setDiv(Reson *self, PyObject *arg) { SET_DIV };
-
-static PyObject * Reson_play(Reson *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * Reson_out(Reson *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * Reson_stop(Reson *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * Reson_multiply(Reson *self, PyObject *arg) { MULTIPLY };
-static PyObject * Reson_inplace_multiply(Reson *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * Reson_add(Reson *self, PyObject *arg) { ADD };
-static PyObject * Reson_inplace_add(Reson *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * Reson_sub(Reson *self, PyObject *arg) { SUB };
-static PyObject * Reson_inplace_sub(Reson *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * Reson_div(Reson *self, PyObject *arg) { DIV };
-static PyObject * Reson_inplace_div(Reson *self, PyObject *arg) { INPLACE_DIV };
-
-static PyObject * Reson_setFreq(Reson *self, PyObject *arg) { SET_PARAM(self->freq, self->freq_stream, 2); }
-static PyObject * Reson_setQ(Reson *self, PyObject *arg) { SET_PARAM(self->q, self->q_stream, 3); }
-
-static PyMemberDef Reson_members[] =
+static PyObject *Reson_getStream(Reson *self)
 {
-    {"server", T_OBJECT_EX, offsetof(Reson, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(Reson, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(Reson, input), 0, "Input sound object."},
-    {"freq", T_OBJECT_EX, offsetof(Reson, freq), 0, "Cutoff frequency in cycle per second."},
-    {"q", T_OBJECT_EX, offsetof(Reson, q), 0, "Q factor."},
-    {"mul", T_OBJECT_EX, offsetof(Reson, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(Reson, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
-};
-
-static PyMethodDef Reson_methods[] =
-{
-    {"getServer", (PyCFunction)Reson_getServer, METH_NOARGS, "Returns server object."},
-    {"_getStream", (PyCFunction)Reson_getStream, METH_NOARGS, "Returns stream object."},
-    {"play", (PyCFunction)Reson_play, METH_VARARGS | METH_KEYWORDS, "Starts computing without sending sound to soundcard."},
-    {"out", (PyCFunction)Reson_out, METH_VARARGS | METH_KEYWORDS, "Starts computing and sends sound to soundcard channel speficied by argument."},
-    {"stop", (PyCFunction)Reson_stop, METH_VARARGS | METH_KEYWORDS, "Stops computing."},
-    {"setFreq", (PyCFunction)Reson_setFreq, METH_O, "Sets filter cutoff frequency in cycle per second."},
-    {"setQ", (PyCFunction)Reson_setQ, METH_O, "Sets filter Q factor."},
-    {"setMul", (PyCFunction)Reson_setMul, METH_O, "Sets oscillator mul factor."},
-    {"setAdd", (PyCFunction)Reson_setAdd, METH_O, "Sets oscillator add factor."},
-    {"setSub", (PyCFunction)Reson_setSub, METH_O, "Sets inverse add factor."},
-    {"setDiv", (PyCFunction)Reson_setDiv, METH_O, "Sets inverse mul factor."},
-    {NULL}  /* Sentinel */
-};
-
-static PyType_Slot ResonType_slots[] = {
-    {Py_tp_dealloc, Reson_dealloc},
-    {Py_tp_doc, "Reson objects. Second-order resonant bandpass filter."},
-    {Py_tp_traverse, Reson_traverse},
-    {Py_tp_clear, Reson_clear},
-    {Py_tp_methods, Reson_methods},
-    {Py_tp_members, Reson_members},
-    {Py_nb_add, Reson_add},
-    {Py_nb_subtract, Reson_sub},
-    {Py_nb_multiply, Reson_multiply},
-    {Py_nb_true_divide, Reson_div},
-    {Py_nb_inplace_add, Reson_inplace_add},
-    {Py_nb_inplace_subtract, Reson_inplace_sub},
-    {Py_nb_inplace_multiply, Reson_inplace_multiply},
-    {Py_nb_inplace_true_divide, Reson_inplace_div},
-    {Py_tp_new, Reson_new},
-    {0, NULL}
-};
-
-static PyType_Spec ResonType_spec =
-{
-    "_pyo.Reson_base",
-    sizeof(Reson),
-    0,
-    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
-    ResonType_slots
-};
-
-PyTypeObject *
-PyoCreateResonType(PyObject *module)
-{
-    return (PyTypeObject *)PyType_FromModuleAndSpec(module, &ResonType_spec, NULL);
+    GET_STREAM
 }
 
-typedef struct
+static PyObject *Reson_play(Reson *self, PyObject *args, PyObject *kwds)
 {
-    pyo_audio_HEAD
-    PyObject *input;
-    Stream *input_stream;
-    PyObject *freq;
-    Stream *freq_stream;
-    PyObject *q;
-    Stream *q_stream;
-    int modebuffer[4]; // need at least 2 slots for mul & add
-    int stages;
-    MYFLT nyquist;
-    MYFLT last_freq;
-    MYFLT last_q;
-    MYFLT twopiOverSr;
-    // sample memories
-    MYFLT *x1;
-    MYFLT *x2;
-    MYFLT *y1;
-    MYFLT *y2;
-    // coefficients
-    MYFLT b1;
-    MYFLT b2;
-    MYFLT a;
-} Resonx;
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 0);
+}
 
-static void
-Resonx_allocate_memories(Resonx *self)
+static PyObject *Reson_stop(Reson *self, PyObject *args, PyObject *kwds)
 {
-    int i;
-    self->x1 = (MYFLT *)PyMem_RawRealloc(self->x1, self->stages * sizeof(MYFLT));
-    self->x2 = (MYFLT *)PyMem_RawRealloc(self->x2, self->stages * sizeof(MYFLT));
-    self->y1 = (MYFLT *)PyMem_RawRealloc(self->y1, self->stages * sizeof(MYFLT));
-    self->y2 = (MYFLT *)PyMem_RawRealloc(self->y2, self->stages * sizeof(MYFLT));
+    return Asig_Stop(&self->dsp.base, args, kwds);
+}
 
-    for (i = 0; i < self->stages; i++)
+static PyObject *Reson_setMul(Reson *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *Reson_setAdd(Reson *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *Reson_setDiv(Reson *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *Reson_setSub(Reson *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *Reson_multiply(Reson *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject *Reson_add(Reson *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject *Reson_sub(Reson *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject *Reson_div(Reson *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject *Reson_inplace_multiply(Reson *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject *Reson_inplace_add(Reson *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject *Reson_inplace_sub(Reson *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject *Reson_inplace_div(Reson *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject *Reson_get_mul(Reson *self, void *closure)
+{
+    (void)closure;
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int Reson_set_mul(Reson *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
     {
-        self->x1[i] = self->x2[i] = self->y1[i] = self->y2[i] = 0.0;
-    }
-}
-
-static void
-Resonx_compute_coeffs(Resonx *self, MYFLT freq, MYFLT q)
-{
-    MYFLT bw;
-
-    if (freq < 0.1)
-        freq = 0.1;
-    else if (freq > self->nyquist)
-        freq = self->nyquist;
-
-    if (q < 0.1)
-        q = 0.1;
-
-    bw = freq / q;
-
-    self->b2 = MYEXP(-self->twopiOverSr * bw);
-    self->b1 = (-4.0 * self->b2) / (1.0 + self->b2) * MYCOS(freq * self->twopiOverSr);
-    self->a = 1.0 - MYSQRT(self->b2);
-}
-
-static void
-Resonx_filters_ii(Resonx *self)
-{
-    MYFLT vin, vout, fr, q;
-    int i, j;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    fr = PyFloat_AS_DOUBLE(self->freq);
-    q = PyFloat_AS_DOUBLE(self->q);
-
-    if (fr != self->last_freq || q != self->last_q)
-    {
-        self->last_freq = fr;
-        self->last_q = q;
-        Resonx_compute_coeffs(self, fr, q);
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
     }
 
-    vout = 0.0;
-
-    for (i = 0; i < self->bufsize; i++)
+    PyObject *result = Reson_setMul(self, value);
+    if (!result)
     {
-        vin = in[i];
-
-        for (j = 0; j < self->stages; j++)
-        {
-            vout = self->a * (vin - self->x2[j]) - (self->b1 * self->y1[j]) - (self->b2 * self->y2[j]);
-            self->x2[j] = self->x1[j];
-            self->x1[j] = vin;
-            self->y2[j] = self->y1[j];
-            self->y1[j] = vin = vout;
-        }
-
-        self->data[i] = vout;
-    }
-}
-
-static void
-Resonx_filters_ai(Resonx *self)
-{
-    MYFLT vin, vout, fr, q;
-    int i, j;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT *freq = Stream_getData((Stream *)self->freq_stream);
-    q = PyFloat_AS_DOUBLE(self->q);
-
-    vout = 0.0;
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        vin = in[i];
-        fr = freq[i];
-
-        if (fr != self->last_freq || q != self->last_q)
-        {
-            self->last_freq = fr;
-            self->last_q = q;
-            Resonx_compute_coeffs(self, fr, q);
-        }
-
-        for (j = 0; j < self->stages; j++)
-        {
-            vout = self->a * (vin - self->x2[j]) - (self->b1 * self->y1[j]) - (self->b2 * self->y2[j]);
-            self->x2[j] = self->x1[j];
-            self->x1[j] = vin;
-            self->y2[j] = self->y1[j];
-            self->y1[j] = vin = vout;
-        }
-
-        self->data[i] = vout;
-    }
-}
-
-static void
-Resonx_filters_ia(Resonx *self)
-{
-    MYFLT vin, vout, fr, q;
-    int i, j;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    fr = PyFloat_AS_DOUBLE(self->freq);
-    MYFLT *qst = Stream_getData((Stream *)self->q_stream);
-
-    vout = 0.0;
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        vin = in[i];
-        q = qst[i];
-
-        if (fr != self->last_freq || q != self->last_q)
-        {
-            self->last_freq = fr;
-            self->last_q = q;
-            Resonx_compute_coeffs(self, fr, q);
-        }
-
-        for (j = 0; j < self->stages; j++)
-        {
-            vout = self->a * (vin - self->x2[j]) - (self->b1 * self->y1[j]) - (self->b2 * self->y2[j]);
-            self->x2[j] = self->x1[j];
-            self->x1[j] = vin;
-            self->y2[j] = self->y1[j];
-            self->y1[j] = vin = vout;
-        }
-
-        self->data[i] = vout;
-    }
-}
-
-static void
-Resonx_filters_aa(Resonx *self)
-{
-    MYFLT vin, vout, fr, q;
-    int i, j;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT *freq = Stream_getData((Stream *)self->freq_stream);
-    MYFLT *qst = Stream_getData((Stream *)self->q_stream);
-
-    vout = 0.0;
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        vin = in[i];
-        fr = freq[i];
-        q = qst[i];
-
-        if (fr != self->last_freq || q != self->last_q)
-        {
-            self->last_freq = fr;
-            self->last_q = q;
-            Resonx_compute_coeffs(self, fr, q);
-        }
-
-        for (j = 0; j < self->stages; j++)
-        {
-            vout = self->a * (vin - self->x2[j]) - (self->b1 * self->y1[j]) - (self->b2 * self->y2[j]);
-            self->x2[j] = self->x1[j];
-            self->x1[j] = vin;
-            self->y2[j] = self->y1[j];
-            self->y1[j] = vin = vout;
-        }
-
-        self->data[i] = vout;
-    }
-}
-
-static void Resonx_postprocessing_ii(Resonx *self) { POST_PROCESSING_II };
-static void Resonx_postprocessing_ai(Resonx *self) { POST_PROCESSING_AI };
-static void Resonx_postprocessing_ia(Resonx *self) { POST_PROCESSING_IA };
-static void Resonx_postprocessing_aa(Resonx *self) { POST_PROCESSING_AA };
-static void Resonx_postprocessing_ireva(Resonx *self) { POST_PROCESSING_IREVA };
-static void Resonx_postprocessing_areva(Resonx *self) { POST_PROCESSING_AREVA };
-static void Resonx_postprocessing_revai(Resonx *self) { POST_PROCESSING_REVAI };
-static void Resonx_postprocessing_revaa(Resonx *self) { POST_PROCESSING_REVAA };
-static void Resonx_postprocessing_revareva(Resonx *self) { POST_PROCESSING_REVAREVA };
-
-static void
-Resonx_setProcMode(Resonx *self)
-{
-    int procmode, muladdmode;
-    procmode = self->modebuffer[2] + self->modebuffer[3] * 10;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
-
-    switch (procmode)
-    {
-        case 0:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Resonx_filters_ii);
-            break;
-
-        case 1:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Resonx_filters_ai);
-            break;
-
-        case 10:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Resonx_filters_ia);
-            break;
-
-        case 11:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(Resonx_filters_aa);
-            break;
+        return -1;
     }
 
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Resonx_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Resonx_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Resonx_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Resonx_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Resonx_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Resonx_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Resonx_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Resonx_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(Resonx_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-Resonx_compute_next_data_frame(Resonx *self)
-{
-    (*self->proc_func_ptr)(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-Resonx_traverse(Resonx *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->input);
-    Py_VISIT(self->freq);
-    Py_VISIT(self->q);
+    Py_DECREF(result);
     return 0;
 }
 
-static int
-Resonx_clear(Resonx *self)
+static PyObject *Reson_get_add(Reson *self, void *closure)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->input);
-    Py_CLEAR(self->freq);
-    Py_CLEAR(self->q);
+    (void)closure;
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int Reson_set_add(Reson *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = Reson_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
     return 0;
 }
 
-static void
-Resonx_dealloc(Resonx* self)
+static PyObject *Reson_out(Reson *self, PyObject *args, PyObject *kwds)
 {
-    pyo_DEALLOC
-    PyMem_RawFree(self->x1);
-    PyMem_RawFree(self->x2);
-    PyMem_RawFree(self->y1);
-    PyMem_RawFree(self->y2);
-    Resonx_clear(self);
-    Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 1);
 }
 
-static PyObject *
-Resonx_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static void Reson_apply_freq(void *object, double value, const asig_stream *source)
 {
-    int i;
-    PyObject *inputtmp, *input_streamtmp, *freqtmp = NULL, *qtmp = NULL, *multmp = NULL, *addtmp = NULL;
-    Resonx *self;
-    self = (Resonx *)type->tp_alloc(type, 0);
-    if (self == NULL)
-        return NULL;
-
-    self->freq = PyFloat_FromDouble(1000);
-    self->q = PyFloat_FromDouble(1);
-    self->last_freq = self->last_q = -1.0;
-    self->stages = 4;
-    self->a = self->b1 = self->b2 = 0.0;
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
-    self->modebuffer[2] = 0;
-    self->modebuffer[3] = 0;
-
-    INIT_OBJECT_COMMON
-
-    self->nyquist = (MYFLT)self->sr * 0.49;
-    self->twopiOverSr = TWOPI / (MYFLT)self->sr;
-
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Resonx_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(Resonx_setProcMode);
-
-    static char *kwlist[] = {"input", "freq", "q", "stages", "mul", "add", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "O|OOiOO", kwlist, &inputtmp, &freqtmp, &qtmp, &self->stages, &multmp, &addtmp)) {
-        Py_DECREF(self);
-        return NULL;
-    }
-
-    INIT_INPUT_STREAM
-
-    if (freqtmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFreq", freqtmp);
-    }
-
-    if (qtmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setQ", qtmp);
-    }
-
-    if (multmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
-    }
-
-    if (addtmp)
-    {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
-    }
-
-    PYO_ADD_STREAM_OR_RETURN_NULL(self);
-
-    Resonx_allocate_memories(self);
-
-    (*self->mode_func_ptr)(self);
-
-    return (PyObject *)self;
+    filter_error(asig_reson_set_freq(object, value, source));
 }
 
-static PyObject * Resonx_getServer(Resonx* self) { GET_SERVER };
-static PyObject * Resonx_getStream(Resonx* self) { GET_STREAM };
-static PyObject * Resonx_setMul(Resonx *self, PyObject *arg) { SET_MUL };
-static PyObject * Resonx_setAdd(Resonx *self, PyObject *arg) { SET_ADD };
-static PyObject * Resonx_setSub(Resonx *self, PyObject *arg) { SET_SUB };
-static PyObject * Resonx_setDiv(Resonx *self, PyObject *arg) { SET_DIV };
-
-static PyObject * Resonx_play(Resonx *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * Resonx_out(Resonx *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * Resonx_stop(Resonx *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * Resonx_multiply(Resonx *self, PyObject *arg) { MULTIPLY };
-static PyObject * Resonx_inplace_multiply(Resonx *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * Resonx_add(Resonx *self, PyObject *arg) { ADD };
-static PyObject * Resonx_inplace_add(Resonx *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * Resonx_sub(Resonx *self, PyObject *arg) { SUB };
-static PyObject * Resonx_inplace_sub(Resonx *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * Resonx_div(Resonx *self, PyObject *arg) { DIV };
-static PyObject * Resonx_inplace_div(Resonx *self, PyObject *arg) { INPLACE_DIV };
-
-static PyObject * Resonx_setFreq(Resonx *self, PyObject *arg) { SET_PARAM(self->freq, self->freq_stream, 2); }
-static PyObject * Resonx_setQ(Resonx *self, PyObject *arg) { SET_PARAM(self->q, self->q_stream, 3); }
-
-static PyObject *
-Resonx_setStages(Resonx *self, PyObject *arg)
+static PyObject *Reson_setFreq(Reson *self, PyObject *arg)
 {
-    ASSERT_ARG_NOT_NULL
+    return Asig_SetParameter(arg, &self->freq, Reson_apply_freq, &self->dsp, self->dsp.base.bufsize);
+}
 
-    if (PyLong_Check(arg))
+static PyObject *Reson_get_freq(Reson *self, void *closure)
+{
+    return Asig_GetParameter(&self->freq, self->dsp.freq);
+}
+
+static int Reson_set_freq(Reson *self, PyObject *value, void *closure)
+{
+    if (!value)
     {
-        self->stages = PyLong_AsLong(arg);
-        Resonx_allocate_memories(self);
+        PyErr_SetString(PyExc_TypeError, "Cannot delete freq.");
+
+        return -1;
+    }
+
+    PyObject *result = Reson_setFreq(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void Reson_apply_q(void *object, double value, const asig_stream *source)
+{
+    filter_error(asig_reson_set_q(object, value, source));
+}
+
+static PyObject *Reson_setQ(Reson *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->q, Reson_apply_q, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *Reson_get_q(Reson *self, void *closure)
+{
+    return Asig_GetParameter(&self->q, self->dsp.q);
+}
+
+static int Reson_set_q(Reson *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete q.");
+
+        return -1;
+    }
+
+    PyObject *result = Reson_setQ(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *Reson_get_input(Reson *self, void *closure)
+{
+    return Py_NewRef(self->input.object);
+}
+
+static int Reson_set_input(Reson *self, PyObject *value, void *closure)
+{
+    AsigParameter replacement = {0};
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete input.");
+
+        return -1;
+    }
+
+    if (filter_input(&replacement, value, self->dsp.base.bufsize) < 0)
+    {
+        return -1;
+    }
+
+    if (filter_error(asig_reson_set_input(&self->dsp, replacement.stream->core)) < 0)
+    {
+        Asig_ClearParameter(&replacement);
+
+        return -1;
+    }
+
+    Asig_ClearParameter(&self->input);
+    self->input = replacement;
+
+    return 0;
+}
+
+static PyObject *Reson_setInput(Reson *self, PyObject *arg)
+{
+    if (Reson_set_input(self, arg, NULL) < 0)
+    {
+        return NULL;
     }
 
     Py_RETURN_NONE;
 }
 
-static PyMemberDef Resonx_members[] =
+static PyObject *Reson_new(PyTypeObject *subtype, PyObject *args, PyObject *kwds)
 {
-    {"server", T_OBJECT_EX, offsetof(Resonx, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(Resonx, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(Resonx, input), 0, "Input sound object."},
-    {"freq", T_OBJECT_EX, offsetof(Resonx, freq), 0, "Cutoff frequency in cycle per second."},
-    {"q", T_OBJECT_EX, offsetof(Resonx, q), 0, "Q factor."},
-    {"mul", T_OBJECT_EX, offsetof(Resonx, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(Resonx, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
+    PyObject *input = NULL;
+    PyObject *freq = NULL;
+    PyObject *q = NULL;
+    PyObject *mul = NULL;
+    PyObject *add = NULL;
+
+    /* Public constructor keyword order. */
+    static char *keywords[] = {"input", "freq", "q", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(
+        args,
+        kwds,
+        "O|OOOO",
+        keywords,
+        &input,
+        &freq,
+        &q,
+        &mul,
+        &add
+    ))
+    {
+        return NULL;
+    }
+
+    Reson *self = (Reson *)subtype->tp_alloc(subtype, 0);
+    if (!self)
+    {
+        return NULL;
+    }
+
+    INIT_OBJECT_COMMON_DSP
+    asig_server *server = &((Server *)self->server)->dsp;
+    int frames = asig_server_get_buffer_size(server);
+    if (filter_input(&self->input, input, frames) < 0)
+    {
+        Py_DECREF(self);
+
+        return NULL;
+    }
+
+    asig_status status = asig_reson_init_from_server(
+        &self->dsp,
+        server,
+        self->input.stream->core,
+        NULL
+    );
+    if (filter_error(status) < 0)
+    {
+        Py_DECREF(self);
+
+        return NULL;
+    }
+
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Reson_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    if (freq)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFreq", freq);
+    }
+
+    if (q)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setQ", q);
+    }
+
+    if (mul)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", mul);
+    }
+
+    if (add)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", add);
+    }
+
+    PYO_ADD_STREAM_OR_RETURN_NULL(self);
+
+    return (PyObject *)self;
+}
+
+/* Native-backed properties and immutable binding identities for Reson. */
+static PyGetSetDef Reson_getset[] = {
+    {"input", (getter)Reson_get_input, (setter)Reson_set_input, NULL, NULL},
+    {"freq", (getter)Reson_get_freq, (setter)Reson_set_freq, NULL, NULL},
+    {"q", (getter)Reson_get_q, (setter)Reson_set_q, NULL, NULL},
+    {"mul", (getter)Reson_get_mul, (setter)Reson_set_mul, NULL, NULL},
+    {"add", (getter)Reson_get_add, (setter)Reson_set_add, NULL, NULL},
+    {NULL}
 };
 
-static PyMethodDef Resonx_methods[] =
-{
-    {"getServer", (PyCFunction)Resonx_getServer, METH_NOARGS, "Returns server object."},
-    {"_getStream", (PyCFunction)Resonx_getStream, METH_NOARGS, "Returns stream object."},
-    {"play", (PyCFunction)Resonx_play, METH_VARARGS | METH_KEYWORDS, "Starts computing without sending sound to soundcard."},
-    {"out", (PyCFunction)Resonx_out, METH_VARARGS | METH_KEYWORDS, "Starts computing and sends sound to soundcard channel speficied by argument."},
-    {"stop", (PyCFunction)Resonx_stop, METH_VARARGS | METH_KEYWORDS, "Stops computing."},
-    {"setFreq", (PyCFunction)Resonx_setFreq, METH_O, "Sets filter cutoff frequency in cycle per second."},
-    {"setQ", (PyCFunction)Resonx_setQ, METH_O, "Sets filter Q factor."},
-    {"setStages", (PyCFunction)Resonx_setStages, METH_O, "Sets the number of stages of the filter."},
-    {"setMul", (PyCFunction)Resonx_setMul, METH_O, "Sets oscillator mul factor."},
-    {"setAdd", (PyCFunction)Resonx_setAdd, METH_O, "Sets oscillator add factor."},
-    {"setSub", (PyCFunction)Resonx_setSub, METH_O, "Sets inverse add factor."},
-    {"setDiv", (PyCFunction)Resonx_setDiv, METH_O, "Sets inverse mul factor."},
-    {NULL}  /* Sentinel */
+/* Read-only server and stream references for Reson. */
+static PyMemberDef Reson_members[] = {
+    {"server", T_OBJECT_EX, offsetof(Reson, server), READONLY, "Server."},
+    {"stream", T_OBJECT_EX, offsetof(Reson, stream), READONLY, "Stream."},
+    {NULL}
 };
 
+/* Public adapter methods for Reson. */
+static PyMethodDef Reson_methods[] = {
+    {"getServer", (PyCFunction)Reson_getServer, METH_NOARGS, "getServer."},
+    {"_getStream", (PyCFunction)Reson_getStream, METH_NOARGS, "_getStream."},
+    {"play", (PyCFunction)Reson_play, METH_VARARGS | METH_KEYWORDS, "play."},
+    {"stop", (PyCFunction)Reson_stop, METH_VARARGS | METH_KEYWORDS, "stop."},
+    {"out", (PyCFunction)Reson_out, METH_VARARGS | METH_KEYWORDS, "out."},
+    {"setMul", (PyCFunction)Reson_setMul, METH_O, "setMul."},
+    {"setAdd", (PyCFunction)Reson_setAdd, METH_O, "setAdd."},
+    {"setDiv", (PyCFunction)Reson_setDiv, METH_O, "setDiv."},
+    {"setSub", (PyCFunction)Reson_setSub, METH_O, "setSub."},
+    {"setInput", (PyCFunction)Reson_setInput, METH_O, "setInput."},
+    {"setFreq", (PyCFunction)Reson_setFreq, METH_O, "setFreq."},
+    {"setQ", (PyCFunction)Reson_setQ, METH_O, "setQ."},
+    {NULL}
+};
+
+/* Python heap type slots for Reson. */
+static PyType_Slot ResonType_slots[] = {
+    {Py_tp_doc, "Reson objects. Second-order resonant bandpass filter."},
+    {Py_tp_dealloc, Reson_dealloc},
+    {Py_tp_traverse, Reson_traverse},
+    {Py_tp_clear, Reson_clear},
+    {Py_tp_methods, Reson_methods},
+    {Py_tp_members, Reson_members},
+    {Py_tp_getset, Reson_getset},
+    {Py_tp_new, Reson_new},
+    {Py_nb_multiply, Reson_multiply},
+    {Py_nb_add, Reson_add},
+    {Py_nb_subtract, Reson_sub},
+    {Py_nb_true_divide, Reson_div},
+    {Py_nb_inplace_multiply, Reson_inplace_multiply},
+    {Py_nb_inplace_add, Reson_inplace_add},
+    {Py_nb_inplace_subtract, Reson_inplace_sub},
+    {Py_nb_inplace_true_divide, Reson_inplace_div},
+    {0, NULL}
+};
+
+/* Python heap type specification for Reson. */
+static PyType_Spec ResonType_spec = {
+    "_pyo.Reson_base", sizeof(Reson), 0,
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC, ResonType_slots
+};
+
+PyTypeObject *PyoCreateResonType(PyObject *module)
+{
+    return (PyTypeObject *)PyType_FromModuleAndSpec(module, &ResonType_spec, NULL);
+}
+
+/* Python source owners and concrete native Resonx state. */
+typedef struct
+{
+    asig_audio_HEAD
+    AsigParameter input;
+    AsigParameter freq;
+    AsigParameter q;
+    asig_resonx dsp;
+} Resonx;
+
+static void Resonx_compute(Resonx *self)
+{
+    asig_resonx_process(&self->dsp);
+}
+
+static int Resonx_traverse(Resonx *self, visitproc visit, void *arg)
+{
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
+    Py_VISIT(self->input.object);
+    Py_VISIT(self->input.stream);
+    Py_VISIT(self->freq.object);
+    Py_VISIT(self->freq.stream);
+    Py_VISIT(self->q.object);
+    Py_VISIT(self->q.stream);
+
+    return 0;
+}
+
+static int Resonx_clear(Resonx *self)
+{
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_resonx_destroy(&self->dsp);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Asig_ClearParameter(&self->input);
+    Asig_ClearParameter(&self->freq);
+    Asig_ClearParameter(&self->q);
+    Py_CLEAR(self->server);
+
+    return 0;
+}
+
+static void Resonx_dealloc(Resonx *self)
+{
+    pyo_GC_UNTRACK(self);
+    Resonx_clear(self);
+    Py_CLEAR(self->stream);
+    Py_TYPE(self)->tp_free((PyObject *)self);
+}
+
+static PyObject *Resonx_getServer(Resonx *self)
+{
+    GET_SERVER
+}
+
+static PyObject *Resonx_getStream(Resonx *self)
+{
+    GET_STREAM
+}
+
+static PyObject *Resonx_play(Resonx *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 0);
+}
+
+static PyObject *Resonx_stop(Resonx *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Stop(&self->dsp.base, args, kwds);
+}
+
+static PyObject *Resonx_setMul(Resonx *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *Resonx_setAdd(Resonx *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *Resonx_setDiv(Resonx *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *Resonx_setSub(Resonx *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *Resonx_multiply(Resonx *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject *Resonx_add(Resonx *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject *Resonx_sub(Resonx *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject *Resonx_div(Resonx *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject *Resonx_inplace_multiply(Resonx *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject *Resonx_inplace_add(Resonx *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject *Resonx_inplace_sub(Resonx *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject *Resonx_inplace_div(Resonx *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject *Resonx_get_mul(Resonx *self, void *closure)
+{
+    (void)closure;
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int Resonx_set_mul(Resonx *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = Resonx_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+    return 0;
+}
+
+static PyObject *Resonx_get_add(Resonx *self, void *closure)
+{
+    (void)closure;
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int Resonx_set_add(Resonx *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = Resonx_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+    return 0;
+}
+
+static PyObject *Resonx_out(Resonx *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 1);
+}
+
+static void Resonx_apply_freq(void *object, double value, const asig_stream *source)
+{
+    filter_error(asig_resonx_set_freq(object, value, source));
+}
+
+static PyObject *Resonx_setFreq(Resonx *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->freq, Resonx_apply_freq, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *Resonx_get_freq(Resonx *self, void *closure)
+{
+    return Asig_GetParameter(&self->freq, self->dsp.freq);
+}
+
+static int Resonx_set_freq(Resonx *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete freq.");
+
+        return -1;
+    }
+
+    PyObject *result = Resonx_setFreq(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void Resonx_apply_q(void *object, double value, const asig_stream *source)
+{
+    filter_error(asig_resonx_set_q(object, value, source));
+}
+
+static PyObject *Resonx_setQ(Resonx *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->q, Resonx_apply_q, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *Resonx_get_q(Resonx *self, void *closure)
+{
+    return Asig_GetParameter(&self->q, self->dsp.q);
+}
+
+static int Resonx_set_q(Resonx *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete q.");
+
+        return -1;
+    }
+
+    PyObject *result = Resonx_setQ(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *Resonx_get_input(Resonx *self, void *closure)
+{
+    return Py_NewRef(self->input.object);
+}
+
+static int Resonx_set_input(Resonx *self, PyObject *value, void *closure)
+{
+    AsigParameter replacement = {0};
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete input.");
+
+        return -1;
+    }
+
+    if (filter_input(&replacement, value, self->dsp.base.bufsize) < 0)
+    {
+        return -1;
+    }
+
+    if (filter_error(asig_resonx_set_input(&self->dsp, replacement.stream->core)) < 0)
+    {
+        Asig_ClearParameter(&replacement);
+
+        return -1;
+    }
+
+    Asig_ClearParameter(&self->input);
+    self->input = replacement;
+
+    return 0;
+}
+
+static PyObject *Resonx_setInput(Resonx *self, PyObject *arg)
+{
+    if (Resonx_set_input(self, arg, NULL) < 0)
+    {
+        return NULL;
+    }
+
+    Py_RETURN_NONE;
+}
+
+static PyObject *Resonx_setStages(Resonx *self, PyObject *arg)
+{
+    int value;
+    if (filter_int(arg, &value) < 0 || filter_error(asig_resonx_set_stages(&self->dsp, value)) < 0)
+    {
+        return NULL;
+    }
+
+    Py_RETURN_NONE;
+}
+
+static PyObject *Resonx_new(PyTypeObject *subtype, PyObject *args, PyObject *kwds)
+{
+    PyObject *input = NULL;
+    PyObject *freq = NULL;
+    PyObject *q = NULL;
+    PyObject *mul = NULL;
+    PyObject *add = NULL;
+    int stages = 4;
+
+    /* Public constructor keyword order. */
+    static char *keywords[] = {"input", "freq", "q", "stages", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(
+        args,
+        kwds,
+        "O|OOiOO",
+        keywords,
+        &input,
+        &freq,
+        &q,
+        &stages,
+        &mul,
+        &add
+    ))
+    {
+        return NULL;
+    }
+
+    Resonx *self = (Resonx *)subtype->tp_alloc(subtype, 0);
+    if (!self)
+    {
+        return NULL;
+    }
+
+    INIT_OBJECT_COMMON_DSP
+    asig_server *server = &((Server *)self->server)->dsp;
+    int frames = asig_server_get_buffer_size(server);
+    if (filter_input(&self->input, input, frames) < 0)
+    {
+        Py_DECREF(self);
+
+        return NULL;
+    }
+
+    asig_status status = asig_resonx_init_from_server(
+        &self->dsp,
+        server,
+        self->input.stream->core,
+        stages,
+        NULL
+    );
+    if (filter_error(status) < 0)
+    {
+        Py_DECREF(self);
+
+        return NULL;
+    }
+
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(Resonx_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    if (freq)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFreq", freq);
+    }
+
+    if (q)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setQ", q);
+    }
+
+    if (mul)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", mul);
+    }
+
+    if (add)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", add);
+    }
+
+    PYO_ADD_STREAM_OR_RETURN_NULL(self);
+
+    return (PyObject *)self;
+}
+
+/* Native-backed properties and immutable binding identities for Resonx. */
+static PyGetSetDef Resonx_getset[] = {
+    {"input", (getter)Resonx_get_input, (setter)Resonx_set_input, NULL, NULL},
+    {"freq", (getter)Resonx_get_freq, (setter)Resonx_set_freq, NULL, NULL},
+    {"q", (getter)Resonx_get_q, (setter)Resonx_set_q, NULL, NULL},
+    {"mul", (getter)Resonx_get_mul, (setter)Resonx_set_mul, NULL, NULL},
+    {"add", (getter)Resonx_get_add, (setter)Resonx_set_add, NULL, NULL},
+    {NULL}
+};
+
+/* Read-only server and stream references for Resonx. */
+static PyMemberDef Resonx_members[] = {
+    {"server", T_OBJECT_EX, offsetof(Resonx, server), READONLY, "Server."},
+    {"stream", T_OBJECT_EX, offsetof(Resonx, stream), READONLY, "Stream."},
+    {NULL}
+};
+
+/* Public adapter methods for Resonx. */
+static PyMethodDef Resonx_methods[] = {
+    {"getServer", (PyCFunction)Resonx_getServer, METH_NOARGS, "getServer."},
+    {"_getStream", (PyCFunction)Resonx_getStream, METH_NOARGS, "_getStream."},
+    {"play", (PyCFunction)Resonx_play, METH_VARARGS | METH_KEYWORDS, "play."},
+    {"stop", (PyCFunction)Resonx_stop, METH_VARARGS | METH_KEYWORDS, "stop."},
+    {"out", (PyCFunction)Resonx_out, METH_VARARGS | METH_KEYWORDS, "out."},
+    {"setMul", (PyCFunction)Resonx_setMul, METH_O, "setMul."},
+    {"setAdd", (PyCFunction)Resonx_setAdd, METH_O, "setAdd."},
+    {"setDiv", (PyCFunction)Resonx_setDiv, METH_O, "setDiv."},
+    {"setSub", (PyCFunction)Resonx_setSub, METH_O, "setSub."},
+    {"setInput", (PyCFunction)Resonx_setInput, METH_O, "setInput."},
+    {"setFreq", (PyCFunction)Resonx_setFreq, METH_O, "setFreq."},
+    {"setQ", (PyCFunction)Resonx_setQ, METH_O, "setQ."},
+    {"setStages", (PyCFunction)Resonx_setStages, METH_O, "setStages."},
+    {NULL}
+};
+
+/* Python heap type slots for Resonx. */
 static PyType_Slot ResonxType_slots[] = {
-    {Py_tp_dealloc, Resonx_dealloc},
     {Py_tp_doc, "Resonx objects. Cascade of second-order Resonant bandpass filter."},
+    {Py_tp_dealloc, Resonx_dealloc},
     {Py_tp_traverse, Resonx_traverse},
     {Py_tp_clear, Resonx_clear},
     {Py_tp_methods, Resonx_methods},
     {Py_tp_members, Resonx_members},
+    {Py_tp_getset, Resonx_getset},
+    {Py_tp_new, Resonx_new},
+    {Py_nb_multiply, Resonx_multiply},
     {Py_nb_add, Resonx_add},
     {Py_nb_subtract, Resonx_sub},
-    {Py_nb_multiply, Resonx_multiply},
     {Py_nb_true_divide, Resonx_div},
+    {Py_nb_inplace_multiply, Resonx_inplace_multiply},
     {Py_nb_inplace_add, Resonx_inplace_add},
     {Py_nb_inplace_subtract, Resonx_inplace_sub},
-    {Py_nb_inplace_multiply, Resonx_inplace_multiply},
     {Py_nb_inplace_true_divide, Resonx_inplace_div},
-    {Py_tp_new, Resonx_new},
     {0, NULL}
 };
 
-static PyType_Spec ResonxType_spec =
-{
-    "_pyo.Resonx_base",
-    sizeof(Resonx),
-    0,
-    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
-    ResonxType_slots
+/* Python heap type specification for Resonx. */
+static PyType_Spec ResonxType_spec = {
+    "_pyo.Resonx_base", sizeof(Resonx), 0,
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC, ResonxType_slots
 };
 
-PyTypeObject *
-PyoCreateResonxType(PyObject *module)
+PyTypeObject *PyoCreateResonxType(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &ResonxType_spec, NULL);
 }
 
-/************/
-/* ButLP */
-/************/
+/* Python source owners and concrete native ButLP state. */
 typedef struct
 {
-    pyo_audio_HEAD
-    PyObject *input;
-    Stream *input_stream;
-    PyObject *freq;
-    Stream *freq_stream;
-    int modebuffer[3]; // need at least 2 slots for mul & add
-    MYFLT lastFreq;
-    MYFLT nyquist;
-    MYFLT piOnSr;
-    MYFLT sqrt2;
-    // sample memories
-    MYFLT x1;
-    MYFLT x2;
-    MYFLT y1;
-    MYFLT y2;
-    // variables
-    MYFLT a0;
-    MYFLT a1;
-    MYFLT a2;
-    MYFLT b1;
-    MYFLT b2;
+    asig_audio_HEAD
+    AsigParameter input;
+    AsigParameter freq;
+    asig_but_lp dsp;
 } ButLP;
 
-static void
-ButLP_filters_i(ButLP *self)
+static void ButLP_compute(ButLP *self)
 {
-    MYFLT val, c, c2;
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT fr = PyFloat_AS_DOUBLE(self->freq);
-
-    if (fr != self->lastFreq)
-    {
-        if (fr < 0.1)
-            fr = 0.1;
-        else if (fr >= self->nyquist)
-            fr = self->nyquist;
-
-        self->lastFreq = fr;
-        c = 1.0 / MYTAN(self->piOnSr * fr);
-        c2 = c * c;
-        self->a0 = self->a2 = 1.0 / (1.0 + self->sqrt2 * c + c2);
-        self->a1 = 2.0 * self->a0;
-        self->b1 = self->a1 * (1.0 - c2);
-        self->b2 = self->a0 * (1.0 - self->sqrt2 * c + c2);
-    }
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        val = self->a0 * in[i] + self->a1 * self->x1 + self->a2 * self->x2 - self->b1 * self->y1 - self->b2 * self->y2;
-        self->x2 = self->x1;
-        self->x1 = in[i];
-        self->y2 = self->y1;
-        self->data[i] = self->y1 = val;
-    }
+    asig_but_lp_process(&self->dsp);
 }
 
-static void
-ButLP_filters_a(ButLP *self)
+static int ButLP_traverse(ButLP *self, visitproc visit, void *arg)
 {
-    MYFLT val, fr, c, c2;
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT *freq = Stream_getData((Stream *)self->freq_stream);
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
+    Py_VISIT(self->input.object);
+    Py_VISIT(self->input.stream);
+    Py_VISIT(self->freq.object);
+    Py_VISIT(self->freq.stream);
 
-    for (i = 0; i < self->bufsize; i++)
-    {
-        fr = freq[i];
-
-        if (fr != self->lastFreq)
-        {
-            if (fr < 0.1)
-                fr = 0.1;
-            else if (fr >= self->nyquist)
-                fr = self->nyquist;
-
-            self->lastFreq = fr;
-            c = 1.0 / MYTAN(self->piOnSr * fr);
-            c2 = c * c;
-            self->a0 = self->a2 = 1.0 / (1.0 + self->sqrt2 * c + c2);
-            self->a1 = 2.0 * self->a0;
-            self->b1 = self->a1 * (1.0 - c2);
-            self->b2 = self->a0 * (1.0 - self->sqrt2 * c + c2);
-        }
-
-        val = self->a0 * in[i] + self->a1 * self->x1 + self->a2 * self->x2 - self->b1 * self->y1 - self->b2 * self->y2;
-        self->x2 = self->x1;
-        self->x1 = in[i];
-        self->y2 = self->y1;
-        self->data[i] = self->y1 = val;
-    }
-}
-
-static void ButLP_postprocessing_ii(ButLP *self) { POST_PROCESSING_II };
-static void ButLP_postprocessing_ai(ButLP *self) { POST_PROCESSING_AI };
-static void ButLP_postprocessing_ia(ButLP *self) { POST_PROCESSING_IA };
-static void ButLP_postprocessing_aa(ButLP *self) { POST_PROCESSING_AA };
-static void ButLP_postprocessing_ireva(ButLP *self) { POST_PROCESSING_IREVA };
-static void ButLP_postprocessing_areva(ButLP *self) { POST_PROCESSING_AREVA };
-static void ButLP_postprocessing_revai(ButLP *self) { POST_PROCESSING_REVAI };
-static void ButLP_postprocessing_revaa(ButLP *self) { POST_PROCESSING_REVAA };
-static void ButLP_postprocessing_revareva(ButLP *self) { POST_PROCESSING_REVAREVA };
-
-static void
-ButLP_setProcMode(ButLP *self)
-{
-    int procmode, muladdmode;
-    procmode = self->modebuffer[2];
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
-
-    switch (procmode)
-    {
-        case 0:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(ButLP_filters_i);
-            break;
-
-        case 1:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(ButLP_filters_a);
-            break;
-    }
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(ButLP_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(ButLP_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(ButLP_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(ButLP_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(ButLP_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(ButLP_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(ButLP_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(ButLP_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(ButLP_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-ButLP_compute_next_data_frame(ButLP *self)
-{
-    (*self->proc_func_ptr)(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-ButLP_traverse(ButLP *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->input);
-    Py_VISIT(self->freq);
     return 0;
 }
 
-static int
-ButLP_clear(ButLP *self)
+static int ButLP_clear(ButLP *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->input);
-    Py_CLEAR(self->freq);
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_but_lp_destroy(&self->dsp);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Asig_ClearParameter(&self->input);
+    Asig_ClearParameter(&self->freq);
+    Py_CLEAR(self->server);
+
     return 0;
 }
 
-static void
-ButLP_dealloc(ButLP* self)
+static void ButLP_dealloc(ButLP *self)
 {
-    pyo_DEALLOC
+    pyo_GC_UNTRACK(self);
     ButLP_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-ButLP_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject *ButLP_getServer(ButLP *self)
 {
-    int i;
-    PyObject *inputtmp, *input_streamtmp, *freqtmp = NULL, *multmp = NULL, *addtmp = NULL;
-    ButLP *self;
-    self = (ButLP *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    GET_SERVER
+}
+
+static PyObject *ButLP_getStream(ButLP *self)
+{
+    GET_STREAM
+}
+
+static PyObject *ButLP_play(ButLP *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 0);
+}
+
+static PyObject *ButLP_stop(ButLP *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Stop(&self->dsp.base, args, kwds);
+}
+
+static PyObject *ButLP_setMul(ButLP *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *ButLP_setAdd(ButLP *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *ButLP_setDiv(ButLP *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *ButLP_setSub(ButLP *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *ButLP_multiply(ButLP *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject *ButLP_add(ButLP *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject *ButLP_sub(ButLP *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject *ButLP_div(ButLP *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject *ButLP_inplace_multiply(ButLP *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject *ButLP_inplace_add(ButLP *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject *ButLP_inplace_sub(ButLP *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject *ButLP_inplace_div(ButLP *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject *ButLP_get_mul(ButLP *self, void *closure)
+{
+    (void)closure;
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int ButLP_set_mul(ButLP *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = ButLP_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+    return 0;
+}
+
+static PyObject *ButLP_get_add(ButLP *self, void *closure)
+{
+    (void)closure;
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int ButLP_set_add(ButLP *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = ButLP_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+    return 0;
+}
+
+static PyObject *ButLP_out(ButLP *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 1);
+}
+
+static void ButLP_apply_freq(void *object, double value, const asig_stream *source)
+{
+    filter_error(asig_but_lp_set_freq(object, value, source));
+}
+
+static PyObject *ButLP_setFreq(ButLP *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->freq, ButLP_apply_freq, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *ButLP_get_freq(ButLP *self, void *closure)
+{
+    return Asig_GetParameter(&self->freq, self->dsp.freq);
+}
+
+static int ButLP_set_freq(ButLP *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete freq.");
+
+        return -1;
+    }
+
+    PyObject *result = ButLP_setFreq(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *ButLP_get_input(ButLP *self, void *closure)
+{
+    return Py_NewRef(self->input.object);
+}
+
+static int ButLP_set_input(ButLP *self, PyObject *value, void *closure)
+{
+    AsigParameter replacement = {0};
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete input.");
+
+        return -1;
+    }
+
+    if (filter_input(&replacement, value, self->dsp.base.bufsize) < 0)
+    {
+        return -1;
+    }
+
+    if (filter_error(asig_but_lp_set_input(&self->dsp, replacement.stream->core)) < 0)
+    {
+        Asig_ClearParameter(&replacement);
+
+        return -1;
+    }
+
+    Asig_ClearParameter(&self->input);
+    self->input = replacement;
+
+    return 0;
+}
+
+static PyObject *ButLP_setInput(ButLP *self, PyObject *arg)
+{
+    if (ButLP_set_input(self, arg, NULL) < 0)
+    {
         return NULL;
+    }
 
-    self->freq = PyFloat_FromDouble(1000);
-    self->lastFreq = -1.0;
-    self->x1 = self->x2 = self->y1 = self->y2 = self->a0 = self->a1 = self->a2 = self->b1 = self->b2 = 0.0;
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
-    self->modebuffer[2] = 0;
+    Py_RETURN_NONE;
+}
 
-    INIT_OBJECT_COMMON
+static PyObject *ButLP_new(PyTypeObject *subtype, PyObject *args, PyObject *kwds)
+{
+    PyObject *input = NULL;
+    PyObject *freq = NULL;
+    PyObject *mul = NULL;
+    PyObject *add = NULL;
 
-    self->nyquist = (MYFLT)self->sr * 0.49;
-    self->piOnSr = PI / (MYFLT)self->sr;
-    self->sqrt2 = MYSQRT(2.0);
+    /* Public constructor keyword order. */
+    static char *keywords[] = {"input", "freq", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(
+        args,
+        kwds,
+        "O|OOO",
+        keywords,
+        &input,
+        &freq,
+        &mul,
+        &add
+    ))
+    {
+        return NULL;
+    }
 
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(ButLP_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(ButLP_setProcMode);
+    ButLP *self = (ButLP *)subtype->tp_alloc(subtype, 0);
+    if (!self)
+    {
+        return NULL;
+    }
 
-    static char *kwlist[] = {"input", "freq", "mul", "add", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "O|OOO", kwlist, &inputtmp, &freqtmp, &multmp, &addtmp)) {
+    INIT_OBJECT_COMMON_DSP
+    asig_server *server = &((Server *)self->server)->dsp;
+    int frames = asig_server_get_buffer_size(server);
+    if (filter_input(&self->input, input, frames) < 0)
+    {
         Py_DECREF(self);
+
         return NULL;
     }
 
-    INIT_INPUT_STREAM
-
-    if (freqtmp)
+    asig_status status = asig_but_lp_init_from_server(
+        &self->dsp,
+        server,
+        self->input.stream->core,
+        NULL
+    );
+    if (filter_error(status) < 0)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFreq", freqtmp);
+        Py_DECREF(self);
+
+        return NULL;
     }
 
-    if (multmp)
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(ButLP_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    if (freq)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFreq", freq);
     }
 
-    if (addtmp)
+    if (mul)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", mul);
+    }
+
+    if (add)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", add);
     }
 
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
 
-    (*self->mode_func_ptr)(self);
-
     return (PyObject *)self;
 }
 
-static PyObject * ButLP_getServer(ButLP* self) { GET_SERVER };
-static PyObject * ButLP_getStream(ButLP* self) { GET_STREAM };
-static PyObject * ButLP_setMul(ButLP *self, PyObject *arg) { SET_MUL };
-static PyObject * ButLP_setAdd(ButLP *self, PyObject *arg) { SET_ADD };
-static PyObject * ButLP_setSub(ButLP *self, PyObject *arg) { SET_SUB };
-static PyObject * ButLP_setDiv(ButLP *self, PyObject *arg) { SET_DIV };
-
-static PyObject * ButLP_play(ButLP *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * ButLP_out(ButLP *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * ButLP_stop(ButLP *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * ButLP_multiply(ButLP *self, PyObject *arg) { MULTIPLY };
-static PyObject * ButLP_inplace_multiply(ButLP *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * ButLP_add(ButLP *self, PyObject *arg) { ADD };
-static PyObject * ButLP_inplace_add(ButLP *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * ButLP_sub(ButLP *self, PyObject *arg) { SUB };
-static PyObject * ButLP_inplace_sub(ButLP *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * ButLP_div(ButLP *self, PyObject *arg) { DIV };
-static PyObject * ButLP_inplace_div(ButLP *self, PyObject *arg) { INPLACE_DIV };
-
-static PyObject * ButLP_setFreq(ButLP *self, PyObject *arg) { SET_PARAM(self->freq, self->freq_stream, 2); }
-
-static PyMemberDef ButLP_members[] =
-{
-    {"server", T_OBJECT_EX, offsetof(ButLP, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(ButLP, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(ButLP, input), 0, "Input sound object."},
-    {"freq", T_OBJECT_EX, offsetof(ButLP, freq), 0, "Cutoff frequency in cycle per second."},
-    {"mul", T_OBJECT_EX, offsetof(ButLP, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(ButLP, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
+/* Native-backed properties and immutable binding identities for ButLP. */
+static PyGetSetDef ButLP_getset[] = {
+    {"input", (getter)ButLP_get_input, (setter)ButLP_set_input, NULL, NULL},
+    {"freq", (getter)ButLP_get_freq, (setter)ButLP_set_freq, NULL, NULL},
+    {"mul", (getter)ButLP_get_mul, (setter)ButLP_set_mul, NULL, NULL},
+    {"add", (getter)ButLP_get_add, (setter)ButLP_set_add, NULL, NULL},
+    {NULL}
 };
 
-static PyMethodDef ButLP_methods[] =
-{
-    {"getServer", (PyCFunction)ButLP_getServer, METH_NOARGS, "Returns server object."},
-    {"_getStream", (PyCFunction)ButLP_getStream, METH_NOARGS, "Returns stream object."},
-    {"play", (PyCFunction)ButLP_play, METH_VARARGS | METH_KEYWORDS, "Starts computing without sending sound to soundcard."},
-    {"out", (PyCFunction)ButLP_out, METH_VARARGS | METH_KEYWORDS, "Starts computing and sends sound to soundcard channel speficied by argument."},
-    {"stop", (PyCFunction)ButLP_stop, METH_VARARGS | METH_KEYWORDS, "Stops computing."},
-    {"setFreq", (PyCFunction)ButLP_setFreq, METH_O, "Sets filter cutoff frequency in cycle per second."},
-    {"setMul", (PyCFunction)ButLP_setMul, METH_O, "Sets oscillator mul factor."},
-    {"setAdd", (PyCFunction)ButLP_setAdd, METH_O, "Sets oscillator add factor."},
-    {"setSub", (PyCFunction)ButLP_setSub, METH_O, "Sets inverse add factor."},
-    {"setDiv", (PyCFunction)ButLP_setDiv, METH_O, "Sets inverse mul factor."},
-    {NULL}  /* Sentinel */
+/* Read-only server and stream references for ButLP. */
+static PyMemberDef ButLP_members[] = {
+    {"server", T_OBJECT_EX, offsetof(ButLP, server), READONLY, "Server."},
+    {"stream", T_OBJECT_EX, offsetof(ButLP, stream), READONLY, "Stream."},
+    {NULL}
 };
 
+/* Public adapter methods for ButLP. */
+static PyMethodDef ButLP_methods[] = {
+    {"getServer", (PyCFunction)ButLP_getServer, METH_NOARGS, "getServer."},
+    {"_getStream", (PyCFunction)ButLP_getStream, METH_NOARGS, "_getStream."},
+    {"play", (PyCFunction)ButLP_play, METH_VARARGS | METH_KEYWORDS, "play."},
+    {"stop", (PyCFunction)ButLP_stop, METH_VARARGS | METH_KEYWORDS, "stop."},
+    {"out", (PyCFunction)ButLP_out, METH_VARARGS | METH_KEYWORDS, "out."},
+    {"setMul", (PyCFunction)ButLP_setMul, METH_O, "setMul."},
+    {"setAdd", (PyCFunction)ButLP_setAdd, METH_O, "setAdd."},
+    {"setDiv", (PyCFunction)ButLP_setDiv, METH_O, "setDiv."},
+    {"setSub", (PyCFunction)ButLP_setSub, METH_O, "setSub."},
+    {"setInput", (PyCFunction)ButLP_setInput, METH_O, "setInput."},
+    {"setFreq", (PyCFunction)ButLP_setFreq, METH_O, "setFreq."},
+    {NULL}
+};
+
+/* Python heap type slots for ButLP. */
 static PyType_Slot ButLPType_slots[] = {
-    {Py_tp_dealloc, ButLP_dealloc},
     {Py_tp_doc, "ButLP objects. Second-order Butterworth lowpass filter."},
+    {Py_tp_dealloc, ButLP_dealloc},
     {Py_tp_traverse, ButLP_traverse},
     {Py_tp_clear, ButLP_clear},
     {Py_tp_methods, ButLP_methods},
     {Py_tp_members, ButLP_members},
+    {Py_tp_getset, ButLP_getset},
+    {Py_tp_new, ButLP_new},
+    {Py_nb_multiply, ButLP_multiply},
     {Py_nb_add, ButLP_add},
     {Py_nb_subtract, ButLP_sub},
-    {Py_nb_multiply, ButLP_multiply},
     {Py_nb_true_divide, ButLP_div},
+    {Py_nb_inplace_multiply, ButLP_inplace_multiply},
     {Py_nb_inplace_add, ButLP_inplace_add},
     {Py_nb_inplace_subtract, ButLP_inplace_sub},
-    {Py_nb_inplace_multiply, ButLP_inplace_multiply},
     {Py_nb_inplace_true_divide, ButLP_inplace_div},
-    {Py_tp_new, ButLP_new},
     {0, NULL}
 };
 
-static PyType_Spec ButLPType_spec =
-{
-    "_pyo.ButLP_base",
-    sizeof(ButLP),
-    0,
-    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
-    ButLPType_slots
+/* Python heap type specification for ButLP. */
+static PyType_Spec ButLPType_spec = {
+    "_pyo.ButLP_base", sizeof(ButLP), 0,
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC, ButLPType_slots
 };
 
-PyTypeObject *
-PyoCreateButLPType(PyObject *module)
+PyTypeObject *PyoCreateButLPType(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &ButLPType_spec, NULL);
 }
 
-/************/
-/* ButHP */
-/************/
+/* Python source owners and concrete native ButHP state. */
 typedef struct
 {
-    pyo_audio_HEAD
-    PyObject *input;
-    Stream *input_stream;
-    PyObject *freq;
-    Stream *freq_stream;
-    int modebuffer[3]; // need at least 2 slots for mul & add
-    MYFLT lastFreq;
-    MYFLT nyquist;
-    MYFLT piOnSr;
-    MYFLT sqrt2;
-    // sample memories
-    MYFLT x1;
-    MYFLT x2;
-    MYFLT y1;
-    MYFLT y2;
-    // variables
-    MYFLT a0;
-    MYFLT a1;
-    MYFLT a2;
-    MYFLT b1;
-    MYFLT b2;
+    asig_audio_HEAD
+    AsigParameter input;
+    AsigParameter freq;
+    asig_but_hp dsp;
 } ButHP;
 
-static void
-ButHP_filters_i(ButHP *self)
+static void ButHP_compute(ButHP *self)
 {
-    MYFLT val, c, c2;
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT fr = PyFloat_AS_DOUBLE(self->freq);
-
-    if (fr != self->lastFreq)
-    {
-        if (fr < 0.1)
-            fr = 0.1;
-        else if (fr >= self->nyquist)
-            fr = self->nyquist;
-
-        self->lastFreq = fr;
-        c = MYTAN(self->piOnSr * fr);
-        c2 = c * c;
-        self->a0 = self->a2 = 1.0 / (1.0 + self->sqrt2 * c + c2);
-        self->a1 = -2.0 * self->a0;
-        self->b1 = 2.0 * self->a0 * (c2 - 1.0);
-        self->b2 = self->a0 * (1.0 - self->sqrt2 * c + c2);
-    }
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        val = self->a0 * in[i] + self->a1 * self->x1 + self->a2 * self->x2 - self->b1 * self->y1 - self->b2 * self->y2;
-        self->x2 = self->x1;
-        self->x1 = in[i];
-        self->y2 = self->y1;
-        self->data[i] = self->y1 = val;
-    }
+    asig_but_hp_process(&self->dsp);
 }
 
-static void
-ButHP_filters_a(ButHP *self)
+static int ButHP_traverse(ButHP *self, visitproc visit, void *arg)
 {
-    MYFLT val, fr, c, c2;
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT *freq = Stream_getData((Stream *)self->freq_stream);
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
+    Py_VISIT(self->input.object);
+    Py_VISIT(self->input.stream);
+    Py_VISIT(self->freq.object);
+    Py_VISIT(self->freq.stream);
 
-    for (i = 0; i < self->bufsize; i++)
-    {
-        fr = freq[i];
-
-        if (fr != self->lastFreq)
-        {
-            if (fr < 0.1)
-                fr = 0.1;
-            else if (fr >= self->nyquist)
-                fr = self->nyquist;
-
-            self->lastFreq = fr;
-            c = MYTAN(self->piOnSr * fr);
-            c2 = c * c;
-            self->a0 = self->a2 = 1.0 / (1.0 + self->sqrt2 * c + c2);
-            self->a1 = -2.0 * self->a0;
-            self->b1 = 2.0 * self->a0 * (c2 - 1.0);
-            self->b2 = self->a0 * (1.0 - self->sqrt2 * c + c2);
-        }
-
-        val = self->a0 * in[i] + self->a1 * self->x1 + self->a2 * self->x2 - self->b1 * self->y1 - self->b2 * self->y2;
-        self->x2 = self->x1;
-        self->x1 = in[i];
-        self->y2 = self->y1;
-        self->data[i] = self->y1 = val;
-    }
-}
-
-static void ButHP_postprocessing_ii(ButHP *self) { POST_PROCESSING_II };
-static void ButHP_postprocessing_ai(ButHP *self) { POST_PROCESSING_AI };
-static void ButHP_postprocessing_ia(ButHP *self) { POST_PROCESSING_IA };
-static void ButHP_postprocessing_aa(ButHP *self) { POST_PROCESSING_AA };
-static void ButHP_postprocessing_ireva(ButHP *self) { POST_PROCESSING_IREVA };
-static void ButHP_postprocessing_areva(ButHP *self) { POST_PROCESSING_AREVA };
-static void ButHP_postprocessing_revai(ButHP *self) { POST_PROCESSING_REVAI };
-static void ButHP_postprocessing_revaa(ButHP *self) { POST_PROCESSING_REVAA };
-static void ButHP_postprocessing_revareva(ButHP *self) { POST_PROCESSING_REVAREVA };
-
-static void
-ButHP_setProcMode(ButHP *self)
-{
-    int procmode, muladdmode;
-    procmode = self->modebuffer[2];
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
-
-    switch (procmode)
-    {
-        case 0:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(ButHP_filters_i);
-            break;
-
-        case 1:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(ButHP_filters_a);
-            break;
-    }
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(ButHP_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(ButHP_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(ButHP_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(ButHP_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(ButHP_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(ButHP_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(ButHP_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(ButHP_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(ButHP_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-ButHP_compute_next_data_frame(ButHP *self)
-{
-    (*self->proc_func_ptr)(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-ButHP_traverse(ButHP *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->input);
-    Py_VISIT(self->freq);
     return 0;
 }
 
-static int
-ButHP_clear(ButHP *self)
+static int ButHP_clear(ButHP *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->input);
-    Py_CLEAR(self->freq);
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_but_hp_destroy(&self->dsp);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Asig_ClearParameter(&self->input);
+    Asig_ClearParameter(&self->freq);
+    Py_CLEAR(self->server);
+
     return 0;
 }
 
-static void
-ButHP_dealloc(ButHP* self)
+static void ButHP_dealloc(ButHP *self)
 {
-    pyo_DEALLOC
+    pyo_GC_UNTRACK(self);
     ButHP_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-ButHP_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject *ButHP_getServer(ButHP *self)
 {
-    int i;
-    PyObject *inputtmp, *input_streamtmp, *freqtmp = NULL, *multmp = NULL, *addtmp = NULL;
-    ButHP *self;
-    self = (ButHP *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    GET_SERVER
+}
+
+static PyObject *ButHP_getStream(ButHP *self)
+{
+    GET_STREAM
+}
+
+static PyObject *ButHP_play(ButHP *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 0);
+}
+
+static PyObject *ButHP_stop(ButHP *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Stop(&self->dsp.base, args, kwds);
+}
+
+static PyObject *ButHP_setMul(ButHP *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *ButHP_setAdd(ButHP *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *ButHP_setDiv(ButHP *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *ButHP_setSub(ButHP *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *ButHP_multiply(ButHP *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject *ButHP_add(ButHP *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject *ButHP_sub(ButHP *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject *ButHP_div(ButHP *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject *ButHP_inplace_multiply(ButHP *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject *ButHP_inplace_add(ButHP *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject *ButHP_inplace_sub(ButHP *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject *ButHP_inplace_div(ButHP *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject *ButHP_get_mul(ButHP *self, void *closure)
+{
+    (void)closure;
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int ButHP_set_mul(ButHP *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = ButHP_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+    return 0;
+}
+
+static PyObject *ButHP_get_add(ButHP *self, void *closure)
+{
+    (void)closure;
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int ButHP_set_add(ButHP *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = ButHP_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+    return 0;
+}
+
+static PyObject *ButHP_out(ButHP *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 1);
+}
+
+static void ButHP_apply_freq(void *object, double value, const asig_stream *source)
+{
+    filter_error(asig_but_hp_set_freq(object, value, source));
+}
+
+static PyObject *ButHP_setFreq(ButHP *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->freq, ButHP_apply_freq, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *ButHP_get_freq(ButHP *self, void *closure)
+{
+    return Asig_GetParameter(&self->freq, self->dsp.freq);
+}
+
+static int ButHP_set_freq(ButHP *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete freq.");
+
+        return -1;
+    }
+
+    PyObject *result = ButHP_setFreq(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *ButHP_get_input(ButHP *self, void *closure)
+{
+    return Py_NewRef(self->input.object);
+}
+
+static int ButHP_set_input(ButHP *self, PyObject *value, void *closure)
+{
+    AsigParameter replacement = {0};
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete input.");
+
+        return -1;
+    }
+
+    if (filter_input(&replacement, value, self->dsp.base.bufsize) < 0)
+    {
+        return -1;
+    }
+
+    if (filter_error(asig_but_hp_set_input(&self->dsp, replacement.stream->core)) < 0)
+    {
+        Asig_ClearParameter(&replacement);
+
+        return -1;
+    }
+
+    Asig_ClearParameter(&self->input);
+    self->input = replacement;
+
+    return 0;
+}
+
+static PyObject *ButHP_setInput(ButHP *self, PyObject *arg)
+{
+    if (ButHP_set_input(self, arg, NULL) < 0)
+    {
         return NULL;
+    }
 
-    self->freq = PyFloat_FromDouble(1000);
-    self->lastFreq = -1.0;
-    self->x1 = self->x2 = self->y1 = self->y2 = self->a0 = self->a1 = self->a2 = self->b1 = self->b2 = 0.0;
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
-    self->modebuffer[2] = 0;
+    Py_RETURN_NONE;
+}
 
-    INIT_OBJECT_COMMON
+static PyObject *ButHP_new(PyTypeObject *subtype, PyObject *args, PyObject *kwds)
+{
+    PyObject *input = NULL;
+    PyObject *freq = NULL;
+    PyObject *mul = NULL;
+    PyObject *add = NULL;
 
-    self->nyquist = (MYFLT)self->sr * 0.49;
-    self->piOnSr = PI / (MYFLT)self->sr;
-    self->sqrt2 = MYSQRT(2.0);
+    /* Public constructor keyword order. */
+    static char *keywords[] = {"input", "freq", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(
+        args,
+        kwds,
+        "O|OOO",
+        keywords,
+        &input,
+        &freq,
+        &mul,
+        &add
+    ))
+    {
+        return NULL;
+    }
 
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(ButHP_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(ButHP_setProcMode);
+    ButHP *self = (ButHP *)subtype->tp_alloc(subtype, 0);
+    if (!self)
+    {
+        return NULL;
+    }
 
-    static char *kwlist[] = {"input", "freq", "mul", "add", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "O|OOO", kwlist, &inputtmp, &freqtmp, &multmp, &addtmp)) {
+    INIT_OBJECT_COMMON_DSP
+    asig_server *server = &((Server *)self->server)->dsp;
+    int frames = asig_server_get_buffer_size(server);
+    if (filter_input(&self->input, input, frames) < 0)
+    {
         Py_DECREF(self);
+
         return NULL;
     }
 
-    INIT_INPUT_STREAM
-
-    if (freqtmp)
+    asig_status status = asig_but_hp_init_from_server(
+        &self->dsp,
+        server,
+        self->input.stream->core,
+        NULL
+    );
+    if (filter_error(status) < 0)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFreq", freqtmp);
+        Py_DECREF(self);
+
+        return NULL;
     }
 
-    if (multmp)
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(ButHP_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    if (freq)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFreq", freq);
     }
 
-    if (addtmp)
+    if (mul)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", mul);
+    }
+
+    if (add)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", add);
     }
 
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
 
-    (*self->mode_func_ptr)(self);
-
     return (PyObject *)self;
 }
 
-static PyObject * ButHP_getServer(ButHP* self) { GET_SERVER };
-static PyObject * ButHP_getStream(ButHP* self) { GET_STREAM };
-static PyObject * ButHP_setMul(ButHP *self, PyObject *arg) { SET_MUL };
-static PyObject * ButHP_setAdd(ButHP *self, PyObject *arg) { SET_ADD };
-static PyObject * ButHP_setSub(ButHP *self, PyObject *arg) { SET_SUB };
-static PyObject * ButHP_setDiv(ButHP *self, PyObject *arg) { SET_DIV };
-
-static PyObject * ButHP_play(ButHP *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * ButHP_out(ButHP *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * ButHP_stop(ButHP *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * ButHP_multiply(ButHP *self, PyObject *arg) { MULTIPLY };
-static PyObject * ButHP_inplace_multiply(ButHP *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * ButHP_add(ButHP *self, PyObject *arg) { ADD };
-static PyObject * ButHP_inplace_add(ButHP *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * ButHP_sub(ButHP *self, PyObject *arg) { SUB };
-static PyObject * ButHP_inplace_sub(ButHP *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * ButHP_div(ButHP *self, PyObject *arg) { DIV };
-static PyObject * ButHP_inplace_div(ButHP *self, PyObject *arg) { INPLACE_DIV };
-
-static PyObject * ButHP_setFreq(ButHP *self, PyObject *arg) { SET_PARAM(self->freq, self->freq_stream, 2); }
-
-static PyMemberDef ButHP_members[] =
-{
-    {"server", T_OBJECT_EX, offsetof(ButHP, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(ButHP, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(ButHP, input), 0, "Input sound object."},
-    {"freq", T_OBJECT_EX, offsetof(ButHP, freq), 0, "Cutoff frequency in cycle per second."},
-    {"mul", T_OBJECT_EX, offsetof(ButHP, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(ButHP, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
+/* Native-backed properties and immutable binding identities for ButHP. */
+static PyGetSetDef ButHP_getset[] = {
+    {"input", (getter)ButHP_get_input, (setter)ButHP_set_input, NULL, NULL},
+    {"freq", (getter)ButHP_get_freq, (setter)ButHP_set_freq, NULL, NULL},
+    {"mul", (getter)ButHP_get_mul, (setter)ButHP_set_mul, NULL, NULL},
+    {"add", (getter)ButHP_get_add, (setter)ButHP_set_add, NULL, NULL},
+    {NULL}
 };
 
-static PyMethodDef ButHP_methods[] =
-{
-    {"getServer", (PyCFunction)ButHP_getServer, METH_NOARGS, "Returns server object."},
-    {"_getStream", (PyCFunction)ButHP_getStream, METH_NOARGS, "Returns stream object."},
-    {"play", (PyCFunction)ButHP_play, METH_VARARGS | METH_KEYWORDS, "Starts computing without sending sound to soundcard."},
-    {"out", (PyCFunction)ButHP_out, METH_VARARGS | METH_KEYWORDS, "Starts computing and sends sound to soundcard channel speficied by argument."},
-    {"stop", (PyCFunction)ButHP_stop, METH_VARARGS | METH_KEYWORDS, "Stops computing."},
-    {"setFreq", (PyCFunction)ButHP_setFreq, METH_O, "Sets filter cutoff frequency in cycle per second."},
-    {"setMul", (PyCFunction)ButHP_setMul, METH_O, "Sets oscillator mul factor."},
-    {"setAdd", (PyCFunction)ButHP_setAdd, METH_O, "Sets oscillator add factor."},
-    {"setSub", (PyCFunction)ButHP_setSub, METH_O, "Sets inverse add factor."},
-    {"setDiv", (PyCFunction)ButHP_setDiv, METH_O, "Sets inverse mul factor."},
-    {NULL}  /* Sentinel */
+/* Read-only server and stream references for ButHP. */
+static PyMemberDef ButHP_members[] = {
+    {"server", T_OBJECT_EX, offsetof(ButHP, server), READONLY, "Server."},
+    {"stream", T_OBJECT_EX, offsetof(ButHP, stream), READONLY, "Stream."},
+    {NULL}
 };
 
+/* Public adapter methods for ButHP. */
+static PyMethodDef ButHP_methods[] = {
+    {"getServer", (PyCFunction)ButHP_getServer, METH_NOARGS, "getServer."},
+    {"_getStream", (PyCFunction)ButHP_getStream, METH_NOARGS, "_getStream."},
+    {"play", (PyCFunction)ButHP_play, METH_VARARGS | METH_KEYWORDS, "play."},
+    {"stop", (PyCFunction)ButHP_stop, METH_VARARGS | METH_KEYWORDS, "stop."},
+    {"out", (PyCFunction)ButHP_out, METH_VARARGS | METH_KEYWORDS, "out."},
+    {"setMul", (PyCFunction)ButHP_setMul, METH_O, "setMul."},
+    {"setAdd", (PyCFunction)ButHP_setAdd, METH_O, "setAdd."},
+    {"setDiv", (PyCFunction)ButHP_setDiv, METH_O, "setDiv."},
+    {"setSub", (PyCFunction)ButHP_setSub, METH_O, "setSub."},
+    {"setInput", (PyCFunction)ButHP_setInput, METH_O, "setInput."},
+    {"setFreq", (PyCFunction)ButHP_setFreq, METH_O, "setFreq."},
+    {NULL}
+};
+
+/* Python heap type slots for ButHP. */
 static PyType_Slot ButHPType_slots[] = {
-    {Py_tp_dealloc, ButHP_dealloc},
     {Py_tp_doc, "ButHP objects. Second-order Butterworth highpass filter."},
+    {Py_tp_dealloc, ButHP_dealloc},
     {Py_tp_traverse, ButHP_traverse},
     {Py_tp_clear, ButHP_clear},
     {Py_tp_methods, ButHP_methods},
     {Py_tp_members, ButHP_members},
+    {Py_tp_getset, ButHP_getset},
+    {Py_tp_new, ButHP_new},
+    {Py_nb_multiply, ButHP_multiply},
     {Py_nb_add, ButHP_add},
     {Py_nb_subtract, ButHP_sub},
-    {Py_nb_multiply, ButHP_multiply},
     {Py_nb_true_divide, ButHP_div},
+    {Py_nb_inplace_multiply, ButHP_inplace_multiply},
     {Py_nb_inplace_add, ButHP_inplace_add},
     {Py_nb_inplace_subtract, ButHP_inplace_sub},
-    {Py_nb_inplace_multiply, ButHP_inplace_multiply},
     {Py_nb_inplace_true_divide, ButHP_inplace_div},
-    {Py_tp_new, ButHP_new},
     {0, NULL}
 };
 
-static PyType_Spec ButHPType_spec =
-{
-    "_pyo.ButHP_base",
-    sizeof(ButHP),
-    0,
-    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
-    ButHPType_slots
+/* Python heap type specification for ButHP. */
+static PyType_Spec ButHPType_spec = {
+    "_pyo.ButHP_base", sizeof(ButHP), 0,
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC, ButHPType_slots
 };
 
-PyTypeObject *
-PyoCreateButHPType(PyObject *module)
+PyTypeObject *PyoCreateButHPType(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &ButHPType_spec, NULL);
 }
 
-/************/
-/* ButBP */
-/************/
+/* Python source owners and concrete native ButBP state. */
 typedef struct
 {
-    pyo_audio_HEAD
-    PyObject *input;
-    Stream *input_stream;
-    PyObject *freq;
-    Stream *freq_stream;
-    PyObject *q;
-    Stream *q_stream;
-    int modebuffer[4]; // need at least 2 slots for mul & add
-    MYFLT nyquist;
-    MYFLT last_freq;
-    MYFLT last_q;
-    MYFLT piOnSr;
-    // sample memories
-    MYFLT x1;
-    MYFLT x2;
-    MYFLT y1;
-    MYFLT y2;
-    // coefficients
-    MYFLT a0;
-    MYFLT a2;
-    MYFLT b1;
-    MYFLT b2;
+    asig_audio_HEAD
+    AsigParameter input;
+    AsigParameter freq;
+    AsigParameter q;
+    asig_but_bp dsp;
 } ButBP;
 
-static void
-ButBP_compute_coeffs(ButBP *self, MYFLT freq, MYFLT q)
+static void ButBP_compute(ButBP *self)
 {
-    MYFLT bw, c, d;
-
-    if (freq < 1.0)
-        freq = 1.0;
-    else if (freq > self->nyquist)
-        freq = self->nyquist;
-
-    if (q < 1.0)
-        q = 1.0;
-
-    bw = freq / q;
-    c = 1.0 / MYTAN(self->piOnSr * bw);
-    d = 2.0 * MYCOS(2.0 * self->piOnSr * freq);
-
-    self->a0 = 1.0 / (1.0 + c);
-    self->a2 = -self->a0;
-    self->b1 = self->a2 * c * d;
-    self->b2 = self->a0 * (c - 1.0);
+    asig_but_bp_process(&self->dsp);
 }
 
-static void
-ButBP_filters_ii(ButBP *self)
+static int ButBP_traverse(ButBP *self, visitproc visit, void *arg)
 {
-    MYFLT val, fr, q;
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    fr = PyFloat_AS_DOUBLE(self->freq);
-    q = PyFloat_AS_DOUBLE(self->q);
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
+    Py_VISIT(self->input.object);
+    Py_VISIT(self->input.stream);
+    Py_VISIT(self->freq.object);
+    Py_VISIT(self->freq.stream);
+    Py_VISIT(self->q.object);
+    Py_VISIT(self->q.stream);
 
-    if (fr != self->last_freq || q != self->last_q)
-    {
-        self->last_freq = fr;
-        self->last_q = q;
-        ButBP_compute_coeffs(self, fr, q);
-    }
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        val = self->a0 * in[i] + self->a2 * self->x2 - self->b1 * self->y1 - self->b2 * self->y2;
-        self->x2 = self->x1;
-        self->x1 = in[i];
-        self->y2 = self->y1;
-        self->data[i] = self->y1 = val;
-    }
-}
-
-static void
-ButBP_filters_ai(ButBP *self)
-{
-    MYFLT val, fr, q;
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT *freq = Stream_getData((Stream *)self->freq_stream);
-    q = PyFloat_AS_DOUBLE(self->q);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        fr = freq[i];
-
-        if (fr != self->last_freq || q != self->last_q)
-        {
-            self->last_freq = fr;
-            self->last_q = q;
-            ButBP_compute_coeffs(self, fr, q);
-        }
-
-        val = self->a0 * in[i] + self->a2 * self->x2 - self->b1 * self->y1 - self->b2 * self->y2;
-        self->x2 = self->x1;
-        self->x1 = in[i];
-        self->y2 = self->y1;
-        self->data[i] = self->y1 = val;
-    }
-}
-
-static void
-ButBP_filters_ia(ButBP *self)
-{
-    MYFLT val, fr, q;
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    fr = PyFloat_AS_DOUBLE(self->freq);
-    MYFLT *qst = Stream_getData((Stream *)self->q_stream);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        q = qst[i];
-
-        if (fr != self->last_freq || q != self->last_q)
-        {
-            self->last_freq = fr;
-            self->last_q = q;
-            ButBP_compute_coeffs(self, fr, q);
-        }
-
-        val = self->a0 * in[i] + self->a2 * self->x2 - self->b1 * self->y1 - self->b2 * self->y2;
-        self->x2 = self->x1;
-        self->x1 = in[i];
-        self->y2 = self->y1;
-        self->data[i] = self->y1 = val;
-    }
-}
-
-static void
-ButBP_filters_aa(ButBP *self)
-{
-    MYFLT val, fr, q;
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT *freq = Stream_getData((Stream *)self->freq_stream);
-    MYFLT *qst = Stream_getData((Stream *)self->q_stream);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        fr = freq[i];
-        q = qst[i];
-
-        if (fr != self->last_freq || q != self->last_q)
-        {
-            self->last_freq = fr;
-            self->last_q = q;
-            ButBP_compute_coeffs(self, fr, q);
-        }
-
-        val = self->a0 * in[i] + self->a2 * self->x2 - self->b1 * self->y1 - self->b2 * self->y2;
-        self->x2 = self->x1;
-        self->x1 = in[i];
-        self->y2 = self->y1;
-        self->data[i] = self->y1 = val;
-    }
-}
-
-static void ButBP_postprocessing_ii(ButBP *self) { POST_PROCESSING_II };
-static void ButBP_postprocessing_ai(ButBP *self) { POST_PROCESSING_AI };
-static void ButBP_postprocessing_ia(ButBP *self) { POST_PROCESSING_IA };
-static void ButBP_postprocessing_aa(ButBP *self) { POST_PROCESSING_AA };
-static void ButBP_postprocessing_ireva(ButBP *self) { POST_PROCESSING_IREVA };
-static void ButBP_postprocessing_areva(ButBP *self) { POST_PROCESSING_AREVA };
-static void ButBP_postprocessing_revai(ButBP *self) { POST_PROCESSING_REVAI };
-static void ButBP_postprocessing_revaa(ButBP *self) { POST_PROCESSING_REVAA };
-static void ButBP_postprocessing_revareva(ButBP *self) { POST_PROCESSING_REVAREVA };
-
-static void
-ButBP_setProcMode(ButBP *self)
-{
-    int procmode, muladdmode;
-    procmode = self->modebuffer[2] + self->modebuffer[3] * 10;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
-
-    switch (procmode)
-    {
-        case 0:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(ButBP_filters_ii);
-            break;
-
-        case 1:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(ButBP_filters_ai);
-            break;
-
-        case 10:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(ButBP_filters_ia);
-            break;
-
-        case 11:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(ButBP_filters_aa);
-            break;
-    }
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(ButBP_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(ButBP_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(ButBP_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(ButBP_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(ButBP_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(ButBP_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(ButBP_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(ButBP_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(ButBP_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-ButBP_compute_next_data_frame(ButBP *self)
-{
-    (*self->proc_func_ptr)(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-ButBP_traverse(ButBP *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->input);
-    Py_VISIT(self->freq);
-    Py_VISIT(self->q);
     return 0;
 }
 
-static int
-ButBP_clear(ButBP *self)
+static int ButBP_clear(ButBP *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->input);
-    Py_CLEAR(self->freq);
-    Py_CLEAR(self->q);
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_but_bp_destroy(&self->dsp);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Asig_ClearParameter(&self->input);
+    Asig_ClearParameter(&self->freq);
+    Asig_ClearParameter(&self->q);
+    Py_CLEAR(self->server);
+
     return 0;
 }
 
-static void
-ButBP_dealloc(ButBP* self)
+static void ButBP_dealloc(ButBP *self)
 {
-    pyo_DEALLOC
+    pyo_GC_UNTRACK(self);
     ButBP_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-ButBP_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject *ButBP_getServer(ButBP *self)
 {
-    int i;
-    PyObject *inputtmp, *input_streamtmp, *freqtmp = NULL, *qtmp = NULL, *multmp = NULL, *addtmp = NULL;
-    ButBP *self;
-    self = (ButBP *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    GET_SERVER
+}
+
+static PyObject *ButBP_getStream(ButBP *self)
+{
+    GET_STREAM
+}
+
+static PyObject *ButBP_play(ButBP *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 0);
+}
+
+static PyObject *ButBP_stop(ButBP *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Stop(&self->dsp.base, args, kwds);
+}
+
+static PyObject *ButBP_setMul(ButBP *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *ButBP_setAdd(ButBP *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *ButBP_setDiv(ButBP *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *ButBP_setSub(ButBP *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *ButBP_multiply(ButBP *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject *ButBP_add(ButBP *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject *ButBP_sub(ButBP *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject *ButBP_div(ButBP *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject *ButBP_inplace_multiply(ButBP *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject *ButBP_inplace_add(ButBP *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject *ButBP_inplace_sub(ButBP *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject *ButBP_inplace_div(ButBP *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject *ButBP_get_mul(ButBP *self, void *closure)
+{
+    (void)closure;
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int ButBP_set_mul(ButBP *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = ButBP_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+    return 0;
+}
+
+static PyObject *ButBP_get_add(ButBP *self, void *closure)
+{
+    (void)closure;
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int ButBP_set_add(ButBP *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = ButBP_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+    return 0;
+}
+
+static PyObject *ButBP_out(ButBP *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 1);
+}
+
+static void ButBP_apply_freq(void *object, double value, const asig_stream *source)
+{
+    filter_error(asig_but_bp_set_freq(object, value, source));
+}
+
+static PyObject *ButBP_setFreq(ButBP *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->freq, ButBP_apply_freq, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *ButBP_get_freq(ButBP *self, void *closure)
+{
+    return Asig_GetParameter(&self->freq, self->dsp.freq);
+}
+
+static int ButBP_set_freq(ButBP *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete freq.");
+
+        return -1;
+    }
+
+    PyObject *result = ButBP_setFreq(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void ButBP_apply_q(void *object, double value, const asig_stream *source)
+{
+    filter_error(asig_but_bp_set_q(object, value, source));
+}
+
+static PyObject *ButBP_setQ(ButBP *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->q, ButBP_apply_q, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *ButBP_get_q(ButBP *self, void *closure)
+{
+    return Asig_GetParameter(&self->q, self->dsp.q);
+}
+
+static int ButBP_set_q(ButBP *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete q.");
+
+        return -1;
+    }
+
+    PyObject *result = ButBP_setQ(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *ButBP_get_input(ButBP *self, void *closure)
+{
+    return Py_NewRef(self->input.object);
+}
+
+static int ButBP_set_input(ButBP *self, PyObject *value, void *closure)
+{
+    AsigParameter replacement = {0};
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete input.");
+
+        return -1;
+    }
+
+    if (filter_input(&replacement, value, self->dsp.base.bufsize) < 0)
+    {
+        return -1;
+    }
+
+    if (filter_error(asig_but_bp_set_input(&self->dsp, replacement.stream->core)) < 0)
+    {
+        Asig_ClearParameter(&replacement);
+
+        return -1;
+    }
+
+    Asig_ClearParameter(&self->input);
+    self->input = replacement;
+
+    return 0;
+}
+
+static PyObject *ButBP_setInput(ButBP *self, PyObject *arg)
+{
+    if (ButBP_set_input(self, arg, NULL) < 0)
+    {
         return NULL;
+    }
 
-    self->freq = PyFloat_FromDouble(1000);
-    self->q = PyFloat_FromDouble(1);
-    self->last_freq = self->last_q = -1.0;
-    self->x1 = self->x2 = self->y1 = self->y2 = 0.0;
-    self->a0 = self->a2 = self->b1 = self->b2 = 0.0;
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
-    self->modebuffer[2] = 0;
-    self->modebuffer[3] = 0;
+    Py_RETURN_NONE;
+}
 
-    INIT_OBJECT_COMMON
+static PyObject *ButBP_new(PyTypeObject *subtype, PyObject *args, PyObject *kwds)
+{
+    PyObject *input = NULL;
+    PyObject *freq = NULL;
+    PyObject *q = NULL;
+    PyObject *mul = NULL;
+    PyObject *add = NULL;
 
-    self->nyquist = (MYFLT)self->sr * 0.49;
-    self->piOnSr = PI / (MYFLT)self->sr;
+    /* Public constructor keyword order. */
+    static char *keywords[] = {"input", "freq", "q", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(
+        args,
+        kwds,
+        "O|OOOO",
+        keywords,
+        &input,
+        &freq,
+        &q,
+        &mul,
+        &add
+    ))
+    {
+        return NULL;
+    }
 
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(ButBP_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(ButBP_setProcMode);
+    ButBP *self = (ButBP *)subtype->tp_alloc(subtype, 0);
+    if (!self)
+    {
+        return NULL;
+    }
 
-    static char *kwlist[] = {"input", "freq", "q", "mul", "add", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "O|OOOO", kwlist, &inputtmp, &freqtmp, &qtmp, &multmp, &addtmp)) {
+    INIT_OBJECT_COMMON_DSP
+    asig_server *server = &((Server *)self->server)->dsp;
+    int frames = asig_server_get_buffer_size(server);
+    if (filter_input(&self->input, input, frames) < 0)
+    {
         Py_DECREF(self);
+
         return NULL;
     }
 
-    INIT_INPUT_STREAM
-
-    if (freqtmp)
+    asig_status status = asig_but_bp_init_from_server(
+        &self->dsp,
+        server,
+        self->input.stream->core,
+        NULL
+    );
+    if (filter_error(status) < 0)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFreq", freqtmp);
+        Py_DECREF(self);
+
+        return NULL;
     }
 
-    if (qtmp)
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(ButBP_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    if (freq)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setQ", qtmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFreq", freq);
     }
 
-    if (multmp)
+    if (q)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setQ", q);
     }
 
-    if (addtmp)
+    if (mul)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", mul);
+    }
+
+    if (add)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", add);
     }
 
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
 
-    (*self->mode_func_ptr)(self);
-
     return (PyObject *)self;
 }
 
-static PyObject * ButBP_getServer(ButBP* self) { GET_SERVER };
-static PyObject * ButBP_getStream(ButBP* self) { GET_STREAM };
-static PyObject * ButBP_setMul(ButBP *self, PyObject *arg) { SET_MUL };
-static PyObject * ButBP_setAdd(ButBP *self, PyObject *arg) { SET_ADD };
-static PyObject * ButBP_setSub(ButBP *self, PyObject *arg) { SET_SUB };
-static PyObject * ButBP_setDiv(ButBP *self, PyObject *arg) { SET_DIV };
-
-static PyObject * ButBP_play(ButBP *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * ButBP_out(ButBP *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * ButBP_stop(ButBP *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * ButBP_multiply(ButBP *self, PyObject *arg) { MULTIPLY };
-static PyObject * ButBP_inplace_multiply(ButBP *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * ButBP_add(ButBP *self, PyObject *arg) { ADD };
-static PyObject * ButBP_inplace_add(ButBP *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * ButBP_sub(ButBP *self, PyObject *arg) { SUB };
-static PyObject * ButBP_inplace_sub(ButBP *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * ButBP_div(ButBP *self, PyObject *arg) { DIV };
-static PyObject * ButBP_inplace_div(ButBP *self, PyObject *arg) { INPLACE_DIV };
-
-static PyObject * ButBP_setFreq(ButBP *self, PyObject *arg) { SET_PARAM(self->freq, self->freq_stream, 2); }
-static PyObject * ButBP_setQ(ButBP *self, PyObject *arg) { SET_PARAM(self->q, self->q_stream, 3); }
-
-static PyMemberDef ButBP_members[] =
-{
-    {"server", T_OBJECT_EX, offsetof(ButBP, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(ButBP, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(ButBP, input), 0, "Input sound object."},
-    {"freq", T_OBJECT_EX, offsetof(ButBP, freq), 0, "Cutoff frequency in cycle per second."},
-    {"q", T_OBJECT_EX, offsetof(ButBP, q), 0, "Q factor."},
-    {"mul", T_OBJECT_EX, offsetof(ButBP, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(ButBP, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
+/* Native-backed properties and immutable binding identities for ButBP. */
+static PyGetSetDef ButBP_getset[] = {
+    {"input", (getter)ButBP_get_input, (setter)ButBP_set_input, NULL, NULL},
+    {"freq", (getter)ButBP_get_freq, (setter)ButBP_set_freq, NULL, NULL},
+    {"q", (getter)ButBP_get_q, (setter)ButBP_set_q, NULL, NULL},
+    {"mul", (getter)ButBP_get_mul, (setter)ButBP_set_mul, NULL, NULL},
+    {"add", (getter)ButBP_get_add, (setter)ButBP_set_add, NULL, NULL},
+    {NULL}
 };
 
-static PyMethodDef ButBP_methods[] =
-{
-    {"getServer", (PyCFunction)ButBP_getServer, METH_NOARGS, "Returns server object."},
-    {"_getStream", (PyCFunction)ButBP_getStream, METH_NOARGS, "Returns stream object."},
-    {"play", (PyCFunction)ButBP_play, METH_VARARGS | METH_KEYWORDS, "Starts computing without sending sound to soundcard."},
-    {"out", (PyCFunction)ButBP_out, METH_VARARGS | METH_KEYWORDS, "Starts computing and sends sound to soundcard channel speficied by argument."},
-    {"stop", (PyCFunction)ButBP_stop, METH_VARARGS | METH_KEYWORDS, "Stops computing."},
-    {"setFreq", (PyCFunction)ButBP_setFreq, METH_O, "Sets filter cutoff frequency in cycle per second."},
-    {"setQ", (PyCFunction)ButBP_setQ, METH_O, "Sets filter Q factor."},
-    {"setMul", (PyCFunction)ButBP_setMul, METH_O, "Sets oscillator mul factor."},
-    {"setAdd", (PyCFunction)ButBP_setAdd, METH_O, "Sets oscillator add factor."},
-    {"setSub", (PyCFunction)ButBP_setSub, METH_O, "Sets inverse add factor."},
-    {"setDiv", (PyCFunction)ButBP_setDiv, METH_O, "Sets inverse mul factor."},
-    {NULL}  /* Sentinel */
+/* Read-only server and stream references for ButBP. */
+static PyMemberDef ButBP_members[] = {
+    {"server", T_OBJECT_EX, offsetof(ButBP, server), READONLY, "Server."},
+    {"stream", T_OBJECT_EX, offsetof(ButBP, stream), READONLY, "Stream."},
+    {NULL}
 };
 
+/* Public adapter methods for ButBP. */
+static PyMethodDef ButBP_methods[] = {
+    {"getServer", (PyCFunction)ButBP_getServer, METH_NOARGS, "getServer."},
+    {"_getStream", (PyCFunction)ButBP_getStream, METH_NOARGS, "_getStream."},
+    {"play", (PyCFunction)ButBP_play, METH_VARARGS | METH_KEYWORDS, "play."},
+    {"stop", (PyCFunction)ButBP_stop, METH_VARARGS | METH_KEYWORDS, "stop."},
+    {"out", (PyCFunction)ButBP_out, METH_VARARGS | METH_KEYWORDS, "out."},
+    {"setMul", (PyCFunction)ButBP_setMul, METH_O, "setMul."},
+    {"setAdd", (PyCFunction)ButBP_setAdd, METH_O, "setAdd."},
+    {"setDiv", (PyCFunction)ButBP_setDiv, METH_O, "setDiv."},
+    {"setSub", (PyCFunction)ButBP_setSub, METH_O, "setSub."},
+    {"setInput", (PyCFunction)ButBP_setInput, METH_O, "setInput."},
+    {"setFreq", (PyCFunction)ButBP_setFreq, METH_O, "setFreq."},
+    {"setQ", (PyCFunction)ButBP_setQ, METH_O, "setQ."},
+    {NULL}
+};
+
+/* Python heap type slots for ButBP. */
 static PyType_Slot ButBPType_slots[] = {
-    {Py_tp_dealloc, ButBP_dealloc},
     {Py_tp_doc, "ButBP objects. Second-order Butterworth bandpass filter."},
+    {Py_tp_dealloc, ButBP_dealloc},
     {Py_tp_traverse, ButBP_traverse},
     {Py_tp_clear, ButBP_clear},
     {Py_tp_methods, ButBP_methods},
     {Py_tp_members, ButBP_members},
+    {Py_tp_getset, ButBP_getset},
+    {Py_tp_new, ButBP_new},
+    {Py_nb_multiply, ButBP_multiply},
     {Py_nb_add, ButBP_add},
     {Py_nb_subtract, ButBP_sub},
-    {Py_nb_multiply, ButBP_multiply},
     {Py_nb_true_divide, ButBP_div},
+    {Py_nb_inplace_multiply, ButBP_inplace_multiply},
     {Py_nb_inplace_add, ButBP_inplace_add},
     {Py_nb_inplace_subtract, ButBP_inplace_sub},
-    {Py_nb_inplace_multiply, ButBP_inplace_multiply},
     {Py_nb_inplace_true_divide, ButBP_inplace_div},
-    {Py_tp_new, ButBP_new},
     {0, NULL}
 };
 
-static PyType_Spec ButBPType_spec =
-{
-    "_pyo.ButBP_base",
-    sizeof(ButBP),
-    0,
-    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
-    ButBPType_slots
+/* Python heap type specification for ButBP. */
+static PyType_Spec ButBPType_spec = {
+    "_pyo.ButBP_base", sizeof(ButBP), 0,
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC, ButBPType_slots
 };
 
-PyTypeObject *
-PyoCreateButBPType(PyObject *module)
+PyTypeObject *PyoCreateButBPType(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &ButBPType_spec, NULL);
 }
 
-/************/
-/* ButBR */
-/************/
+/* Python source owners and concrete native ButBR state. */
 typedef struct
 {
-    pyo_audio_HEAD
-    PyObject *input;
-    Stream *input_stream;
-    PyObject *freq;
-    Stream *freq_stream;
-    PyObject *q;
-    Stream *q_stream;
-    int modebuffer[4]; // need at least 2 slots for mul & add
-    MYFLT nyquist;
-    MYFLT last_freq;
-    MYFLT last_q;
-    MYFLT piOnSr;
-    // sample memories
-    MYFLT x1;
-    MYFLT x2;
-    MYFLT y1;
-    MYFLT y2;
-    // coefficients
-    MYFLT a0;
-    MYFLT a1;
-    MYFLT a2;
-    MYFLT b1;
-    MYFLT b2;
+    asig_audio_HEAD
+    AsigParameter input;
+    AsigParameter freq;
+    AsigParameter q;
+    asig_but_br dsp;
 } ButBR;
 
-static void
-ButBR_compute_coeffs(ButBR *self, MYFLT freq, MYFLT q)
+static void ButBR_compute(ButBR *self)
 {
-    MYFLT bw, c, d;
-
-    if (freq < 1.0)
-        freq = 1.0;
-    else if (freq > self->nyquist)
-        freq = self->nyquist;
-
-    if (q < 1.0)
-        q = 1.0;
-
-    bw = freq / q;
-    c = MYTAN(self->piOnSr * bw);
-    d = 2.0 * MYCOS(2.0 * self->piOnSr * freq);
-
-    self->a0 = self->a2 = 1.0 / (1.0 + c);
-    self->a1 = self->b1 = -self->a0 * d;
-    self->b2 = self->a0 * (1.0 - c);
+    asig_but_br_process(&self->dsp);
 }
 
-static void
-ButBR_filters_ii(ButBR *self)
+static int ButBR_traverse(ButBR *self, visitproc visit, void *arg)
 {
-    MYFLT val, fr, q;
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    fr = PyFloat_AS_DOUBLE(self->freq);
-    q = PyFloat_AS_DOUBLE(self->q);
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
+    Py_VISIT(self->input.object);
+    Py_VISIT(self->input.stream);
+    Py_VISIT(self->freq.object);
+    Py_VISIT(self->freq.stream);
+    Py_VISIT(self->q.object);
+    Py_VISIT(self->q.stream);
 
-    if (fr != self->last_freq || q != self->last_q)
-    {
-        self->last_freq = fr;
-        self->last_q = q;
-        ButBR_compute_coeffs(self, fr, q);
-    }
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        val = self->a0 * in[i] + self->a1 * self->x1 + self->a2 * self->x2 - self->b1 * self->y1 - self->b2 * self->y2;
-        self->x2 = self->x1;
-        self->x1 = in[i];
-        self->y2 = self->y1;
-        self->data[i] = self->y1 = val;
-    }
-}
-
-static void
-ButBR_filters_ai(ButBR *self)
-{
-    MYFLT val, fr, q;
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT *freq = Stream_getData((Stream *)self->freq_stream);
-    q = PyFloat_AS_DOUBLE(self->q);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        fr = freq[i];
-
-        if (fr != self->last_freq || q != self->last_q)
-        {
-            self->last_freq = fr;
-            self->last_q = q;
-            ButBR_compute_coeffs(self, fr, q);
-        }
-
-        val = self->a0 * in[i] + self->a1 * self->x1 + self->a2 * self->x2 - self->b1 * self->y1 - self->b2 * self->y2;
-        self->x2 = self->x1;
-        self->x1 = in[i];
-        self->y2 = self->y1;
-        self->data[i] = self->y1 = val;
-    }
-}
-
-static void
-ButBR_filters_ia(ButBR *self)
-{
-    MYFLT val, fr, q;
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    fr = PyFloat_AS_DOUBLE(self->freq);
-    MYFLT *qst = Stream_getData((Stream *)self->q_stream);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        q = qst[i];
-
-        if (fr != self->last_freq || q != self->last_q)
-        {
-            self->last_freq = fr;
-            self->last_q = q;
-            ButBR_compute_coeffs(self, fr, q);
-        }
-
-        val = self->a0 * in[i] + self->a1 * self->x1 + self->a2 * self->x2 - self->b1 * self->y1 - self->b2 * self->y2;
-        self->x2 = self->x1;
-        self->x1 = in[i];
-        self->y2 = self->y1;
-        self->data[i] = self->y1 = val;
-    }
-}
-
-static void
-ButBR_filters_aa(ButBR *self)
-{
-    MYFLT val, fr, q;
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT *freq = Stream_getData((Stream *)self->freq_stream);
-    MYFLT *qst = Stream_getData((Stream *)self->q_stream);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        fr = freq[i];
-        q = qst[i];
-
-        if (fr != self->last_freq || q != self->last_q)
-        {
-            self->last_freq = fr;
-            self->last_q = q;
-            ButBR_compute_coeffs(self, fr, q);
-        }
-
-        val = self->a0 * in[i] + self->a1 * self->x1 + self->a2 * self->x2 - self->b1 * self->y1 - self->b2 * self->y2;
-        self->x2 = self->x1;
-        self->x1 = in[i];
-        self->y2 = self->y1;
-        self->data[i] = self->y1 = val;
-    }
-}
-
-static void ButBR_postprocessing_ii(ButBR *self) { POST_PROCESSING_II };
-static void ButBR_postprocessing_ai(ButBR *self) { POST_PROCESSING_AI };
-static void ButBR_postprocessing_ia(ButBR *self) { POST_PROCESSING_IA };
-static void ButBR_postprocessing_aa(ButBR *self) { POST_PROCESSING_AA };
-static void ButBR_postprocessing_ireva(ButBR *self) { POST_PROCESSING_IREVA };
-static void ButBR_postprocessing_areva(ButBR *self) { POST_PROCESSING_AREVA };
-static void ButBR_postprocessing_revai(ButBR *self) { POST_PROCESSING_REVAI };
-static void ButBR_postprocessing_revaa(ButBR *self) { POST_PROCESSING_REVAA };
-static void ButBR_postprocessing_revareva(ButBR *self) { POST_PROCESSING_REVAREVA };
-
-static void
-ButBR_setProcMode(ButBR *self)
-{
-    int procmode, muladdmode;
-    procmode = self->modebuffer[2] + self->modebuffer[3] * 10;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
-
-    switch (procmode)
-    {
-        case 0:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(ButBR_filters_ii);
-            break;
-
-        case 1:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(ButBR_filters_ai);
-            break;
-
-        case 10:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(ButBR_filters_ia);
-            break;
-
-        case 11:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(ButBR_filters_aa);
-            break;
-    }
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(ButBR_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(ButBR_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(ButBR_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(ButBR_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(ButBR_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(ButBR_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(ButBR_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(ButBR_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(ButBR_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-ButBR_compute_next_data_frame(ButBR *self)
-{
-    (*self->proc_func_ptr)(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-ButBR_traverse(ButBR *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->input);
-    Py_VISIT(self->freq);
-    Py_VISIT(self->q);
     return 0;
 }
 
-static int
-ButBR_clear(ButBR *self)
+static int ButBR_clear(ButBR *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->input);
-    Py_CLEAR(self->freq);
-    Py_CLEAR(self->q);
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_but_br_destroy(&self->dsp);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Asig_ClearParameter(&self->input);
+    Asig_ClearParameter(&self->freq);
+    Asig_ClearParameter(&self->q);
+    Py_CLEAR(self->server);
+
     return 0;
 }
 
-static void
-ButBR_dealloc(ButBR* self)
+static void ButBR_dealloc(ButBR *self)
 {
-    pyo_DEALLOC
+    pyo_GC_UNTRACK(self);
     ButBR_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-ButBR_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject *ButBR_getServer(ButBR *self)
 {
-    int i;
-    PyObject *inputtmp, *input_streamtmp, *freqtmp = NULL, *qtmp = NULL, *multmp = NULL, *addtmp = NULL;
-    ButBR *self;
-    self = (ButBR *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    GET_SERVER
+}
+
+static PyObject *ButBR_getStream(ButBR *self)
+{
+    GET_STREAM
+}
+
+static PyObject *ButBR_play(ButBR *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 0);
+}
+
+static PyObject *ButBR_stop(ButBR *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Stop(&self->dsp.base, args, kwds);
+}
+
+static PyObject *ButBR_setMul(ButBR *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *ButBR_setAdd(ButBR *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *ButBR_setDiv(ButBR *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *ButBR_setSub(ButBR *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *ButBR_multiply(ButBR *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject *ButBR_add(ButBR *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject *ButBR_sub(ButBR *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject *ButBR_div(ButBR *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject *ButBR_inplace_multiply(ButBR *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject *ButBR_inplace_add(ButBR *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject *ButBR_inplace_sub(ButBR *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject *ButBR_inplace_div(ButBR *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject *ButBR_get_mul(ButBR *self, void *closure)
+{
+    (void)closure;
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int ButBR_set_mul(ButBR *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = ButBR_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+    return 0;
+}
+
+static PyObject *ButBR_get_add(ButBR *self, void *closure)
+{
+    (void)closure;
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int ButBR_set_add(ButBR *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = ButBR_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+    return 0;
+}
+
+static PyObject *ButBR_out(ButBR *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 1);
+}
+
+static void ButBR_apply_freq(void *object, double value, const asig_stream *source)
+{
+    filter_error(asig_but_br_set_freq(object, value, source));
+}
+
+static PyObject *ButBR_setFreq(ButBR *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->freq, ButBR_apply_freq, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *ButBR_get_freq(ButBR *self, void *closure)
+{
+    return Asig_GetParameter(&self->freq, self->dsp.freq);
+}
+
+static int ButBR_set_freq(ButBR *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete freq.");
+
+        return -1;
+    }
+
+    PyObject *result = ButBR_setFreq(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void ButBR_apply_q(void *object, double value, const asig_stream *source)
+{
+    filter_error(asig_but_br_set_q(object, value, source));
+}
+
+static PyObject *ButBR_setQ(ButBR *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->q, ButBR_apply_q, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *ButBR_get_q(ButBR *self, void *closure)
+{
+    return Asig_GetParameter(&self->q, self->dsp.q);
+}
+
+static int ButBR_set_q(ButBR *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete q.");
+
+        return -1;
+    }
+
+    PyObject *result = ButBR_setQ(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *ButBR_get_input(ButBR *self, void *closure)
+{
+    return Py_NewRef(self->input.object);
+}
+
+static int ButBR_set_input(ButBR *self, PyObject *value, void *closure)
+{
+    AsigParameter replacement = {0};
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete input.");
+
+        return -1;
+    }
+
+    if (filter_input(&replacement, value, self->dsp.base.bufsize) < 0)
+    {
+        return -1;
+    }
+
+    if (filter_error(asig_but_br_set_input(&self->dsp, replacement.stream->core)) < 0)
+    {
+        Asig_ClearParameter(&replacement);
+
+        return -1;
+    }
+
+    Asig_ClearParameter(&self->input);
+    self->input = replacement;
+
+    return 0;
+}
+
+static PyObject *ButBR_setInput(ButBR *self, PyObject *arg)
+{
+    if (ButBR_set_input(self, arg, NULL) < 0)
+    {
         return NULL;
+    }
 
-    self->freq = PyFloat_FromDouble(1000);
-    self->q = PyFloat_FromDouble(1);
-    self->last_freq = self->last_q = -1.0;
-    self->x1 = self->x2 = self->y1 = self->y2 = 0.0;
-    self->a0 = self->a1 = self->a2 = self->b1 = self->b2 = 0.0;
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
-    self->modebuffer[2] = 0;
-    self->modebuffer[3] = 0;
+    Py_RETURN_NONE;
+}
 
-    INIT_OBJECT_COMMON
+static PyObject *ButBR_new(PyTypeObject *subtype, PyObject *args, PyObject *kwds)
+{
+    PyObject *input = NULL;
+    PyObject *freq = NULL;
+    PyObject *q = NULL;
+    PyObject *mul = NULL;
+    PyObject *add = NULL;
 
-    self->nyquist = (MYFLT)self->sr * 0.49;
-    self->piOnSr = PI / (MYFLT)self->sr;
+    /* Public constructor keyword order. */
+    static char *keywords[] = {"input", "freq", "q", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(
+        args,
+        kwds,
+        "O|OOOO",
+        keywords,
+        &input,
+        &freq,
+        &q,
+        &mul,
+        &add
+    ))
+    {
+        return NULL;
+    }
 
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(ButBR_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(ButBR_setProcMode);
+    ButBR *self = (ButBR *)subtype->tp_alloc(subtype, 0);
+    if (!self)
+    {
+        return NULL;
+    }
 
-    static char *kwlist[] = {"input", "freq", "q", "mul", "add", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "O|OOOO", kwlist, &inputtmp, &freqtmp, &qtmp, &multmp, &addtmp)) {
+    INIT_OBJECT_COMMON_DSP
+    asig_server *server = &((Server *)self->server)->dsp;
+    int frames = asig_server_get_buffer_size(server);
+    if (filter_input(&self->input, input, frames) < 0)
+    {
         Py_DECREF(self);
+
         return NULL;
     }
 
-    INIT_INPUT_STREAM
-
-    if (freqtmp)
+    asig_status status = asig_but_br_init_from_server(
+        &self->dsp,
+        server,
+        self->input.stream->core,
+        NULL
+    );
+    if (filter_error(status) < 0)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFreq", freqtmp);
+        Py_DECREF(self);
+
+        return NULL;
     }
 
-    if (qtmp)
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(ButBR_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    if (freq)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setQ", qtmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFreq", freq);
     }
 
-    if (multmp)
+    if (q)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setQ", q);
     }
 
-    if (addtmp)
+    if (mul)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", mul);
+    }
+
+    if (add)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", add);
     }
 
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
 
-    (*self->mode_func_ptr)(self);
-
     return (PyObject *)self;
 }
 
-static PyObject * ButBR_getServer(ButBR* self) { GET_SERVER };
-static PyObject * ButBR_getStream(ButBR* self) { GET_STREAM };
-static PyObject * ButBR_setMul(ButBR *self, PyObject *arg) { SET_MUL };
-static PyObject * ButBR_setAdd(ButBR *self, PyObject *arg) { SET_ADD };
-static PyObject * ButBR_setSub(ButBR *self, PyObject *arg) { SET_SUB };
-static PyObject * ButBR_setDiv(ButBR *self, PyObject *arg) { SET_DIV };
-
-static PyObject * ButBR_play(ButBR *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * ButBR_out(ButBR *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * ButBR_stop(ButBR *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * ButBR_multiply(ButBR *self, PyObject *arg) { MULTIPLY };
-static PyObject * ButBR_inplace_multiply(ButBR *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * ButBR_add(ButBR *self, PyObject *arg) { ADD };
-static PyObject * ButBR_inplace_add(ButBR *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * ButBR_sub(ButBR *self, PyObject *arg) { SUB };
-static PyObject * ButBR_inplace_sub(ButBR *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * ButBR_div(ButBR *self, PyObject *arg) { DIV };
-static PyObject * ButBR_inplace_div(ButBR *self, PyObject *arg) { INPLACE_DIV };
-
-static PyObject * ButBR_setFreq(ButBR *self, PyObject *arg) { SET_PARAM(self->freq, self->freq_stream, 2); }
-static PyObject * ButBR_setQ(ButBR *self, PyObject *arg) { SET_PARAM(self->q, self->q_stream, 3); }
-
-static PyMemberDef ButBR_members[] =
-{
-    {"server", T_OBJECT_EX, offsetof(ButBR, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(ButBR, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(ButBR, input), 0, "Input sound object."},
-    {"freq", T_OBJECT_EX, offsetof(ButBR, freq), 0, "Cutoff frequency in cycle per second."},
-    {"q", T_OBJECT_EX, offsetof(ButBR, q), 0, "Q factor."},
-    {"mul", T_OBJECT_EX, offsetof(ButBR, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(ButBR, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
+/* Native-backed properties and immutable binding identities for ButBR. */
+static PyGetSetDef ButBR_getset[] = {
+    {"input", (getter)ButBR_get_input, (setter)ButBR_set_input, NULL, NULL},
+    {"freq", (getter)ButBR_get_freq, (setter)ButBR_set_freq, NULL, NULL},
+    {"q", (getter)ButBR_get_q, (setter)ButBR_set_q, NULL, NULL},
+    {"mul", (getter)ButBR_get_mul, (setter)ButBR_set_mul, NULL, NULL},
+    {"add", (getter)ButBR_get_add, (setter)ButBR_set_add, NULL, NULL},
+    {NULL}
 };
 
-static PyMethodDef ButBR_methods[] =
-{
-    {"getServer", (PyCFunction)ButBR_getServer, METH_NOARGS, "Returns server object."},
-    {"_getStream", (PyCFunction)ButBR_getStream, METH_NOARGS, "Returns stream object."},
-    {"play", (PyCFunction)ButBR_play, METH_VARARGS | METH_KEYWORDS, "Starts computing without sending sound to soundcard."},
-    {"out", (PyCFunction)ButBR_out, METH_VARARGS | METH_KEYWORDS, "Starts computing and sends sound to soundcard channel speficied by argument."},
-    {"stop", (PyCFunction)ButBR_stop, METH_VARARGS | METH_KEYWORDS, "Stops computing."},
-    {"setFreq", (PyCFunction)ButBR_setFreq, METH_O, "Sets filter cutoff frequency in cycle per second."},
-    {"setQ", (PyCFunction)ButBR_setQ, METH_O, "Sets filter Q factor."},
-    {"setMul", (PyCFunction)ButBR_setMul, METH_O, "Sets oscillator mul factor."},
-    {"setAdd", (PyCFunction)ButBR_setAdd, METH_O, "Sets oscillator add factor."},
-    {"setSub", (PyCFunction)ButBR_setSub, METH_O, "Sets inverse add factor."},
-    {"setDiv", (PyCFunction)ButBR_setDiv, METH_O, "Sets inverse mul factor."},
-    {NULL}  /* Sentinel */
+/* Read-only server and stream references for ButBR. */
+static PyMemberDef ButBR_members[] = {
+    {"server", T_OBJECT_EX, offsetof(ButBR, server), READONLY, "Server."},
+    {"stream", T_OBJECT_EX, offsetof(ButBR, stream), READONLY, "Stream."},
+    {NULL}
 };
 
+/* Public adapter methods for ButBR. */
+static PyMethodDef ButBR_methods[] = {
+    {"getServer", (PyCFunction)ButBR_getServer, METH_NOARGS, "getServer."},
+    {"_getStream", (PyCFunction)ButBR_getStream, METH_NOARGS, "_getStream."},
+    {"play", (PyCFunction)ButBR_play, METH_VARARGS | METH_KEYWORDS, "play."},
+    {"stop", (PyCFunction)ButBR_stop, METH_VARARGS | METH_KEYWORDS, "stop."},
+    {"out", (PyCFunction)ButBR_out, METH_VARARGS | METH_KEYWORDS, "out."},
+    {"setMul", (PyCFunction)ButBR_setMul, METH_O, "setMul."},
+    {"setAdd", (PyCFunction)ButBR_setAdd, METH_O, "setAdd."},
+    {"setDiv", (PyCFunction)ButBR_setDiv, METH_O, "setDiv."},
+    {"setSub", (PyCFunction)ButBR_setSub, METH_O, "setSub."},
+    {"setInput", (PyCFunction)ButBR_setInput, METH_O, "setInput."},
+    {"setFreq", (PyCFunction)ButBR_setFreq, METH_O, "setFreq."},
+    {"setQ", (PyCFunction)ButBR_setQ, METH_O, "setQ."},
+    {NULL}
+};
+
+/* Python heap type slots for ButBR. */
 static PyType_Slot ButBRType_slots[] = {
-    {Py_tp_dealloc, ButBR_dealloc},
     {Py_tp_doc, "ButBR objects. Second-order Butterworth band-reject filter."},
+    {Py_tp_dealloc, ButBR_dealloc},
     {Py_tp_traverse, ButBR_traverse},
     {Py_tp_clear, ButBR_clear},
     {Py_tp_methods, ButBR_methods},
     {Py_tp_members, ButBR_members},
+    {Py_tp_getset, ButBR_getset},
+    {Py_tp_new, ButBR_new},
+    {Py_nb_multiply, ButBR_multiply},
     {Py_nb_add, ButBR_add},
     {Py_nb_subtract, ButBR_sub},
-    {Py_nb_multiply, ButBR_multiply},
     {Py_nb_true_divide, ButBR_div},
+    {Py_nb_inplace_multiply, ButBR_inplace_multiply},
     {Py_nb_inplace_add, ButBR_inplace_add},
     {Py_nb_inplace_subtract, ButBR_inplace_sub},
-    {Py_nb_inplace_multiply, ButBR_inplace_multiply},
     {Py_nb_inplace_true_divide, ButBR_inplace_div},
-    {Py_tp_new, ButBR_new},
     {0, NULL}
 };
 
-static PyType_Spec ButBRType_spec =
-{
-    "_pyo.ButBR_base",
-    sizeof(ButBR),
-    0,
-    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
-    ButBRType_slots
+/* Python heap type specification for ButBR. */
+static PyType_Spec ButBRType_spec = {
+    "_pyo.ButBR_base", sizeof(ButBR), 0,
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC, ButBRType_slots
 };
 
-PyTypeObject *
-PyoCreateButBRType(PyObject *module)
+PyTypeObject *PyoCreateButBRType(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &ButBRType_spec, NULL);
 }
 
-/****************/
-/** ComplexRes **/
-/****************/
+/* Python source owners and concrete native ComplexRes state. */
 typedef struct
 {
-    pyo_audio_HEAD
-    PyObject *input;
-    Stream *input_stream;
-    PyObject *freq;
-    Stream *freq_stream;
-    PyObject *decay;
-    Stream *decay_stream;
-    int modebuffer[4]; // need at least 2 slots for mul & add
-    MYFLT last_freq;
-    MYFLT last_decay;
-    MYFLT oneOnSr;
-    // variables
-    MYFLT res;
-    MYFLT norm;
-    MYFLT coeffx;
-    MYFLT coeffy;
-    // sample memories
-    MYFLT x;
-    MYFLT y;
+    asig_audio_HEAD
+    AsigParameter input;
+    AsigParameter freq;
+    AsigParameter decay;
+    asig_complex_res dsp;
 } ComplexRes;
 
-static void
-ComplexRes_filters_ii(ComplexRes *self)
+static void ComplexRes_compute(ComplexRes *self)
 {
-    int i;
-    MYFLT ang, x, y;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT freq = PyFloat_AS_DOUBLE(self->freq);
-    MYFLT decay = PyFloat_AS_DOUBLE(self->decay);
-
-    if (decay <= 0.0001)
-        decay = 0.0001;
-
-    if (decay != self->last_decay || freq != self->last_freq)
-    {
-        self->res = MYEXP(-1.0 / (decay * self->sr));
-        //self->norm = (1.0-self->res*self->res)/self->res;
-        self->last_decay = decay;
-        ang = (freq * self->oneOnSr) * TWOPI;
-        self->coeffx = self->res * MYCOS(ang);
-        self->coeffy = self->res * MYSIN(ang);
-        self->last_freq = freq;
-    }
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        x = self->coeffx * self->x - self->coeffy * self->y + in[i];
-        y = self->coeffy * self->x + self->coeffx * self->y;
-        self->data[i] = y * self->norm;
-        self->x = x;
-        self->y = y;
-    }
+    asig_complex_res_process(&self->dsp);
 }
 
-static void
-ComplexRes_filters_ai(ComplexRes *self)
+static int ComplexRes_traverse(ComplexRes *self, visitproc visit, void *arg)
 {
-    int i, check = 0;
-    MYFLT freq, ang, x, y;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT *fr = Stream_getData((Stream *)self->freq_stream);
-    MYFLT decay = PyFloat_AS_DOUBLE(self->decay);
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
+    Py_VISIT(self->input.object);
+    Py_VISIT(self->input.stream);
+    Py_VISIT(self->freq.object);
+    Py_VISIT(self->freq.stream);
+    Py_VISIT(self->decay.object);
+    Py_VISIT(self->decay.stream);
 
-    if (decay <= 0.0001)
-        decay = 0.0001;
-
-    if (decay != self->last_decay)
-    {
-        self->res = MYEXP(-1.0 / (decay * self->sr));
-        //self->norm = (1.0-self->res*self->res)/self->res;
-        self->last_decay = decay;
-        check = 1;
-    }
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        freq = fr[i];
-
-        if (freq != self->last_freq || check)
-        {
-            ang = (freq * self->oneOnSr) * TWOPI;
-            self->coeffx = self->res * MYCOS(ang);
-            self->coeffy = self->res * MYSIN(ang);
-            self->last_freq = freq;
-            check = 0;
-        }
-
-        x = self->coeffx * self->x - self->coeffy * self->y + in[i];
-        y = self->coeffy * self->x + self->coeffx * self->y;
-        self->data[i] = y * self->norm;
-        self->x = x;
-        self->y = y;
-    }
-}
-
-static void
-ComplexRes_filters_ia(ComplexRes *self)
-{
-    int i;
-    MYFLT decay, ang, x, y;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT freq = PyFloat_AS_DOUBLE(self->freq);
-    MYFLT *dec = Stream_getData((Stream *)self->decay_stream);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        decay = dec[i];
-
-        if (decay <= 0.0001)
-            decay = 0.0001;
-
-        if (freq != self->last_freq || decay != self->last_decay)
-        {
-            self->res = MYEXP(-1.0 / (decay * self->sr));
-            //self->norm = (1.0-self->res*self->res)/self->res;
-            self->last_decay = decay;
-            ang = (freq * self->oneOnSr) * TWOPI;
-            self->coeffx = self->res * MYCOS(ang);
-            self->coeffy = self->res * MYSIN(ang);
-            self->last_freq = freq;
-        }
-
-        x = self->coeffx * self->x - self->coeffy * self->y + in[i];
-        y = self->coeffy * self->x + self->coeffx * self->y;
-        self->data[i] = y * self->norm;
-        self->x = x;
-        self->y = y;
-    }
-}
-
-static void
-ComplexRes_filters_aa(ComplexRes *self)
-{
-    int i;
-    MYFLT freq, decay, ang, x, y;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT *fr = Stream_getData((Stream *)self->freq_stream);
-    MYFLT *dec = Stream_getData((Stream *)self->decay_stream);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        freq = fr[i];
-        decay = dec[i];
-
-        if (decay <= 0.0001)
-            decay = 0.0001;
-
-        if (freq != self->last_freq || decay != self->last_decay)
-        {
-            self->res = MYEXP(-1.0 / (decay * self->sr));
-            //self->norm = (1.0-self->res*self->res)/self->res;
-            self->last_decay = decay;
-            ang = (freq * self->oneOnSr) * TWOPI;
-            self->coeffx = self->res * MYCOS(ang);
-            self->coeffy = self->res * MYSIN(ang);
-            self->last_freq = freq;
-        }
-
-        x = self->coeffx * self->x - self->coeffy * self->y + in[i];
-        y = self->coeffy * self->x + self->coeffx * self->y;
-        self->data[i] = y * self->norm;
-        self->x = x;
-        self->y = y;
-    }
-}
-
-static void ComplexRes_postprocessing_ii(ComplexRes *self) { POST_PROCESSING_II };
-static void ComplexRes_postprocessing_ai(ComplexRes *self) { POST_PROCESSING_AI };
-static void ComplexRes_postprocessing_ia(ComplexRes *self) { POST_PROCESSING_IA };
-static void ComplexRes_postprocessing_aa(ComplexRes *self) { POST_PROCESSING_AA };
-static void ComplexRes_postprocessing_ireva(ComplexRes *self) { POST_PROCESSING_IREVA };
-static void ComplexRes_postprocessing_areva(ComplexRes *self) { POST_PROCESSING_AREVA };
-static void ComplexRes_postprocessing_revai(ComplexRes *self) { POST_PROCESSING_REVAI };
-static void ComplexRes_postprocessing_revaa(ComplexRes *self) { POST_PROCESSING_REVAA };
-static void ComplexRes_postprocessing_revareva(ComplexRes *self) { POST_PROCESSING_REVAREVA };
-
-static void
-ComplexRes_setProcMode(ComplexRes *self)
-{
-    int procmode, muladdmode;
-    procmode = self->modebuffer[2] + self->modebuffer[3] * 10;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
-
-    switch (procmode)
-    {
-        case 0:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(ComplexRes_filters_ii);
-            break;
-
-        case 1:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(ComplexRes_filters_ai);
-            break;
-
-        case 10:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(ComplexRes_filters_ia);
-            break;
-
-        case 11:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(ComplexRes_filters_aa);
-            break;
-    }
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(ComplexRes_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(ComplexRes_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(ComplexRes_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(ComplexRes_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(ComplexRes_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(ComplexRes_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(ComplexRes_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(ComplexRes_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(ComplexRes_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-ComplexRes_compute_next_data_frame(ComplexRes *self)
-{
-    (*self->proc_func_ptr)(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-ComplexRes_traverse(ComplexRes *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->input);
-    Py_VISIT(self->freq);
-    Py_VISIT(self->decay);
     return 0;
 }
 
-static int
-ComplexRes_clear(ComplexRes *self)
+static int ComplexRes_clear(ComplexRes *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->input);
-    Py_CLEAR(self->freq);
-    Py_CLEAR(self->decay);
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_complex_res_destroy(&self->dsp);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Asig_ClearParameter(&self->input);
+    Asig_ClearParameter(&self->freq);
+    Asig_ClearParameter(&self->decay);
+    Py_CLEAR(self->server);
+
     return 0;
 }
 
-static void
-ComplexRes_dealloc(ComplexRes* self)
+static void ComplexRes_dealloc(ComplexRes *self)
 {
-    pyo_DEALLOC
+    pyo_GC_UNTRACK(self);
     ComplexRes_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-ComplexRes_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject *ComplexRes_getServer(ComplexRes *self)
 {
-    int i;
-    PyObject *inputtmp, *input_streamtmp, *freqtmp = NULL, *decaytmp = NULL, *multmp = NULL, *addtmp = NULL;
-    ComplexRes *self;
-    self = (ComplexRes *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    GET_SERVER
+}
+
+static PyObject *ComplexRes_getStream(ComplexRes *self)
+{
+    GET_STREAM
+}
+
+static PyObject *ComplexRes_play(ComplexRes *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 0);
+}
+
+static PyObject *ComplexRes_stop(ComplexRes *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Stop(&self->dsp.base, args, kwds);
+}
+
+static PyObject *ComplexRes_setMul(ComplexRes *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *ComplexRes_setAdd(ComplexRes *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *ComplexRes_setDiv(ComplexRes *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *ComplexRes_setSub(ComplexRes *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *ComplexRes_multiply(ComplexRes *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject *ComplexRes_add(ComplexRes *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject *ComplexRes_sub(ComplexRes *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject *ComplexRes_div(ComplexRes *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject *ComplexRes_inplace_multiply(ComplexRes *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject *ComplexRes_inplace_add(ComplexRes *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject *ComplexRes_inplace_sub(ComplexRes *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject *ComplexRes_inplace_div(ComplexRes *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject *ComplexRes_get_mul(ComplexRes *self, void *closure)
+{
+    (void)closure;
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int ComplexRes_set_mul(ComplexRes *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = ComplexRes_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+    return 0;
+}
+
+static PyObject *ComplexRes_get_add(ComplexRes *self, void *closure)
+{
+    (void)closure;
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int ComplexRes_set_add(ComplexRes *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = ComplexRes_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+    return 0;
+}
+
+static PyObject *ComplexRes_out(ComplexRes *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 1);
+}
+
+static void ComplexRes_apply_freq(void *object, double value, const asig_stream *source)
+{
+    filter_error(asig_complex_res_set_freq(object, value, source));
+}
+
+static PyObject *ComplexRes_setFreq(ComplexRes *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->freq, ComplexRes_apply_freq, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *ComplexRes_get_freq(ComplexRes *self, void *closure)
+{
+    return Asig_GetParameter(&self->freq, self->dsp.freq);
+}
+
+static int ComplexRes_set_freq(ComplexRes *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete freq.");
+
+        return -1;
+    }
+
+    PyObject *result = ComplexRes_setFreq(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void ComplexRes_apply_decay(void *object, double value, const asig_stream *source)
+{
+    filter_error(asig_complex_res_set_decay(object, value, source));
+}
+
+static PyObject *ComplexRes_setDecay(ComplexRes *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->decay, ComplexRes_apply_decay, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *ComplexRes_get_decay(ComplexRes *self, void *closure)
+{
+    return Asig_GetParameter(&self->decay, self->dsp.decay);
+}
+
+static int ComplexRes_set_decay(ComplexRes *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete decay.");
+
+        return -1;
+    }
+
+    PyObject *result = ComplexRes_setDecay(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *ComplexRes_get_input(ComplexRes *self, void *closure)
+{
+    return Py_NewRef(self->input.object);
+}
+
+static int ComplexRes_set_input(ComplexRes *self, PyObject *value, void *closure)
+{
+    AsigParameter replacement = {0};
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete input.");
+
+        return -1;
+    }
+
+    if (filter_input(&replacement, value, self->dsp.base.bufsize) < 0)
+    {
+        return -1;
+    }
+
+    if (filter_error(asig_complex_res_set_input(&self->dsp, replacement.stream->core)) < 0)
+    {
+        Asig_ClearParameter(&replacement);
+
+        return -1;
+    }
+
+    Asig_ClearParameter(&self->input);
+    self->input = replacement;
+
+    return 0;
+}
+
+static PyObject *ComplexRes_setInput(ComplexRes *self, PyObject *arg)
+{
+    if (ComplexRes_set_input(self, arg, NULL) < 0)
+    {
         return NULL;
+    }
 
-    self->freq = PyFloat_FromDouble(1000);
-    self->decay = PyFloat_FromDouble(.25);
-    self->last_freq = self->last_decay = -1.0;
-    self->x = self->y = 0.0;
-    self->res = 1.0;
-    self->norm = 0.01; /* normalization factor fixed at -40 dB */
-    self->coeffx = self->coeffy = 0.0;
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
-    self->modebuffer[2] = 0;
-    self->modebuffer[3] = 0;
+    Py_RETURN_NONE;
+}
 
-    INIT_OBJECT_COMMON
+static PyObject *ComplexRes_new(PyTypeObject *subtype, PyObject *args, PyObject *kwds)
+{
+    PyObject *input = NULL;
+    PyObject *freq = NULL;
+    PyObject *decay = NULL;
+    PyObject *mul = NULL;
+    PyObject *add = NULL;
 
-    self->oneOnSr = 1.0 / self->sr;
+    /* Public constructor keyword order. */
+    static char *keywords[] = {"input", "freq", "decay", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(
+        args,
+        kwds,
+        "O|OOOO",
+        keywords,
+        &input,
+        &freq,
+        &decay,
+        &mul,
+        &add
+    ))
+    {
+        return NULL;
+    }
 
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(ComplexRes_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(ComplexRes_setProcMode);
+    ComplexRes *self = (ComplexRes *)subtype->tp_alloc(subtype, 0);
+    if (!self)
+    {
+        return NULL;
+    }
 
-    static char *kwlist[] = {"input", "freq", "decay", "mul", "add", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "O|OOOO", kwlist, &inputtmp, &freqtmp, &decaytmp, &multmp, &addtmp)) {
+    INIT_OBJECT_COMMON_DSP
+    asig_server *server = &((Server *)self->server)->dsp;
+    int frames = asig_server_get_buffer_size(server);
+    if (filter_input(&self->input, input, frames) < 0)
+    {
         Py_DECREF(self);
+
         return NULL;
     }
 
-    INIT_INPUT_STREAM
-
-    if (freqtmp)
+    asig_status status = asig_complex_res_init_from_server(
+        &self->dsp,
+        server,
+        self->input.stream->core,
+        NULL
+    );
+    if (filter_error(status) < 0)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFreq", freqtmp);
+        Py_DECREF(self);
+
+        return NULL;
     }
 
-    if (decaytmp)
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(ComplexRes_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    if (freq)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setDecay", decaytmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFreq", freq);
     }
 
-    if (multmp)
+    if (decay)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setDecay", decay);
     }
 
-    if (addtmp)
+    if (mul)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", mul);
+    }
+
+    if (add)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", add);
     }
 
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
 
-    (*self->mode_func_ptr)(self);
-
     return (PyObject *)self;
 }
 
-static PyObject * ComplexRes_getServer(ComplexRes* self) { GET_SERVER };
-static PyObject * ComplexRes_getStream(ComplexRes* self) { GET_STREAM };
-static PyObject * ComplexRes_setMul(ComplexRes *self, PyObject *arg) { SET_MUL };
-static PyObject * ComplexRes_setAdd(ComplexRes *self, PyObject *arg) { SET_ADD };
-static PyObject * ComplexRes_setSub(ComplexRes *self, PyObject *arg) { SET_SUB };
-static PyObject * ComplexRes_setDiv(ComplexRes *self, PyObject *arg) { SET_DIV };
-
-static PyObject * ComplexRes_play(ComplexRes *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * ComplexRes_out(ComplexRes *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * ComplexRes_stop(ComplexRes *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * ComplexRes_multiply(ComplexRes *self, PyObject *arg) { MULTIPLY };
-static PyObject * ComplexRes_inplace_multiply(ComplexRes *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * ComplexRes_add(ComplexRes *self, PyObject *arg) { ADD };
-static PyObject * ComplexRes_inplace_add(ComplexRes *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * ComplexRes_sub(ComplexRes *self, PyObject *arg) { SUB };
-static PyObject * ComplexRes_inplace_sub(ComplexRes *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * ComplexRes_div(ComplexRes *self, PyObject *arg) { DIV };
-static PyObject * ComplexRes_inplace_div(ComplexRes *self, PyObject *arg) { INPLACE_DIV };
-
-static PyObject * ComplexRes_setFreq(ComplexRes *self, PyObject *arg) { SET_PARAM(self->freq, self->freq_stream, 2); }
-static PyObject * ComplexRes_setDecay(ComplexRes *self, PyObject *arg) { SET_PARAM(self->decay, self->decay_stream, 3); }
-
-static PyMemberDef ComplexRes_members[] =
-{
-    {"server", T_OBJECT_EX, offsetof(ComplexRes, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(ComplexRes, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(ComplexRes, input), 0, "Input sound object."},
-    {"freq", T_OBJECT_EX, offsetof(ComplexRes, freq), 0, "Center frequency in cycle per second."},
-    {"decay", T_OBJECT_EX, offsetof(ComplexRes, decay), 0, "Decaying envelope time in seconds."},
-    {"mul", T_OBJECT_EX, offsetof(ComplexRes, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(ComplexRes, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
+/* Native-backed properties and immutable binding identities for ComplexRes. */
+static PyGetSetDef ComplexRes_getset[] = {
+    {"input", (getter)ComplexRes_get_input, (setter)ComplexRes_set_input, NULL, NULL},
+    {"freq", (getter)ComplexRes_get_freq, (setter)ComplexRes_set_freq, NULL, NULL},
+    {"decay", (getter)ComplexRes_get_decay, (setter)ComplexRes_set_decay, NULL, NULL},
+    {"mul", (getter)ComplexRes_get_mul, (setter)ComplexRes_set_mul, NULL, NULL},
+    {"add", (getter)ComplexRes_get_add, (setter)ComplexRes_set_add, NULL, NULL},
+    {NULL}
 };
 
-static PyMethodDef ComplexRes_methods[] =
-{
-    {"getServer", (PyCFunction)ComplexRes_getServer, METH_NOARGS, "Returns server object."},
-    {"_getStream", (PyCFunction)ComplexRes_getStream, METH_NOARGS, "Returns stream object."},
-    {"play", (PyCFunction)ComplexRes_play, METH_VARARGS | METH_KEYWORDS, "Starts computing without sending sound to soundcard."},
-    {"out", (PyCFunction)ComplexRes_out, METH_VARARGS | METH_KEYWORDS, "Starts computing and sends sound to soundcard channel speficied by argument."},
-    {"stop", (PyCFunction)ComplexRes_stop, METH_VARARGS | METH_KEYWORDS, "Stops computing."},
-    {"setFreq", (PyCFunction)ComplexRes_setFreq, METH_O, "Sets filter center frequency in cycle per second."},
-    {"setDecay", (PyCFunction)ComplexRes_setDecay, METH_O, "Sets filter decaying envelope time."},
-    {"setMul", (PyCFunction)ComplexRes_setMul, METH_O, "Sets oscillator mul factor."},
-    {"setAdd", (PyCFunction)ComplexRes_setAdd, METH_O, "Sets oscillator add factor."},
-    {"setSub", (PyCFunction)ComplexRes_setSub, METH_O, "Sets inverse add factor."},
-    {"setDiv", (PyCFunction)ComplexRes_setDiv, METH_O, "Sets inverse mul factor."},
-    {NULL}  /* Sentinel */
+/* Read-only server and stream references for ComplexRes. */
+static PyMemberDef ComplexRes_members[] = {
+    {"server", T_OBJECT_EX, offsetof(ComplexRes, server), READONLY, "Server."},
+    {"stream", T_OBJECT_EX, offsetof(ComplexRes, stream), READONLY, "Stream."},
+    {NULL}
 };
 
+/* Public adapter methods for ComplexRes. */
+static PyMethodDef ComplexRes_methods[] = {
+    {"getServer", (PyCFunction)ComplexRes_getServer, METH_NOARGS, "getServer."},
+    {"_getStream", (PyCFunction)ComplexRes_getStream, METH_NOARGS, "_getStream."},
+    {"play", (PyCFunction)ComplexRes_play, METH_VARARGS | METH_KEYWORDS, "play."},
+    {"stop", (PyCFunction)ComplexRes_stop, METH_VARARGS | METH_KEYWORDS, "stop."},
+    {"out", (PyCFunction)ComplexRes_out, METH_VARARGS | METH_KEYWORDS, "out."},
+    {"setMul", (PyCFunction)ComplexRes_setMul, METH_O, "setMul."},
+    {"setAdd", (PyCFunction)ComplexRes_setAdd, METH_O, "setAdd."},
+    {"setDiv", (PyCFunction)ComplexRes_setDiv, METH_O, "setDiv."},
+    {"setSub", (PyCFunction)ComplexRes_setSub, METH_O, "setSub."},
+    {"setInput", (PyCFunction)ComplexRes_setInput, METH_O, "setInput."},
+    {"setFreq", (PyCFunction)ComplexRes_setFreq, METH_O, "setFreq."},
+    {"setDecay", (PyCFunction)ComplexRes_setDecay, METH_O, "setDecay."},
+    {NULL}
+};
+
+/* Python heap type slots for ComplexRes. */
 static PyType_Slot ComplexResType_slots[] = {
-    {Py_tp_dealloc, ComplexRes_dealloc},
     {Py_tp_doc, "ComplexRes objects. Second order allpass filter."},
+    {Py_tp_dealloc, ComplexRes_dealloc},
     {Py_tp_traverse, ComplexRes_traverse},
     {Py_tp_clear, ComplexRes_clear},
     {Py_tp_methods, ComplexRes_methods},
     {Py_tp_members, ComplexRes_members},
+    {Py_tp_getset, ComplexRes_getset},
+    {Py_tp_new, ComplexRes_new},
+    {Py_nb_multiply, ComplexRes_multiply},
     {Py_nb_add, ComplexRes_add},
     {Py_nb_subtract, ComplexRes_sub},
-    {Py_nb_multiply, ComplexRes_multiply},
     {Py_nb_true_divide, ComplexRes_div},
+    {Py_nb_inplace_multiply, ComplexRes_inplace_multiply},
     {Py_nb_inplace_add, ComplexRes_inplace_add},
     {Py_nb_inplace_subtract, ComplexRes_inplace_sub},
-    {Py_nb_inplace_multiply, ComplexRes_inplace_multiply},
     {Py_nb_inplace_true_divide, ComplexRes_inplace_div},
-    {Py_tp_new, ComplexRes_new},
     {0, NULL}
 };
 
-static PyType_Spec ComplexResType_spec =
-{
-    "_pyo.ComplexRes_base",
-    sizeof(ComplexRes),
-    0,
-    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
-    ComplexResType_slots
+/* Python heap type specification for ComplexRes. */
+static PyType_Spec ComplexResType_spec = {
+    "_pyo.ComplexRes_base", sizeof(ComplexRes), 0,
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC, ComplexResType_slots
 };
 
-PyTypeObject *
-PyoCreateComplexResType(PyObject *module)
+PyTypeObject *PyoCreateComplexResType(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &ComplexResType_spec, NULL);
 }
 
+/* Python source owners and concrete native MoogLP state. */
 typedef struct
 {
-    pyo_audio_HEAD
-    PyObject *input;
-    Stream *input_stream;
-    PyObject *freq;
-    Stream *freq_stream;
-    PyObject *res;
-    Stream *res_stream;
-    int modebuffer[4]; // need at least 2 slots for mul & add
-    MYFLT nyquist;
-    MYFLT last_freq;
-    MYFLT last_res;
-    // sample memories
-    MYFLT y1;
-    MYFLT y2;
-    MYFLT y3;
-    MYFLT y4;
-    MYFLT oldX;
-    MYFLT oldY1;
-    MYFLT oldY2;
-    MYFLT oldY3;
-    MYFLT oneOverSr;
-    // coefficients
-    MYFLT r;
-    MYFLT p;
-    MYFLT k;
+    asig_audio_HEAD
+    AsigParameter input;
+    AsigParameter freq;
+    AsigParameter res;
+    asig_moog_lp dsp;
 } MoogLP;
 
-static void
-MoogLP_compute_coeffs(MoogLP *self, MYFLT freq, MYFLT res)
+static void MoogLP_compute(MoogLP *self)
 {
-    MYFLT f, fi, t, t2;
-
-    if (freq < 0.1)
-        freq = 0.1;
-    else if (freq > self->nyquist)
-        freq = self->nyquist;
-
-    if (res < 0.0)
-        res = 0.0;
-    else if (res > 10.0)
-        res = 10.0;
-
-    f = (freq + freq) * self->oneOverSr;
-    fi = 1.0 - f;
-    self->p = f * (1.8 - 0.8 * f);
-    self->k = 2.0 * MYSIN(f * PI * 0.5) - 1.0;
-    t = (1.0 - self->p) * 1.386249;
-    t2 = 12.0 + t * t;
-    self->r = res * 0.5 * (t2 + 6.0 * t) / (t2 - 6.0 * t);
-    /* Resonance compensation according to normalized frequency. */
-    self->r *= fi * fi * fi * 0.9 + 0.1;
+    asig_moog_lp_process(&self->dsp);
 }
 
-static void
-MoogLP_filters_ii(MoogLP *self)
+static int MoogLP_traverse(MoogLP *self, visitproc visit, void *arg)
 {
-    MYFLT x, fr, res;
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    fr = PyFloat_AS_DOUBLE(self->freq);
-    res = PyFloat_AS_DOUBLE(self->res);
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
+    Py_VISIT(self->input.object);
+    Py_VISIT(self->input.stream);
+    Py_VISIT(self->freq.object);
+    Py_VISIT(self->freq.stream);
+    Py_VISIT(self->res.object);
+    Py_VISIT(self->res.stream);
 
-    if (fr != self->last_freq || res != self->last_res)
-    {
-        self->last_freq = fr;
-        self->last_res = res;
-        MoogLP_compute_coeffs(self, fr, res);
-    }
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        x = in[i] - self->r * self->y4;
-        self->y1 = (x + self->oldX) * self->p - self->k * self->y1;
-        self->y2 = (self->y1 + self->oldY1) * self->p - self->k * self->y2;
-        self->y3 = (self->y2 + self->oldY2) * self->p - self->k * self->y3;
-        self->y4 = (self->y3 + self->oldY3) * self->p - self->k * self->y4;
-        self->y4 -= (self->y4 * self->y4 * self->y4) * 0.16666666666666666;
-        self->oldX = x;
-        self->oldY1 = self->y1;
-        self->oldY2 = self->y2;
-        self->oldY3 = self->y3;
-        self->data[i] = self->y4;
-    }
-}
-
-static void
-MoogLP_filters_ai(MoogLP *self)
-{
-    MYFLT x, fr, res;
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT *freq = Stream_getData((Stream *)self->freq_stream);
-    res = PyFloat_AS_DOUBLE(self->res);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        fr = freq[i];
-
-        if (fr != self->last_freq || res != self->last_res)
-        {
-            self->last_freq = fr;
-            self->last_res = res;
-            MoogLP_compute_coeffs(self, fr, res);
-        }
-
-        x = in[i] - self->r * self->y4;
-        self->y1 = (x + self->oldX) * self->p - self->k * self->y1;
-        self->y2 = (self->y1 + self->oldY1) * self->p - self->k * self->y2;
-        self->y3 = (self->y2 + self->oldY2) * self->p - self->k * self->y3;
-        self->y4 = (self->y3 + self->oldY3) * self->p - self->k * self->y4;
-        self->y4 -= (self->y4 * self->y4 * self->y4) * 0.16666666666666666;
-        self->oldX = x;
-        self->oldY1 = self->y1;
-        self->oldY2 = self->y2;
-        self->oldY3 = self->y3;
-        self->data[i] = self->y4;
-    }
-}
-
-static void
-MoogLP_filters_ia(MoogLP *self)
-{
-    MYFLT x, fr, res;
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    fr = PyFloat_AS_DOUBLE(self->freq);
-    MYFLT *rz = Stream_getData((Stream *)self->res_stream);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        res = rz[i];
-
-        if (fr != self->last_freq || res != self->last_res)
-        {
-            self->last_freq = fr;
-            self->last_res = res;
-            MoogLP_compute_coeffs(self, fr, res);
-        }
-
-        x = in[i] - self->r * self->y4;
-        self->y1 = (x + self->oldX) * self->p - self->k * self->y1;
-        self->y2 = (self->y1 + self->oldY1) * self->p - self->k * self->y2;
-        self->y3 = (self->y2 + self->oldY2) * self->p - self->k * self->y3;
-        self->y4 = (self->y3 + self->oldY3) * self->p - self->k * self->y4;
-        self->y4 -= (self->y4 * self->y4 * self->y4) * 0.16666666666666666;
-        self->oldX = x;
-        self->oldY1 = self->y1;
-        self->oldY2 = self->y2;
-        self->oldY3 = self->y3;
-        self->data[i] = self->y4;
-    }
-}
-
-static void
-MoogLP_filters_aa(MoogLP *self)
-{
-    MYFLT x, fr, res;
-    int i;
-    MYFLT *in = Stream_getData((Stream *)self->input_stream);
-    MYFLT *freq = Stream_getData((Stream *)self->freq_stream);
-    MYFLT *rz = Stream_getData((Stream *)self->res_stream);
-
-    for (i = 0; i < self->bufsize; i++)
-    {
-        fr = freq[i];
-        res = rz[i];
-
-        if (fr != self->last_freq || res != self->last_res)
-        {
-            self->last_freq = fr;
-            self->last_res = res;
-            MoogLP_compute_coeffs(self, fr, res);
-        }
-
-        x = in[i] - self->r * self->y4;
-        self->y1 = (x + self->oldX) * self->p - self->k * self->y1;
-        self->y2 = (self->y1 + self->oldY1) * self->p - self->k * self->y2;
-        self->y3 = (self->y2 + self->oldY2) * self->p - self->k * self->y3;
-        self->y4 = (self->y3 + self->oldY3) * self->p - self->k * self->y4;
-        self->y4 -= (self->y4 * self->y4 * self->y4) * 0.16666666666666666;
-        self->oldX = x;
-        self->oldY1 = self->y1;
-        self->oldY2 = self->y2;
-        self->oldY3 = self->y3;
-        self->data[i] = self->y4;
-    }
-}
-
-static void MoogLP_postprocessing_ii(MoogLP *self) { POST_PROCESSING_II };
-static void MoogLP_postprocessing_ai(MoogLP *self) { POST_PROCESSING_AI };
-static void MoogLP_postprocessing_ia(MoogLP *self) { POST_PROCESSING_IA };
-static void MoogLP_postprocessing_aa(MoogLP *self) { POST_PROCESSING_AA };
-static void MoogLP_postprocessing_ireva(MoogLP *self) { POST_PROCESSING_IREVA };
-static void MoogLP_postprocessing_areva(MoogLP *self) { POST_PROCESSING_AREVA };
-static void MoogLP_postprocessing_revai(MoogLP *self) { POST_PROCESSING_REVAI };
-static void MoogLP_postprocessing_revaa(MoogLP *self) { POST_PROCESSING_REVAA };
-static void MoogLP_postprocessing_revareva(MoogLP *self) { POST_PROCESSING_REVAREVA };
-
-static void
-MoogLP_setProcMode(MoogLP *self)
-{
-    int procmode, muladdmode;
-    procmode = self->modebuffer[2] + self->modebuffer[3] * 10;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
-
-    switch (procmode)
-    {
-        case 0:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(MoogLP_filters_ii);
-            break;
-
-        case 1:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(MoogLP_filters_ai);
-            break;
-
-        case 10:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(MoogLP_filters_ia);
-            break;
-
-        case 11:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(MoogLP_filters_aa);
-            break;
-    }
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(MoogLP_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(MoogLP_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(MoogLP_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(MoogLP_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(MoogLP_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(MoogLP_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(MoogLP_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(MoogLP_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(MoogLP_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-MoogLP_compute_next_data_frame(MoogLP *self)
-{
-    (*self->proc_func_ptr)(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-MoogLP_traverse(MoogLP *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->input);
-    Py_VISIT(self->freq);
-    Py_VISIT(self->res);
     return 0;
 }
 
-static int
-MoogLP_clear(MoogLP *self)
+static int MoogLP_clear(MoogLP *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->input);
-    Py_CLEAR(self->freq);
-    Py_CLEAR(self->res);
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_moog_lp_destroy(&self->dsp);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Asig_ClearParameter(&self->input);
+    Asig_ClearParameter(&self->freq);
+    Asig_ClearParameter(&self->res);
+    Py_CLEAR(self->server);
+
     return 0;
 }
 
-static void
-MoogLP_dealloc(MoogLP* self)
+static void MoogLP_dealloc(MoogLP *self)
 {
-    pyo_DEALLOC
+    pyo_GC_UNTRACK(self);
     MoogLP_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-MoogLP_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject *MoogLP_getServer(MoogLP *self)
 {
-    int i;
-    PyObject *inputtmp, *input_streamtmp, *freqtmp = NULL, *restmp = NULL, *multmp = NULL, *addtmp = NULL;
-    MoogLP *self;
-    self = (MoogLP *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    GET_SERVER
+}
+
+static PyObject *MoogLP_getStream(MoogLP *self)
+{
+    GET_STREAM
+}
+
+static PyObject *MoogLP_play(MoogLP *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 0);
+}
+
+static PyObject *MoogLP_stop(MoogLP *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Stop(&self->dsp.base, args, kwds);
+}
+
+static PyObject *MoogLP_setMul(MoogLP *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *MoogLP_setAdd(MoogLP *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *MoogLP_setDiv(MoogLP *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *MoogLP_setSub(MoogLP *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *MoogLP_multiply(MoogLP *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject *MoogLP_add(MoogLP *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject *MoogLP_sub(MoogLP *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject *MoogLP_div(MoogLP *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject *MoogLP_inplace_multiply(MoogLP *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject *MoogLP_inplace_add(MoogLP *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject *MoogLP_inplace_sub(MoogLP *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject *MoogLP_inplace_div(MoogLP *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject *MoogLP_get_mul(MoogLP *self, void *closure)
+{
+    (void)closure;
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int MoogLP_set_mul(MoogLP *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = MoogLP_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+    return 0;
+}
+
+static PyObject *MoogLP_get_add(MoogLP *self, void *closure)
+{
+    (void)closure;
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int MoogLP_set_add(MoogLP *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = MoogLP_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+    return 0;
+}
+
+static PyObject *MoogLP_out(MoogLP *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 1);
+}
+
+static void MoogLP_apply_freq(void *object, double value, const asig_stream *source)
+{
+    filter_error(asig_moog_lp_set_freq(object, value, source));
+}
+
+static PyObject *MoogLP_setFreq(MoogLP *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->freq, MoogLP_apply_freq, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *MoogLP_get_freq(MoogLP *self, void *closure)
+{
+    return Asig_GetParameter(&self->freq, self->dsp.freq);
+}
+
+static int MoogLP_set_freq(MoogLP *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete freq.");
+
+        return -1;
+    }
+
+    PyObject *result = MoogLP_setFreq(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void MoogLP_apply_res(void *object, double value, const asig_stream *source)
+{
+    filter_error(asig_moog_lp_set_res(object, value, source));
+}
+
+static PyObject *MoogLP_setRes(MoogLP *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->res, MoogLP_apply_res, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *MoogLP_get_res(MoogLP *self, void *closure)
+{
+    return Asig_GetParameter(&self->res, self->dsp.res);
+}
+
+static int MoogLP_set_res(MoogLP *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete res.");
+
+        return -1;
+    }
+
+    PyObject *result = MoogLP_setRes(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *MoogLP_get_input(MoogLP *self, void *closure)
+{
+    return Py_NewRef(self->input.object);
+}
+
+static int MoogLP_set_input(MoogLP *self, PyObject *value, void *closure)
+{
+    AsigParameter replacement = {0};
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete input.");
+
+        return -1;
+    }
+
+    if (filter_input(&replacement, value, self->dsp.base.bufsize) < 0)
+    {
+        return -1;
+    }
+
+    if (filter_error(asig_moog_lp_set_input(&self->dsp, replacement.stream->core)) < 0)
+    {
+        Asig_ClearParameter(&replacement);
+
+        return -1;
+    }
+
+    Asig_ClearParameter(&self->input);
+    self->input = replacement;
+
+    return 0;
+}
+
+static PyObject *MoogLP_setInput(MoogLP *self, PyObject *arg)
+{
+    if (MoogLP_set_input(self, arg, NULL) < 0)
+    {
         return NULL;
+    }
 
-    self->freq = PyFloat_FromDouble(1000);
-    self->res = PyFloat_FromDouble(1);
-    self->last_freq = self->last_res = -1.0;
-    self->y1 = self->y2 = self->y3 = self->y4 = self->oldX = self->oldY1 = self->oldY2 = self->oldY3 - 0.0;
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
-    self->modebuffer[2] = 0;
-    self->modebuffer[3] = 0;
+    Py_RETURN_NONE;
+}
 
-    INIT_OBJECT_COMMON
+static PyObject *MoogLP_new(PyTypeObject *subtype, PyObject *args, PyObject *kwds)
+{
+    PyObject *input = NULL;
+    PyObject *freq = NULL;
+    PyObject *res = NULL;
+    PyObject *mul = NULL;
+    PyObject *add = NULL;
 
-    self->nyquist = (MYFLT)self->sr * 0.49;
-    self->oneOverSr = 1.0 / (MYFLT)self->sr;
+    /* Public constructor keyword order. */
+    static char *keywords[] = {"input", "freq", "res", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(
+        args,
+        kwds,
+        "O|OOOO",
+        keywords,
+        &input,
+        &freq,
+        &res,
+        &mul,
+        &add
+    ))
+    {
+        return NULL;
+    }
 
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(MoogLP_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(MoogLP_setProcMode);
+    MoogLP *self = (MoogLP *)subtype->tp_alloc(subtype, 0);
+    if (!self)
+    {
+        return NULL;
+    }
 
-    static char *kwlist[] = {"input", "freq", "res", "mul", "add", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "O|OOOO", kwlist, &inputtmp, &freqtmp, &restmp, &multmp, &addtmp)) {
+    INIT_OBJECT_COMMON_DSP
+    asig_server *server = &((Server *)self->server)->dsp;
+    int frames = asig_server_get_buffer_size(server);
+    if (filter_input(&self->input, input, frames) < 0)
+    {
         Py_DECREF(self);
+
         return NULL;
     }
 
-    INIT_INPUT_STREAM
-
-    if (freqtmp)
+    asig_status status = asig_moog_lp_init_from_server(
+        &self->dsp,
+        server,
+        self->input.stream->core,
+        NULL
+    );
+    if (filter_error(status) < 0)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFreq", freqtmp);
+        Py_DECREF(self);
+
+        return NULL;
     }
 
-    if (restmp)
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(MoogLP_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    if (freq)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setRes", restmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFreq", freq);
     }
 
-    if (multmp)
+    if (res)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setRes", res);
     }
 
-    if (addtmp)
+    if (mul)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", mul);
+    }
+
+    if (add)
+    {
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", add);
     }
 
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
 
-    (*self->mode_func_ptr)(self);
-
     return (PyObject *)self;
 }
 
-static PyObject * MoogLP_getServer(MoogLP* self) { GET_SERVER };
-static PyObject * MoogLP_getStream(MoogLP* self) { GET_STREAM };
-static PyObject * MoogLP_setMul(MoogLP *self, PyObject *arg) { SET_MUL };
-static PyObject * MoogLP_setAdd(MoogLP *self, PyObject *arg) { SET_ADD };
-static PyObject * MoogLP_setSub(MoogLP *self, PyObject *arg) { SET_SUB };
-static PyObject * MoogLP_setDiv(MoogLP *self, PyObject *arg) { SET_DIV };
-
-static PyObject * MoogLP_play(MoogLP *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * MoogLP_out(MoogLP *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * MoogLP_stop(MoogLP *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * MoogLP_multiply(MoogLP *self, PyObject *arg) { MULTIPLY };
-static PyObject * MoogLP_inplace_multiply(MoogLP *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * MoogLP_add(MoogLP *self, PyObject *arg) { ADD };
-static PyObject * MoogLP_inplace_add(MoogLP *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * MoogLP_sub(MoogLP *self, PyObject *arg) { SUB };
-static PyObject * MoogLP_inplace_sub(MoogLP *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * MoogLP_div(MoogLP *self, PyObject *arg) { DIV };
-static PyObject * MoogLP_inplace_div(MoogLP *self, PyObject *arg) { INPLACE_DIV };
-
-static PyObject * MoogLP_setFreq(MoogLP *self, PyObject *arg) { SET_PARAM(self->freq, self->freq_stream, 2); }
-static PyObject * MoogLP_setRes(MoogLP *self, PyObject *arg) { SET_PARAM(self->res, self->res_stream, 3); }
-
-static PyMemberDef MoogLP_members[] =
-{
-    {"server", T_OBJECT_EX, offsetof(MoogLP, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(MoogLP, stream), 0, "Stream object."},
-    {"input", T_OBJECT_EX, offsetof(MoogLP, input), 0, "Input sound object."},
-    {"freq", T_OBJECT_EX, offsetof(MoogLP, freq), 0, "Cutoff frequency in cycle per second."},
-    {"res", T_OBJECT_EX, offsetof(MoogLP, res), 0, "Resonance factor."},
-    {"mul", T_OBJECT_EX, offsetof(MoogLP, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(MoogLP, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
+/* Native-backed properties and immutable binding identities for MoogLP. */
+static PyGetSetDef MoogLP_getset[] = {
+    {"input", (getter)MoogLP_get_input, (setter)MoogLP_set_input, NULL, NULL},
+    {"freq", (getter)MoogLP_get_freq, (setter)MoogLP_set_freq, NULL, NULL},
+    {"res", (getter)MoogLP_get_res, (setter)MoogLP_set_res, NULL, NULL},
+    {"mul", (getter)MoogLP_get_mul, (setter)MoogLP_set_mul, NULL, NULL},
+    {"add", (getter)MoogLP_get_add, (setter)MoogLP_set_add, NULL, NULL},
+    {NULL}
 };
 
-static PyMethodDef MoogLP_methods[] =
-{
-    {"getServer", (PyCFunction)MoogLP_getServer, METH_NOARGS, "Returns server object."},
-    {"_getStream", (PyCFunction)MoogLP_getStream, METH_NOARGS, "Returns stream object."},
-    {"play", (PyCFunction)MoogLP_play, METH_VARARGS | METH_KEYWORDS, "Starts computing without sending sound to soundcard."},
-    {"out", (PyCFunction)MoogLP_out, METH_VARARGS | METH_KEYWORDS, "Starts computing and sends sound to soundcard channel speficied by argument."},
-    {"stop", (PyCFunction)MoogLP_stop, METH_VARARGS | METH_KEYWORDS, "Stops computing."},
-    {"setFreq", (PyCFunction)MoogLP_setFreq, METH_O, "Sets filter cutoff frequency in cycle per second."},
-    {"setRes", (PyCFunction)MoogLP_setRes, METH_O, "Sets filter's resonance."},
-    {"setMul", (PyCFunction)MoogLP_setMul, METH_O, "Sets oscillator mul factor."},
-    {"setAdd", (PyCFunction)MoogLP_setAdd, METH_O, "Sets oscillator add factor."},
-    {"setSub", (PyCFunction)MoogLP_setSub, METH_O, "Sets inverse add factor."},
-    {"setDiv", (PyCFunction)MoogLP_setDiv, METH_O, "Sets inverse mul factor."},
-    {NULL}  /* Sentinel */
+/* Read-only server and stream references for MoogLP. */
+static PyMemberDef MoogLP_members[] = {
+    {"server", T_OBJECT_EX, offsetof(MoogLP, server), READONLY, "Server."},
+    {"stream", T_OBJECT_EX, offsetof(MoogLP, stream), READONLY, "Stream."},
+    {NULL}
 };
 
+/* Public adapter methods for MoogLP. */
+static PyMethodDef MoogLP_methods[] = {
+    {"getServer", (PyCFunction)MoogLP_getServer, METH_NOARGS, "getServer."},
+    {"_getStream", (PyCFunction)MoogLP_getStream, METH_NOARGS, "_getStream."},
+    {"play", (PyCFunction)MoogLP_play, METH_VARARGS | METH_KEYWORDS, "play."},
+    {"stop", (PyCFunction)MoogLP_stop, METH_VARARGS | METH_KEYWORDS, "stop."},
+    {"out", (PyCFunction)MoogLP_out, METH_VARARGS | METH_KEYWORDS, "out."},
+    {"setMul", (PyCFunction)MoogLP_setMul, METH_O, "setMul."},
+    {"setAdd", (PyCFunction)MoogLP_setAdd, METH_O, "setAdd."},
+    {"setDiv", (PyCFunction)MoogLP_setDiv, METH_O, "setDiv."},
+    {"setSub", (PyCFunction)MoogLP_setSub, METH_O, "setSub."},
+    {"setInput", (PyCFunction)MoogLP_setInput, METH_O, "setInput."},
+    {"setFreq", (PyCFunction)MoogLP_setFreq, METH_O, "setFreq."},
+    {"setRes", (PyCFunction)MoogLP_setRes, METH_O, "setRes."},
+    {NULL}
+};
+
+/* Python heap type slots for MoogLP. */
 static PyType_Slot MoogLPType_slots[] = {
-    {Py_tp_dealloc, MoogLP_dealloc},
     {Py_tp_doc, "MoogLP objects. Second-order resonant bandpass filter."},
+    {Py_tp_dealloc, MoogLP_dealloc},
     {Py_tp_traverse, MoogLP_traverse},
     {Py_tp_clear, MoogLP_clear},
     {Py_tp_methods, MoogLP_methods},
     {Py_tp_members, MoogLP_members},
+    {Py_tp_getset, MoogLP_getset},
+    {Py_tp_new, MoogLP_new},
+    {Py_nb_multiply, MoogLP_multiply},
     {Py_nb_add, MoogLP_add},
     {Py_nb_subtract, MoogLP_sub},
-    {Py_nb_multiply, MoogLP_multiply},
     {Py_nb_true_divide, MoogLP_div},
+    {Py_nb_inplace_multiply, MoogLP_inplace_multiply},
     {Py_nb_inplace_add, MoogLP_inplace_add},
     {Py_nb_inplace_subtract, MoogLP_inplace_sub},
-    {Py_nb_inplace_multiply, MoogLP_inplace_multiply},
     {Py_nb_inplace_true_divide, MoogLP_inplace_div},
-    {Py_tp_new, MoogLP_new},
     {0, NULL}
 };
 
-static PyType_Spec MoogLPType_spec =
-{
-    "_pyo.MoogLP_base",
-    sizeof(MoogLP),
-    0,
-    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
-    MoogLPType_slots
+/* Python heap type specification for MoogLP. */
+static PyType_Spec MoogLPType_spec = {
+    "_pyo.MoogLP_base", sizeof(MoogLP), 0,
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC, MoogLPType_slots
 };
 
-PyTypeObject *
-PyoCreateMoogLPType(PyObject *module)
+PyTypeObject *PyoCreateMoogLPType(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &MoogLPType_spec, NULL);
 }

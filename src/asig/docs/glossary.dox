@@ -1,0 +1,514 @@
+/**
+ * @mainpage Data structure glossary
+ *
+ * Browse the public asig data structures by purpose. Categories follow the pyo
+ * documentation, with additional sections for C library infrastructure and device
+ * backends. Each entry links to its type, fields and related API documentation.
+ * Producer objects, component views and supporting descriptors appear alongside
+ * the processors they serve. Each structure is listed once.
+ *
+ * Include asig.h for the complete API or an individual processor header.
+ * Initialize objects before use and follow the linked API documentation for
+ * ownership, connected-source lifetimes and processing requirements.
+ *
+ * @tableofcontents
+ *
+ * @section glossary_analysis Analysis
+ *
+ * Envelope, amplitude, pitch, onset and spectral measurements.
+ *
+ * Data structure | Purpose
+ * --- | ---
+ * @ref asig_attack_detector | Envelope-rise attack detection with hysteresis and refractory timing.
+ * @ref asig_centroid | Spectral centroid analysis.
+ * @ref asig_follower | Rectified-input envelope analysis.
+ * @ref asig_follower2 | Rectified-input envelope analysis.
+ * @ref asig_peak_amp | Block peak amplitude processor.
+ * @ref asig_rms | Block root mean square amplitude processor.
+ * @ref asig_spectrum | FFT magnitude spectrum analysis.
+ * @ref asig_yin | Pitch tracking using the Yin algorithm.
+ * @ref asig_z_cross | Zero-crossing density processor.
+ *
+ * @section glossary_arithmetic Arithmetic
+ *
+ * Sample-wise mathematical functions and binary arithmetic.
+ *
+ * Data structure | Purpose
+ * --- | ---
+ * @ref asig_math_abs | Absolute magnitude, preserving negative zero.
+ * @ref asig_math_atan2 | Four-quadrant arctangent of b / a in radians.
+ * @ref asig_math_ceil | Smallest integer no less than each sample.
+ * @ref asig_math_cos | Cosine of each input sample, in radians.
+ * @ref asig_math_div | Division of a by b.
+ * @ref asig_math_exp | Natural exponential of each input sample.
+ * @ref asig_math_floor | Largest integer no greater than each sample.
+ * @ref asig_math_log | Natural logarithm, mapping nonpositive samples to zero.
+ * @ref asig_math_log10 | Base-ten logarithm, mapping nonpositive samples to zero.
+ * @ref asig_math_log2 | Base-two logarithm, mapping nonpositive samples to zero.
+ * @ref asig_math_pow | Power of a base raised to an exponent.
+ * @ref asig_math_round | Nearest integer, rounding ties away from zero.
+ * @ref asig_math_sin | Sine of each input sample, in radians.
+ * @ref asig_math_sqrt | Square root, mapping negative samples to zero.
+ * @ref asig_math_sub | Subtraction of b from a.
+ * @ref asig_math_tan | Tangent of each input sample, in radians.
+ * @ref asig_math_tanh | Hyperbolic tangent of each input sample.
+ *
+ * @section glossary_controls Control
+ *
+ * Signals, ramps and envelopes for controlling processor parameters.
+ *
+ * Data structure | Purpose
+ * --- | ---
+ * @ref asig_adsr | Attack/decay/sustain/release envelope with manual release and a raw completion stream.
+ * @ref asig_expseg | Exponential breakpoint envelope with deferred point and curve updates.
+ * @ref asig_fader | Attack/release envelope with manual release and a raw completion stream.
+ * @ref asig_linseg | Linear breakpoint envelope with prepared point snapshots and deferred replacement.
+ * @ref asig_sig | Constant or stream-driven signal.
+ * @ref asig_sig_to | Linear ramp toward a target value.
+ * @ref asig_var_port | Variable-duration ramp with a completion callback.
+ *
+ * @section glossary_dynamics Dynamics
+ *
+ * Amplitude limiting, compression, expansion and range shaping.
+ *
+ * Data structure | Purpose
+ * --- | ---
+ * @ref asig_balance | Amplitude matching against a reference audio stream.
+ * @ref asig_clip | Clip each sample using ordered lower and upper comparisons.
+ * @ref asig_compress | Soft-knee compressor with envelope following and lookahead delay.
+ * @ref asig_degrade | Signal quality reducer.
+ * @ref asig_expand | Upward/downward envelope expansion with block-rate controls and lookahead.
+ * @ref asig_gate | Squared-level noise gating with prepared lookahead storage and gain-envelope output.
+ * @ref asig_max | Select the larger input or comparison sample; unordered comparisons select the comparison value.
+ * @ref asig_min | Select the smaller input or comparison sample; unordered comparisons select the comparison value.
+ * @ref asig_mirror | Repeated reflection of audio into a scalar or audio-controlled interval.
+ * @ref asig_wrap | Integer-quotient wrapping of audio into a scalar or audio-controlled interval.
+ *
+ * @section glossary_effects Effects
+ *
+ * Delays, reverberation, distortion, convolution and pitch effects.
+ *
+ * Data structure | Purpose
+ * --- | ---
+ * @ref asig_allpass_wg | Detuned waveguide with three allpass delays and a DC blocker.
+ * @ref asig_chorus | Eight-voice chorus initialization, controls, and block processing.
+ * @ref asig_convolve | Convolve direct FIR processing and prepared impulse design.
+ * @ref asig_delay | Linearly interpolated delay with feedback.
+ * @ref asig_delay1 | One-sample delay with persistent input history.
+ * @ref asig_disto | Rational waveshaping distortion with a recursive lowpass filter.
+ * @ref asig_freeverb | Eight-comb, four-allpass reverberation with audio-rate controls.
+ * @ref asig_harmonizer | Two overlapping windowed delay taps for pitch shifting with DC-blocked feedback.
+ * @ref asig_s_delay | Integer-sample delay without interpolation or feedback.
+ * @ref asig_smooth_delay | Crossfaded two-tap delay with linear interpolation and feedback.
+ * @ref asig_st_rev | Independently scheduled stereo reverb channel arithmetic view.
+ * @ref asig_st_reverb | Waveguide feedback-delay reverberation.
+ * @ref asig_vocoder | Applies the spectral envelope of a first sound to the spectrum of a second sound.
+ * @ref asig_waveguide | Feedback waveguide resonator with lowpass, fractional-delay, and DC-blocking filters.
+ * @ref asig_wg_verb | Waveguide feedback-delay reverberation.
+ *
+ * @section glossary_filters Filters
+ *
+ * Frequency-selective filters, smoothing and band splitting.
+ *
+ * Data structure | Purpose
+ * --- | ---
+ * @ref asig_allpass | Delay line based allpass filter.
+ * @ref asig_allpass2 | Second-order phase shifter allpass.
+ * @ref asig_atone | A first-order recursive high-pass filter with variable frequency response.
+ * @ref asig_average | Moving average filter.
+ * @ref asig_band_splitter | Logarithmically spaced second-order bandpass analysis and raw band outputs.
+ * @ref asig_biquad | A sweepable general purpose biquadratic digital filter.
+ * @ref asig_biquada | A general purpose biquadratic digital filter (floating-point arguments).
+ * @ref asig_biquadx | A multi-stages sweepable general purpose biquadratic digital filter.
+ * @ref asig_but_bp | A second-order Butterworth bandpass filter.
+ * @ref asig_but_br | A second-order Butterworth band-reject filter.
+ * @ref asig_but_hp | A second-order Butterworth highpass filter.
+ * @ref asig_but_lp | A second-order Butterworth lowpass filter.
+ * @ref asig_complex_res | Complex one-pole resonator filter.
+ * @ref asig_dc_block | Implements the DC blocking filter.
+ * @ref asig_eq | Equalizer filter.
+ * @ref asig_four_band | Four-band phase-aligned Linkwitz-Riley crossover producer.
+ * @ref asig_hilbert | Two six-stage allpass branches producing Hilbert real and imaginary components.
+ * @ref asig_ir_average | IRAverage direct FIR processing and prepared impulse design.
+ * @ref asig_ir_fm | IRFM direct FIR processing and prepared impulse design.
+ * @ref asig_ir_pulse | IRPulse direct FIR processing and prepared impulse design.
+ * @ref asig_ir_win_sinc | IRWinSinc direct FIR processing and prepared impulse design.
+ * @ref asig_moog_lp | A fourth-order resonant lowpass filter.
+ * @ref asig_multi_band | Two to sixteen phase-aligned Linkwitz-Riley crossover bands.
+ * @ref asig_phaser | Multi-stages second-order phase shifter allpass filters.
+ * @ref asig_port | Exponential portamento.
+ * @ref asig_reson | A second-order resonant bandpass filter.
+ * @ref asig_resonx | A multi-stages second-order resonant bandpass filter.
+ * @ref asig_svf | Fourth-order state variable filter allowing continuous change of the filter type.
+ * @ref asig_svf2 | Second-order state variable filter allowing continuous change of the filter type.
+ * @ref asig_tone | A first-order recursive low-pass filter with variable frequency response.
+ *
+ * @section glossary_generators Generators
+ *
+ * Oscillators, noise, chaotic sources and audio input.
+ *
+ * Data structure | Purpose
+ * --- | ---
+ * @ref asig_blit | Band-limited impulse train oscillator.
+ * @ref asig_brown_noise | Brown noise with a 20 Hz low-pass and gain compensation.
+ * @ref asig_chen_lee | Chaotic oscillator based on the Chen-Lee system.
+ * @ref asig_chen_lee_alt | Alternate output view of a Chen-Lee oscillator.
+ * @ref asig_cross_fm | Cross-modulated frequency modulation synthesis.
+ * @ref asig_fast_sine | Fast sine-wave oscillator.
+ * @ref asig_fm | Frequency modulation synthesis.
+ * @ref asig_input | Read from a numbered channel in an external audio signal.
+ * @ref asig_input_buffer | Borrowed live interleaved capture-buffer descriptor.
+ * @ref asig_lfo | Low-frequency oscillator with selectable waveforms.
+ * @ref asig_lorenz | Chaotic oscillator based on the Lorenz system.
+ * @ref asig_lorenz_alt | Alternate output view of a Lorenz oscillator.
+ * @ref asig_noise | White noise with shared uniform or private 16-bit generation.
+ * @ref asig_phasor | Periodic phase ramp.
+ * @ref asig_pink_noise | Seven-state pink noise filter.
+ * @ref asig_rc_osc | RC-shaped oscillator.
+ * @ref asig_rossler | Chaotic oscillator based on the Rossler system.
+ * @ref asig_rossler_alt | Alternate output view of a Rossler oscillator.
+ * @ref asig_sine | Sine-wave oscillator initialization, controls, and block processing.
+ * @ref asig_sine_loop | Sine-wave oscillator with feedback.
+ * @ref asig_sum_osc | Summation synthesis oscillator.
+ * @ref asig_super_saw | Detuned sawtooth oscillator bank.
+ *
+ * @section glossary_midi MIDI
+ *
+ * MIDI messages, input descriptors, controllers, notes and envelopes.
+ *
+ * Data structure | Purpose
+ * --- | ---
+ * @ref asig_bendin | Sample-positioned MIDI pitch-bend stream.
+ * @ref asig_ctl_scan | Scan the Midi controller's number in input.
+ * @ref asig_ctl_scan2 | Scan the Midi channel and controller number in input.
+ * @ref asig_midi_adsr | Gate-driven MIDI ADSR with sample-precision coefficients.
+ * @ref asig_midi_del_adsr | Gate-driven delayed MIDI ADSR with sample-precision coefficients.
+ * @ref asig_midi_event | A sample-positioned backend MIDI event.
+ * @ref asig_midi_input | Borrowed MIDI block publication, message decoding and timestamp-to-sample conversion.
+ * @ref asig_midi_linseg | Gate-driven held linear breakpoint envelope and completion output.
+ * @ref asig_midi_message | A sample-positioned MIDI input message.
+ * @ref asig_midi_note | Polyphonic MIDI voice allocation and note-on/off trigger storage.
+ * @ref asig_midictl | Sample-positioned MIDI controller value stream.
+ * @ref asig_notein | Borrowed note pitch/velocity view with held transition state.
+ * @ref asig_notein_trig | Independent note-on/off trigger view.
+ * @ref asig_programin | First matching MIDI program value per block.
+ * @ref asig_raw_midi | Raw MIDI byte callback dispatcher.
+ * @ref asig_touchin | Sample-positioned MIDI channel-pressure stream.
+ *
+ * @section glossary_opensndctrl Open Sound Control
+ *
+ * OSC values, messages, network senders and receivers.
+ *
+ * Data structure | Purpose
+ * --- | ---
+ * @ref asig_osc_blob | Borrowed binary payload for an OSC value.
+ * @ref asig_osc_data_receive | Typed OSC polling and pattern matching.
+ * @ref asig_osc_data_send | Scheduled typed OSC sending with deferred LIFO preparation.
+ * @ref asig_osc_list_receive | Audio view of one component of an OSC vector, with optional sample smoothing.
+ * @ref asig_osc_list_receiver | Scheduled UDP receiver owning fixed-length vectors by exact OSC path.
+ * @ref asig_osc_message | Owned prepared typed OSC messages.
+ * @ref asig_osc_receive | Audio view of one OSC control, with optional sample smoothing.
+ * @ref asig_osc_receiver | Scheduled UDP receiver owning latest values by OSC path.
+ * @ref asig_osc_send | Scheduled OSC float sending.
+ * @ref asig_osc_value | Borrowed typed OSC message descriptors.
+ *
+ * @section glossary_pan Panning and mixing
+ *
+ * Channel routing, mixing, spatialization and speaker geometry.
+ *
+ * Data structure | Purpose
+ * --- | ---
+ * @ref asig_binaural | Binaural 3D spatialization.
+ * @ref asig_hrtf | Head-Related Transfert Function 3D spatialization.
+ * @ref asig_hrtf_data | Owned mirrored HRTF measurements and prepared magnitude/phase spectra.
+ * @ref asig_input_fader | Two-slot audio source switching with sample-by-sample crossfades.
+ * @ref asig_mix | Ordered summing of prepared audio stream connections with output arithmetic.
+ * @ref asig_mixer | Ordered multichannel routing mixer with sample gain ramps.
+ * @ref asig_mixer_voice | Independent mixer output component.
+ * @ref asig_pan | Independent panner output component.
+ * @ref asig_panner | Panner multichannel gain producer.
+ * @ref asig_s_pan | Independent s_panner output component.
+ * @ref asig_s_panner | SPanner multichannel gain producer.
+ * @ref asig_selector | selector audio processor.
+ * @ref asig_switch | Independent switcher output component.
+ * @ref asig_switcher | Switcher multichannel gain producer.
+ * @ref asig_vbap | Float-precision 2D/3D vector-base amplitude panning and speaker geometry.
+ * @ref asig_vbap_angular | Angular loudspeaker direction.
+ * @ref asig_vbap_cartesian | Cartesian loudspeaker direction.
+ * @ref asig_vbap_set | Prepared loudspeaker pair or triplet and gain workspace.
+ * @ref asig_vbap_speaker | Angular and Cartesian directions of one loudspeaker.
+ * @ref asig_voice_manager | voice manager audio processor.
+ *
+ * @section glossary_pattern Pattern and scheduling
+ *
+ * Timed callbacks and score dispatch.
+ *
+ * Data structure | Purpose
+ * --- | ---
+ * @ref asig_call_after | One-shot timer with a Python-independent callback.
+ * @ref asig_call_always | Once-per-block dispatcher with a Python-independent callback.
+ * @ref asig_pattern | Periodic scalar/audio timer with a Python-independent callback.
+ * @ref asig_score | Integer-change event detector with a Python-independent callback.
+ *
+ * @section glossary_randoms Random
+ *
+ * Random values, distributions and durations.
+ *
+ * Data structure | Purpose
+ * --- | ---
+ * @ref asig_choice | Periodically choose a new value from a user list.
+ * @ref asig_logi_map | Random generator based on the logistic map.
+ * @ref asig_rand_dur | Recursive time varying pseudo-random generator.
+ * @ref asig_rand_int | Periodic pseudo-random integer generator.
+ * @ref asig_randh | Periodic pseudo-random generator.
+ * @ref asig_randi | Periodic pseudo-random generator with interpolation.
+ * @ref asig_urn | Periodic pseudo-random integer generator without duplicates.
+ * @ref asig_xnoise | X-class pseudo-random generator.
+ * @ref asig_xnoise_dur | Recursive time varying X-class pseudo-random generator.
+ * @ref asig_xnoise_midi | X-class MIDI notes pseudo-random generator.
+ *
+ * @section glossary_players Soundfile playback
+ *
+ * Soundfile descriptors, metadata and sample playback.
+ *
+ * Data structure | Purpose
+ * --- | ---
+ * @ref asig_sf_marker_loop | Independently scheduled soundfile channel arithmetic view.
+ * @ref asig_sf_marker_looper | File-backed marker interval playback with stable planar channel descriptors.
+ * @ref asig_sf_marker_shuffle | Independently scheduled soundfile channel arithmetic view.
+ * @ref asig_sf_marker_shuffler | File-backed marker interval playback with stable planar channel descriptors.
+ * @ref asig_sf_play | Independently scheduled soundfile channel arithmetic view.
+ * @ref asig_sf_player | Bounded multichannel streaming playback with raw completion pulses.
+ * @ref asig_soundfile | Always-available frame-based soundfile reading and writing.
+ * @ref asig_soundfile_info | Soundfile format and sample metadata.
+ *
+ * @section glossary_tables Tables
+ *
+ * Sample table descriptors, breakpoints, storage and waveform generation.
+ *
+ * Data structure | Purpose
+ * --- | ---
+ * @ref asig_atan_table | Owned AtanTable sample generation.
+ * @ref asig_cheby_table | Owned ChebyTable sample generation.
+ * @ref asig_cos_log_table | Owned CosLogTable sample generation.
+ * @ref asig_cos_table | Owned CosTable sample generation.
+ * @ref asig_curve_table | Owned CurveTable sample generation.
+ * @ref asig_data_table | Owned sample storage for data tables.
+ * @ref asig_exp_table | Owned ExpTable sample generation.
+ * @ref asig_hann_table | Owned HannTable sample generation.
+ * @ref asig_harm_table | Owned HarmTable sample generation.
+ * @ref asig_lin_table | Owned LinTable sample generation.
+ * @ref asig_log_table | Owned LogTable sample generation.
+ * @ref asig_new_table | Duration-based writable table storage.
+ * @ref asig_pad_synth_table | PadSynth harmonic spectrum table.
+ * @ref asig_para_table | Owned ParaTable sample generation.
+ * @ref asig_shared_table | POSIX shared-memory table ownership.
+ * @ref asig_sinc_table | Owned SincTable sample generation.
+ * @ref asig_snd_table | Soundfile-backed sample table and crossfade splicing.
+ * @ref asig_table | Shared sample table descriptors and numerical operations.
+ * @ref asig_table_point | A table breakpoint with a sample index and amplitude.
+ * @ref asig_win_table | Owned WinTable sample generation.
+ *
+ * @section glossary_tableprocess Table processing
+ *
+ * Table lookup, oscillation, granular synthesis, recording and transformation.
+ *
+ * Data structure | Purpose
+ * --- | ---
+ * @ref asig_granulator | Granular synthesis generator.
+ * @ref asig_granule | Another granular synthesis generator.
+ * @ref asig_lookup | Lookup numerical processing and persistent state.
+ * @ref asig_looper | Crossfading looper.
+ * @ref asig_osc | Osc numerical processing and persistent state.
+ * @ref asig_osc_bank | Table oscillator bank with interpolated random frequency and amplitude modulation.
+ * @ref asig_osc_loop | OscLoop numerical processing and persistent state.
+ * @ref asig_osc_trig | OscTrig numerical processing and persistent state.
+ * @ref asig_particle | Granular synthesis with per-grain envelopes, pitch and panning.
+ * @ref asig_particle2 | Granular synthesis with per-grain filtering.
+ * @ref asig_pointer | Pointer numerical processing and persistent state.
+ * @ref asig_pointer2 | Pointer2 numerical processing and persistent state.
+ * @ref asig_pulsar | Pulsar numerical processing and persistent state.
+ * @ref asig_table_fill | TableFill numerical processing and persistent state.
+ * @ref asig_table_index | TableIndex numerical processing and persistent state.
+ * @ref asig_table_morph | Interpolation between source tables into a destination table.
+ * @ref asig_table_put | Sequential recording of changing input values into a table.
+ * @ref asig_table_read | Scheduled table playback with completion triggers.
+ * @ref asig_table_rec | Input recording into a table.
+ * @ref asig_table_rec_time_stream | Recording position output view.
+ * @ref asig_table_scale | TableScale numerical processing and persistent state.
+ * @ref asig_table_scan | TableScan numerical processing and persistent state.
+ * @ref asig_table_write | Scheduled table recording from audio-rate positions.
+ *
+ * @section glossary_matrix Matrices
+ *
+ * Matrix descriptors and owned matrix storage.
+ *
+ * Data structure | Purpose
+ * --- | ---
+ * @ref asig_matrix | Shared two-dimensional sample storage and numerical operations.
+ * @ref asig_new_matrix | Owned two-dimensional sample storage.
+ *
+ * @section glossary_matrixprocess Matrix processing
+ *
+ * Matrix reading, recording and interpolation.
+ *
+ * Data structure | Purpose
+ * --- | ---
+ * @ref asig_matrix_morph | Block-rate interpolation between prepared live matrix connections.
+ * @ref asig_matrix_pointer | Audio-rate bilinear matrix reading.
+ * @ref asig_matrix_rec | One-shot row-major matrix recording with completion triggers.
+ * @ref asig_matrix_rec_loop | Continuous matrix recording with independent wrap-trigger progress.
+ *
+ * @section glossary_triggers Triggers
+ *
+ * Pulse generators, event detection, sequencing and triggered processing.
+ *
+ * Data structure | Purpose
+ * --- | ---
+ * @ref asig_beat | Independent Beat component view borrowing a stable producer block.
+ * @ref asig_beat_amp_stream | Independent BeatAmpStream component view borrowing a stable producer block.
+ * @ref asig_beat_dur_stream | Independent BeatDurStream component view borrowing a stable producer block.
+ * @ref asig_beat_end_stream | Independent BeatEndStream component view borrowing a stable producer block.
+ * @ref asig_beat_tap_stream | Independent BeatTapStream component view borrowing a stable producer block.
+ * @ref asig_beater | Probabilistic rhythm producer with tap, amplitude, duration and end planes.
+ * @ref asig_change | Sends trigger that informs when input value has changed.
+ * @ref asig_cloud | Independent Cloud component view borrowing a stable producer block.
+ * @ref asig_clouder | Round-robin random trigger cloud with explicit RNG state.
+ * @ref asig_count | Counts integers at audio rate.
+ * @ref asig_counter | Integer count generator.
+ * @ref asig_iter | Triggers iterate over a list of values.
+ * @ref asig_iter_value | One value in a trigger-stepped sequence.
+ * @ref asig_metro | Periodic unit pulses carried by an ordinary audio stream.
+ * @ref asig_next_trig | A trigger in the second stream opens a gate only for the next one in the first stream.
+ * @ref asig_percent | Lets pass a certain percentage of the input triggers.
+ * @ref asig_select | Sends trigger on matching integer values.
+ * @ref asig_seq | Independent Seq component view borrowing a stable producer block.
+ * @ref asig_seqer | Polyphonic duration sequencer with prepared cycle-boundary updates.
+ * @ref asig_thresh | Informs when a signal crosses a threshold.
+ * @ref asig_timer | Reports elapsed time between two trigs.
+ * @ref asig_trig | Sends one trigger.
+ * @ref asig_trig_burst | Independent TrigBurst component view borrowing a stable producer block.
+ * @ref asig_trig_burst_amp_stream | Independent TrigBurstAmpStream component view borrowing a stable producer block.
+ * @ref asig_trig_burst_dur_stream | Independent TrigBurstDurStream component view borrowing a stable producer block.
+ * @ref asig_trig_burst_end_stream | Independent TrigBurstEndStream component view borrowing a stable producer block.
+ * @ref asig_trig_burst_tap_stream | Independent TrigBurstTapStream component view borrowing a stable producer block.
+ * @ref asig_trig_burster | Retriggerable geometric burst producer with five component planes.
+ * @ref asig_trig_choice | Random generator from user's defined values.
+ * @ref asig_trig_env | Table envelope retriggered by exact unit samples, with a raw completion output.
+ * @ref asig_trig_expseg | Exponential segments trigger.
+ * @ref asig_trig_func | Host callback invoked by input triggers.
+ * @ref asig_trig_linseg | Line segments trigger.
+ * @ref asig_trig_rand | Pseudo-random number generator.
+ * @ref asig_trig_rand_int | Pseudo-random integer generator.
+ * @ref asig_trig_table_rec | Trigger-started input recording into a table.
+ * @ref asig_trig_table_rec_time_stream | Recording position output view.
+ * @ref asig_trig_val | Outputs a previously defined value on a trigger signal.
+ * @ref asig_trig_xnoise | Triggered X-class pseudo-random generator.
+ * @ref asig_trig_xnoise_midi | Triggered X-class MIDI notes pseudo-random generator.
+ *
+ * @section glossary_utils Utilities
+ *
+ * Conversions, comparisons, sample holding, recording and resampling.
+ *
+ * Data structure | Purpose
+ * --- | ---
+ * @ref asig_a_to_db | Returns the decibel equivalent of an amplitude value.
+ * @ref asig_between | Informs when an input signal is contained in a specified range.
+ * @ref asig_cents_to_transpo | Returns the transposition factor equivalent of a given cents value.
+ * @ref asig_compare | Comparison object.
+ * @ref asig_control_read | Playback of recorded control values.
+ * @ref asig_control_rec | Control-value recording into owned storage.
+ * @ref asig_db_to_a | Returns the amplitude equivalent of a decibel value.
+ * @ref asig_denorm | Mixes low level noise to an input signal.
+ * @ref asig_f_to_m | Returns the MIDI note equivalent to a frequency in Hz.
+ * @ref asig_interp | Interpolates between two signals.
+ * @ref asig_m_to_f | Returns the frequency (Hz) equivalent to a MIDI note.
+ * @ref asig_m_to_t | Returns the transposition factor equivalent to a MIDI note.
+ * @ref asig_notein_event | One recorded MIDI note event.
+ * @ref asig_notein_read | Playback of recorded MIDI note values.
+ * @ref asig_notein_rec | MIDI note recording into owned storage.
+ * @ref asig_print | Signal-value reporting through a host callback.
+ * @ref asig_record | Audio recording into interleaved chunks for host-managed output.
+ * @ref asig_resample | Realtime upsampling or downsampling of an audio signal.
+ * @ref asig_samp_hold | Performs a sample-and-hold operation on its input.
+ * @ref asig_scale | Maps an input range of audio values to an output range.
+ * @ref asig_snap | Snap input values on a user's defined MIDI scale.
+ * @ref asig_track_hold | Performs a track-and-hold operation on its input.
+ * @ref asig_transpo_to_cents | Returns the cents value equivalent of a transposition factor.
+ *
+ * @section glossary_fourier Fourier processing
+ *
+ * FFT analysis and synthesis, coordinate conversion and spectral processing.
+ *
+ * Data structure | Purpose
+ * --- | ---
+ * @ref asig_car_to_pol | Paired car to pol conversion.
+ * @ref asig_cvl_verb | Partitioned convolution reverberation.
+ * @ref asig_fft | Windowed real Fourier analysis with three serialized output streams.
+ * @ref asig_frame_accum | Phase accumulation across successive Fourier frames.
+ * @ref asig_frame_delta | Phase differences between successive Fourier frames.
+ * @ref asig_ifft | Inverse synthesis of serialized real and imaginary Fourier streams.
+ * @ref asig_ifft_matrix | Inverse Fourier synthesis from a guarded matrix and serialized position/phase streams.
+ * @ref asig_pol_to_car | Paired pol to car conversion.
+ * @ref asig_vectral | Spectral-frame smoothing.
+ *
+ * @section glossary_phasevoc Phase vocoder
+ *
+ * Spectral frame descriptors, analysis, synthesis and transformations.
+ *
+ * Data structure | Purpose
+ * --- | ---
+ * @ref asig_pv_add_synth | Phase Vocoder additive synthesis object.
+ * @ref asig_pv_amp_mod | Performs frequency independent amplitude modulations.
+ * @ref asig_pv_anal | Phase-vocoder analysis of an audio stream.
+ * @ref asig_pv_buf_loops | Phase vocoder buffer with bin independent speed playback.
+ * @ref asig_pv_buf_tab_loops | Phase vocoder buffer with bin independent speed playback.
+ * @ref asig_pv_buffer | Phase vocoder buffer and playback with transposition.
+ * @ref asig_pv_cross | Performs cross-synthesis between two phase vocoder streaming object.
+ * @ref asig_pv_delay | Spectral delays.
+ * @ref asig_pv_filter | Spectral filter.
+ * @ref asig_pv_freq_mod | Performs frequency independent frequency modulations.
+ * @ref asig_pv_gate | Spectral gate.
+ * @ref asig_pv_mix | Mix the most prominent components from two phase vocoder streaming objects.
+ * @ref asig_pv_morph | Performs spectral morphing between two phase vocoder streaming object.
+ * @ref asig_pv_mult | Multiply magnitudes from two phase vocoder streaming object.
+ * @ref asig_pv_object | Base processing state and scheduling for phase-vocoder processors.
+ * @ref asig_pv_shift | Spectral domain frequency shifter.
+ * @ref asig_pv_stream | Borrowed spectral frames and hop-boundary metadata.
+ * @ref asig_pv_synth | Audio resynthesis from phase-vocoder frames.
+ * @ref asig_pv_transpose | Transpose the frequency components of a pv stream.
+ * @ref asig_pv_verb | Spectral reverberation with damping.
+ *
+ * @section glossary_backends Device backends
+ *
+ * Audio and MIDI device configuration, host hooks and driver state.
+ *
+ * Data structure | Purpose
+ * --- | ---
+ * @ref asig_jack | Optional standalone JACK audio and short-message MIDI driver.
+ * @ref asig_jack_config | Audio and MIDI configuration for a JACK driver.
+ * @ref asig_jack_hooks | Host callbacks and context for JACK integration.
+ * @ref asig_portaudio | Optional PortAudio audio driver and device discovery.
+ * @ref asig_portaudio_config | Device, channel and latency configuration for PortAudio.
+ * @ref asig_portmidi | Optional PortMidi discovery, timestamped MIDI I/O, and independent polling.
+ * @ref asig_portmidi_config | Device and buffering configuration for PortMidi.
+ * @ref asig_pulse | Optional PulseAudio playback and capture driver, independent of pyo.
+ * @ref asig_pulse_config | Playback and capture configuration for PulseAudio.
+ * @ref asig_pulse_hooks | Host callbacks and context for PulseAudio integration.
+ *
+ * @section glossary_core Core infrastructure
+ *
+ * Allocation, servers, streams, base objects and shared parameter descriptors.
+ *
+ * Data structure | Purpose
+ * --- | ---
+ * @ref asig_allocator | Allocator customization and the standard C allocator.
+ * @ref asig_multi_output | Owned processing state and stable raw component streams.
+ * @ref asig_object | Common storage, arithmetic, and scheduling for audio processors.
+ * @ref asig_output | Independently scheduled arithmetic views of borrowed raw output blocks.
+ * @ref asig_param | A scalar or stream parameter descriptor.
+ * @ref asig_server | Ordered stream rendering, output mixing, and effective configuration.
+ * @ref asig_server_hooks | Host callbacks and context for server integration.
+ * @ref asig_stream | Borrowed audio buffers, callbacks, and block-based stream scheduling.
+ *
+ */

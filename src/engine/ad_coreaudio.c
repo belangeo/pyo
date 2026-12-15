@@ -40,7 +40,7 @@ OSStatus coreaudio_input_callback(AudioDeviceID device, const AudioTimeStamp* in
     bufchnls = inputBuf->mNumberChannels;
     servchnls = server->ichnls < bufchnls ? server->ichnls : bufchnls;
 
-    for (i = 0; i < server->bufferSize; i++)
+    for (i = 0; i < server->dsp.buffer_size; i++)
     {
         off1chnls = i * bufchnls + server->input_offset;
         off2chnls = i * servchnls;
@@ -78,7 +78,7 @@ OSStatus coreaudio_output_callback(AudioDeviceID device, const AudioTimeStamp* i
     servchnls = server->nchnls < bufchnls ? server->nchnls : bufchnls;
     float *bufdata = (float*)outputBuf->mData;
 
-    for (i = 0; i < server->bufferSize; i++)
+    for (i = 0; i < server->dsp.buffer_size; i++)
     {
         off1chnls = i * bufchnls + server->output_offset;
         off2chnls = i * servchnls;
@@ -341,25 +341,25 @@ Server_coreaudio_init(Server *self)
     /* set/get the buffersize for the devices */
     count = sizeof(UInt32);
     property_address.mSelector = kAudioDevicePropertyBufferFrameSize;
-    err = AudioObjectSetPropertyData(mOutputDevice, &property_address, 0, NULL, count, &self->bufferSize);
+    err = AudioObjectSetPropertyData(mOutputDevice, &property_address, 0, NULL, count, &self->dsp.buffer_size);
 
     if (err != kAudioHardwareNoError)
     {
         Server_error(self, "set kAudioDevicePropertyBufferFrameSize error %4.4s\n", (char*)&err);
-        self->bufferSize = bufferSize;
-        err = AudioObjectSetPropertyData(mOutputDevice, &property_address, 0, NULL, count, &self->bufferSize);
+        self->dsp.buffer_size = bufferSize;
+        err = AudioObjectSetPropertyData(mOutputDevice, &property_address, 0, NULL, count, &self->dsp.buffer_size);
 
         if (err != kAudioHardwareNoError)
             Server_error(self, "set kAudioDevicePropertyBufferFrameSize error %4.4s\n", (char*)&err);
         else
-            Server_debug(self, "pyo buffer size set to output device buffer size : %i\n", self->bufferSize);
+            Server_debug(self, "pyo buffer size set to output device buffer size : %i\n", self->dsp.buffer_size);
     }
     else
-        Server_debug(self, "Coreaudio : Changed output device buffer size successfully: %i\n", self->bufferSize);
+        Server_debug(self, "Coreaudio : Changed output device buffer size successfully: %i\n", self->dsp.buffer_size);
 
     if (self->duplex == 1)
     {
-        err = AudioObjectSetPropertyData(mInputDevice, &property_address, 0, NULL, count, &self->bufferSize);
+        err = AudioObjectSetPropertyData(mInputDevice, &property_address, 0, NULL, count, &self->dsp.buffer_size);
 
         if (err != kAudioHardwareNoError)
         {
@@ -369,27 +369,27 @@ Server_coreaudio_init(Server *self)
 
     /* set/get the sampling rate for the devices */
     count = sizeof(double);
-    double pyoSamplingRate = self->samplingRate;
+    double pyoSamplingRate = self->dsp.sampling_rate;
     property_address.mSelector = kAudioDevicePropertyNominalSampleRate;
     err = AudioObjectSetPropertyData(mOutputDevice, &property_address, 0, NULL, count, &pyoSamplingRate);
 
     if (err != kAudioHardwareNoError)
     {
         Server_error(self, "set kAudioDevicePropertyNominalSampleRate error %s\n", (char*)&err);
-        self->samplingRate = (double)sampleRate;
+        self->dsp.sampling_rate = (double)sampleRate;
         err = AudioObjectSetPropertyData(mOutputDevice, &property_address, 0, NULL, count, &sampleRate);
 
         if (err != kAudioHardwareNoError)
             Server_error(self, "set kAudioDevicePropertyNominalSampleRate error %s\n", (char*)&err);
         else
-            Server_debug(self, "pyo sampling rate set to output device sampling rate : %i\n", self->samplingRate);
+            Server_debug(self, "pyo sampling rate set to output device sampling rate : %i\n", self->dsp.sampling_rate);
     }
     else
-        Server_debug(self, "Coreaudio : Changed output device sampling rate successfully: %.2f\n", self->samplingRate);
+        Server_debug(self, "Coreaudio : Changed output device sampling rate successfully: %.2f\n", self->dsp.sampling_rate);
 
     if (self->duplex == 1)
     {
-        pyoSamplingRate = self->samplingRate;
+        pyoSamplingRate = self->dsp.sampling_rate;
         err = AudioObjectSetPropertyData(mInputDevice, &property_address, 0, NULL, count, &pyoSamplingRate);
 
         if (err != kAudioHardwareNoError)
@@ -421,7 +421,7 @@ Server_coreaudio_init(Server *self)
         }
         else
         {
-            inputStreamDescription.mSampleRate = (Float64)self->samplingRate;
+            inputStreamDescription.mSampleRate = (Float64)self->dsp.sampling_rate;
             if (self->ichnls + self->input_offset > (int)inputStreamDescription.mChannelsPerFrame)
             {
                 property_address.mSelector = kAudioDevicePropertyDeviceName;
@@ -457,7 +457,7 @@ Server_coreaudio_init(Server *self)
     }
     else
     {
-        outputStreamDescription.mSampleRate = (Float64)self->samplingRate;
+        outputStreamDescription.mSampleRate = (Float64)self->dsp.sampling_rate;
     }
 
     Server_debug(self, "Coreaudio : Coreaudio driver output stream sampling rate = %.2f\n", outputStreamDescription.mSampleRate);

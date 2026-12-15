@@ -23,36 +23,27 @@
 
 #include "Python.h"
 #include "pyomodule.h"
+#include "table.h"
 
+/* Python table descriptor and buffer exporter; owner keeps borrowed storage alive. */
 typedef struct
 {
     PyObject_HEAD
-    T_SIZE_T size;
-    double samplingRate;
-    MYFLT *data;
-    Py_ssize_t shape[1]; /* 1-dimension array (must be set to table size) needed by the buffer protocol. */
-    T_SIZE_T pointer; /* writing pointer. */
-    MYFLT feedback; /* Recording feedback. */ 
+    asig_table *core;
+    PyObject *owner;
+    Py_ssize_t shape[1];
+    Py_ssize_t exports;
 } TableStream;
 
+/* Reject storage replacement while Python buffer views are exported. */
+extern int TableStream_checkResize(TableStream *self);
 
-#define MAKE_NEW_TABLESTREAM(self, type, rt_error)  \
-(self) = (TableStream *)(type)->tp_alloc((type), 0);    \
-if ((self) == rt_error) { return rt_error; }    \
-\
-(self)->size = 0; \
-(self)->pointer = 0; \
-(self)->feedback = 0.0
-
+/* Retain a table owner before exposing its stream to another object. */
+extern void TableStream_setOwner(TableStream *self, PyObject *owner);
 
 extern T_SIZE_T TableStream_getSize(TableStream *self);
 extern double TableStream_getSamplingRate(TableStream *self);
 extern MYFLT * TableStream_getData(TableStream *self);
-extern void TableStream_recordChunk(TableStream *self, MYFLT *data, T_SIZE_T datasize);
-extern void TableStream_resetRecordingPointer(TableStream *self);
-extern void TableStream_setFeedback(TableStream *self, MYFLT feedback);
-extern MYFLT TableStream_getFeedback(TableStream *self);
-extern void TableStream_record(TableStream *self, int pos, MYFLT value);
 PyTypeObject * PyoCreateTableStreamType(PyObject *module);
 
 #endif // _TABLEMODULE_H

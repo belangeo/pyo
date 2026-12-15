@@ -18,1506 +18,478 @@
  * License along with pyo.  If not, see <http://www.gnu.org/licenses/>.   *
  *************************************************************************/
 
-#include <Python.h>
-#include "structmember.h"
-#include <math.h>
+#include "asigmodule.h"
 #include "pyomodule.h"
-#include "streammodule.h"
 #include "servermodule.h"
 #include "dummymodule.h"
+#include "structmember.h"
 
+/* Python control/server ownership and concrete native oscillator state. */
 typedef struct
 {
-    pyo_audio_HEAD
-    PyObject *freq;
-    Stream *freq_stream;
-    PyObject *sharp;
-    Stream *sharp_stream;
-    int modebuffer[4]; // need at least 2 slots for mul & add
-    int wavetype;
-    MYFLT oneOverSr;
-    MYFLT oneOverPiOverTwo;
-    MYFLT srOverFour;
-    MYFLT srOverEight;
-    MYFLT pointerPos;
-    MYFLT sahPointerPos;
-    MYFLT sahCurrentValue;
-    MYFLT sahLastValue;
-    MYFLT modPointerPos;
+    asig_audio_HEAD
+    AsigParameter freq;
+    AsigParameter sharp;
+    asig_lfo dsp;
 } LFO;
 
-static void
-LFO_generates_ii(LFO *self)
+static void LFO_compute(LFO *self)
 {
-    MYFLT val, inc, freq, sharp, pointer, numh;
-    MYFLT v1, v2, inc2, fade;
-    MYFLT sharp2 = 0.0;
-    int i, maxHarms;
-
-    freq = PyFloat_AS_DOUBLE(self->freq);
-
-    if (freq < 0.00001)
-        freq = 0.00001;
-    else if (freq > self->srOverFour)
-        freq = self->srOverFour;
-
-    sharp = PyFloat_AS_DOUBLE(self->sharp);
-
-    if (sharp < 0.0)
-        sharp = 0.0;
-    else if (sharp > 1.0)
-        sharp = 1.0;
-
-    inc = freq * self->oneOverSr;
-
-    switch (self->wavetype)
-    {
-        case 0: /* Saw up */
-            maxHarms = (int)(self->srOverFour / freq);
-            numh = sharp * 46.0 + 4.0;
-
-            if (numh > maxHarms)
-                numh = maxHarms;
-
-            for (i = 0; i < self->bufsize; i++)
-            {
-                pointer = self->pointerPos + 0.5;
-
-                if (pointer >= 1.0)
-                    pointer -= 1.0;
-
-                pointer = pointer * 2.0 - 1.0;
-                val = pointer - MYTANH(numh * pointer) / MYTANH(numh);
-                self->data[i] = val;
-                self->pointerPos += inc;
-
-                if (self->pointerPos < 0)
-                    self->pointerPos += 1.0;
-                else if (self->pointerPos >= 1)
-                    self->pointerPos -= 1.0;
-            }
-
-            break;
-
-        case 1: /* Saw down */
-            maxHarms = (int)(self->srOverFour / freq);
-            numh = sharp * 46.0 + 4.0;
-
-            if (numh > maxHarms)
-                numh = maxHarms;
-
-            for (i = 0; i < self->bufsize; i++)
-            {
-                pointer = self->pointerPos + 0.5;
-
-                if (pointer >= 1.0)
-                    pointer -= 1.0;
-
-                pointer = pointer * 2.0 - 1.0;
-                val = -(pointer - MYTANH(numh * pointer) / MYTANH(numh));
-                self->data[i] = val;
-                self->pointerPos += inc;
-
-                if (self->pointerPos < 0)
-                    self->pointerPos += 1.0;
-                else if (self->pointerPos >= 1)
-                    self->pointerPos -= 1.0;
-            }
-
-            break;
-
-        case 2: /* Square */
-            maxHarms = (int)(self->srOverEight / freq);
-            numh = sharp * 46.0 + 4.0;
-
-            if (numh > maxHarms)
-                numh = maxHarms;
-
-            for (i = 0; i < self->bufsize; i++)
-            {
-                val = MYATAN(numh * MYSIN(TWOPI * self->pointerPos));
-                self->data[i] = val * self->oneOverPiOverTwo;
-                self->pointerPos += inc;
-
-                if (self->pointerPos < 0)
-                    self->pointerPos += 1.0;
-                else if (self->pointerPos >= 1)
-                    self->pointerPos -= 1.0;
-            }
-
-            break;
-
-        case 3: /* Triangle */
-            maxHarms = (int)(self->srOverFour / freq);
-
-            if ((sharp * 36.0) > maxHarms)
-                numh = (MYFLT)(maxHarms / 36.0);
-            else
-                numh = sharp;
-
-            for (i = 0; i < self->bufsize; i++)
-            {
-                v1 = MYTAN(MYSIN(TWOPI * self->pointerPos)) * self->oneOverPiOverTwo;
-                pointer = self->pointerPos + 0.25;
-
-                if (pointer > 1.0)
-                    pointer -= 1.0;
-
-                v2 = 4.0 * (0.5 - MYFABS(pointer - (MYFLT)0.5)) - 1.0;
-                val = v1 * (1 - numh) + v2 * numh;
-                self->data[i] = val;
-                self->pointerPos += inc;
-
-                if (self->pointerPos < 0)
-                    self->pointerPos += 1.0;
-                else if (self->pointerPos >= 1)
-                    self->pointerPos -= 1.0;
-            }
-
-            break;
-
-        case 4: /* Pulse */
-            maxHarms = (int)(self->srOverEight / freq);
-            numh = MYFLOOR(sharp * 46.0 + 4.0);
-
-            if (numh > maxHarms)
-                numh = maxHarms;
-
-            if (MYFMOD(numh, 2.0) == 0.0)
-                numh += 1.0;
-
-            for (i = 0; i < self->bufsize; i++)
-            {
-                val = MYTAN(MYPOW(MYFABS(MYSIN(TWOPI * self->pointerPos)), numh));
-                self->data[i] = val * self->oneOverPiOverTwo;
-                self->pointerPos += inc;
-
-                if (self->pointerPos < 0)
-                    self->pointerPos += 1.0;
-                else if (self->pointerPos >= 1)
-                    self->pointerPos -= 1.0;
-            }
-
-            break;
-
-        case 5: /* Bi-Pulse */
-            maxHarms = (int)(self->srOverEight / freq);
-            numh = MYFLOOR(sharp * 46.0 + 4.0);
-
-            if (numh > maxHarms)
-                numh = maxHarms;
-
-            if (MYFMOD(numh, 2.0) == 0.0)
-                numh += 1.0;
-
-            for (i = 0; i < self->bufsize; i++)
-            {
-                val = MYTAN(MYPOW(MYSIN(TWOPI * self->pointerPos), numh));
-                self->data[i] = val * self->oneOverPiOverTwo;
-                self->pointerPos += inc;
-
-                if (self->pointerPos < 0)
-                    self->pointerPos += 1.0;
-                else if (self->pointerPos >= 1)
-                    self->pointerPos -= 1.0;
-            }
-
-            break;
-
-        case 6: /* SAH */
-            numh = 1.0 - sharp;
-            inc2 = 1.0 / (int)(1.0 / inc * numh);
-
-            for (i = 0; i < self->bufsize; i++)
-            {
-                self->pointerPos += inc;
-
-                if (self->pointerPos < 0)
-                    self->pointerPos += 1.0;
-                else if (self->pointerPos >= 1)
-                {
-                    self->pointerPos -= 1.0;
-                    self->sahPointerPos = 0.0;
-                    self->sahLastValue = self->sahCurrentValue;
-                    self->sahCurrentValue = RANDOM_UNIFORM * 2.0 - 1.0;
-                }
-
-                if (self->sahPointerPos < 1.0)
-                {
-                    fade = 0.5 * MYSIN(PI * (self->sahPointerPos + 0.5)) + 0.5;
-                    val = self->sahCurrentValue * (1.0 - fade) + self->sahLastValue * fade;
-                    self->sahPointerPos += inc2;
-                }
-                else
-                {
-                    val = self->sahCurrentValue;
-                }
-
-                self->data[i] = val;
-            }
-
-            break;
-
-        case 7: /* Sine-mod */
-            inc2 = inc * sharp * 0.99;
-            sharp2 = sharp * 0.5;
-
-            for (i = 0; i < self->bufsize; i++)
-            {
-                self->modPointerPos += inc2;
-
-                if (self->modPointerPos < 0)
-                    self->modPointerPos += 1.0;
-                else if (self->modPointerPos >= 1)
-                    self->modPointerPos -= 1.0;
-
-                val = ((sharp2 * MYCOS(TWOPI * self->modPointerPos) + sharp2) + (1.0 - sharp)) * MYSIN(TWOPI * self->pointerPos);
-                self->data[i] = val;
-                self->pointerPos += inc;
-
-                if (self->pointerPos < 0)
-                    self->pointerPos += 1.0;
-                else if (self->pointerPos >= 1)
-                    self->pointerPos -= 1.0;
-            }
-
-            break;
-
-        default:
-            break;
-    }
+    asig_lfo_process(&self->dsp);
 }
 
-static void
-LFO_generates_ai(LFO *self)
+static int LFO_traverse(LFO *self, visitproc visit, void *arg)
 {
-    MYFLT val, inc, freq, sharp, pointer, numh;
-    MYFLT v1, v2, inc2, fade;
-    MYFLT sharp2 = 0.0;
-    int i, maxHarms;
+    Py_VISIT(self->server);
+    Py_VISIT(self->stream);
+    Py_VISIT(self->mul.object);
+    Py_VISIT(self->mul.stream);
+    Py_VISIT(self->add.object);
+    Py_VISIT(self->add.stream);
+    Py_VISIT(self->freq.object);
+    Py_VISIT(self->freq.stream);
+    Py_VISIT(self->sharp.object);
+    Py_VISIT(self->sharp.stream);
 
-    MYFLT *fr = Stream_getData((Stream *)self->freq_stream);
-    sharp = PyFloat_AS_DOUBLE(self->sharp);
-
-    if (sharp < 0.0)
-        sharp = 0.0;
-    else if (sharp > 1.0)
-        sharp = 1.0;
-
-    switch (self->wavetype)
-    {
-        case 0: /* Saw up */
-            for (i = 0; i < self->bufsize; i++)
-            {
-                freq = fr[i];
-
-                if (freq < 0.00001)
-                    freq = 0.00001;
-                else if (freq > self->srOverFour)
-                    freq = self->srOverFour;
-
-                inc = freq * self->oneOverSr;
-                maxHarms = (int)(self->srOverFour / freq);
-                numh = sharp * 46.0 + 4.0;
-
-                if (numh > maxHarms)
-                    numh = maxHarms;
-
-                pointer = self->pointerPos + 0.5;
-
-                if (pointer >= 1.0)
-                    pointer -= 1.0;
-
-                pointer = pointer * 2.0 - 1.0;
-                val = pointer - MYTANH(numh * pointer) / MYTANH(numh);
-                self->data[i] = val;
-                self->pointerPos += inc;
-
-                if (self->pointerPos < 0)
-                    self->pointerPos += 1.0;
-                else if (self->pointerPos >= 1)
-                    self->pointerPos -= 1.0;
-            }
-
-            break;
-
-        case 1: /* Saw down */
-            for (i = 0; i < self->bufsize; i++)
-            {
-                freq = fr[i];
-
-                if (freq < 0.00001)
-                    freq = 0.00001;
-                else if (freq > self->srOverFour)
-                    freq = self->srOverFour;
-
-                inc = freq * self->oneOverSr;
-                maxHarms = (int)(self->srOverFour / freq);
-                numh = sharp * 46.0 + 4.0;
-
-                if (numh > maxHarms)
-                    numh = maxHarms;
-
-                pointer = self->pointerPos + 0.5;
-
-                if (pointer >= 1.0)
-                    pointer -= 1.0;
-
-                pointer = pointer * 2.0 - 1.0;
-                val = -(pointer - MYTANH(numh * pointer) / MYTANH(numh));
-                self->data[i] = val;
-                self->pointerPos += inc;
-
-                if (self->pointerPos < 0)
-                    self->pointerPos += 1.0;
-                else if (self->pointerPos >= 1)
-                    self->pointerPos -= 1.0;
-            }
-
-            break;
-
-        case 2: /* Square */
-            for (i = 0; i < self->bufsize; i++)
-            {
-                freq = fr[i];
-
-                if (freq < 0.00001)
-                    freq = 0.00001;
-                else if (freq > self->srOverFour)
-                    freq = self->srOverFour;
-
-                inc = freq * self->oneOverSr;
-                maxHarms = (int)(self->srOverEight / freq);
-                numh = sharp * 46.0 + 4.0;
-
-                if (numh > maxHarms)
-                    numh = maxHarms;
-
-                val = MYATAN(numh * MYSIN(TWOPI * self->pointerPos));
-                self->data[i] = val * self->oneOverPiOverTwo;
-                self->pointerPos += inc;
-
-                if (self->pointerPos < 0)
-                    self->pointerPos += 1.0;
-                else if (self->pointerPos >= 1)
-                    self->pointerPos -= 1.0;
-            }
-
-            break;
-
-        case 3: /* Triangle */
-            for (i = 0; i < self->bufsize; i++)
-            {
-                freq = fr[i];
-
-                if (freq < 0.00001)
-                    freq = 0.00001;
-                else if (freq > self->srOverFour)
-                    freq = self->srOverFour;
-
-                inc = freq * self->oneOverSr;
-                maxHarms = (int)(self->srOverFour / freq);
-
-                if ((sharp * 36.0) > maxHarms)
-                    numh = (MYFLT)(maxHarms / 36.0);
-                else
-                    numh = sharp;
-
-                v1 = MYTAN(MYSIN(TWOPI * self->pointerPos)) * self->oneOverPiOverTwo;
-                pointer = self->pointerPos + 0.25;
-
-                if (pointer > 1.0)
-                    pointer -= 1.0;
-
-                v2 = 4.0 * (0.5 - MYFABS(pointer - (MYFLT)0.5)) - 1.0;
-                val = v1 * (1 - numh) + v2 * numh;
-                self->data[i] = val;
-                self->pointerPos += inc;
-
-                if (self->pointerPos < 0)
-                    self->pointerPos += 1.0;
-                else if (self->pointerPos >= 1)
-                    self->pointerPos -= 1.0;
-            }
-
-            break;
-
-        case 4: /* Pulse */
-            for (i = 0; i < self->bufsize; i++)
-            {
-                freq = fr[i];
-
-                if (freq < 0.00001)
-                    freq = 0.00001;
-                else if (freq > self->srOverFour)
-                    freq = self->srOverFour;
-
-                inc = freq * self->oneOverSr;
-                maxHarms = (int)(self->srOverEight / freq);
-                numh = MYFLOOR(sharp * 46.0 + 4.0);
-
-                if (numh > maxHarms)
-                    numh = maxHarms;
-
-                if (MYFMOD(numh, 2.0) == 0.0)
-                    numh += 1.0;
-
-                val = MYTAN(MYPOW(MYFABS(MYSIN(TWOPI * self->pointerPos)), numh));
-                self->data[i] = val * self->oneOverPiOverTwo;
-                self->pointerPos += inc;
-
-                if (self->pointerPos < 0)
-                    self->pointerPos += 1.0;
-                else if (self->pointerPos >= 1)
-                    self->pointerPos -= 1.0;
-            }
-
-            break;
-
-        case 5: /* Bi-Pulse */
-            for (i = 0; i < self->bufsize; i++)
-            {
-                freq = fr[i];
-
-                if (freq < 0.00001)
-                    freq = 0.00001;
-                else if (freq > self->srOverFour)
-                    freq = self->srOverFour;
-
-                inc = freq * self->oneOverSr;
-                maxHarms = (int)(self->srOverEight / freq);
-                numh = MYFLOOR(sharp * 46.0 + 4.0);
-
-                if (numh > maxHarms)
-                    numh = maxHarms;
-
-                if (MYFMOD(numh, 2.0) == 0.0)
-                    numh += 1.0;
-
-                val = MYTAN(MYPOW(MYSIN(TWOPI * self->pointerPos), numh));
-                self->data[i] = val * self->oneOverPiOverTwo;
-                self->pointerPos += inc;
-
-                if (self->pointerPos < 0)
-                    self->pointerPos += 1.0;
-                else if (self->pointerPos >= 1)
-                    self->pointerPos -= 1.0;
-            }
-
-            break;
-
-        case 6: /* SAH */
-            numh = 1.0 - sharp;
-
-            for (i = 0; i < self->bufsize; i++)
-            {
-                freq = fr[i];
-
-                if (freq < 0.00001)
-                    freq = 0.00001;
-                else if (freq > self->srOverFour)
-                    freq = self->srOverFour;
-
-                inc = freq * self->oneOverSr;
-                inc2 = 1.0 / (int)(1.0 / inc * numh);
-                self->pointerPos += inc;
-
-                if (self->pointerPos < 0)
-                    self->pointerPos += 1.0;
-                else if (self->pointerPos >= 1)
-                {
-                    self->pointerPos -= 1.0;
-                    self->sahPointerPos = 0.0;
-                    self->sahLastValue = self->sahCurrentValue;
-                    self->sahCurrentValue = RANDOM_UNIFORM * 2.0 - 1.0;
-                }
-
-                if (self->sahPointerPos < 1.0)
-                {
-                    fade = 0.5 * MYSIN(PI * (self->sahPointerPos + 0.5)) + 0.5;
-                    val = self->sahCurrentValue * (1.0 - fade) + self->sahLastValue * fade;
-                    self->sahPointerPos += inc2;
-                }
-                else
-                {
-                    val = self->sahCurrentValue;
-                }
-
-                self->data[i] = val;
-            }
-
-            break;
-
-        case 7: /* Sine-mod */
-            sharp2 = sharp * 0.5;
-
-            for (i = 0; i < self->bufsize; i++)
-            {
-                freq = fr[i];
-
-                if (freq < 0.00001)
-                    freq = 0.00001;
-                else if (freq > self->srOverFour)
-                    freq = self->srOverFour;
-
-                inc = freq * self->oneOverSr;
-                inc2 = inc * sharp * 0.99;
-                self->modPointerPos += inc2;
-
-                if (self->modPointerPos < 0)
-                    self->modPointerPos += 1.0;
-                else if (self->modPointerPos >= 1)
-                    self->modPointerPos -= 1.0;
-
-                val = ((sharp2 * MYCOS(TWOPI * self->modPointerPos) + sharp2) + (1.0 - sharp)) * MYSIN(TWOPI * self->pointerPos);
-                self->data[i] = val;
-                self->pointerPos += inc;
-
-                if (self->pointerPos < 0)
-                    self->pointerPos += 1.0;
-                else if (self->pointerPos >= 1)
-                    self->pointerPos -= 1.0;
-            }
-
-            break;
-
-        default:
-            break;
-    }
-}
-
-static void
-LFO_generates_ia(LFO *self)
-{
-    MYFLT val, inc, freq, sharp, pointer, numh;
-    MYFLT v1, v2, inc2, fade;
-    MYFLT sharp2 = 0.0;
-    int i, maxHarms;
-
-    freq = PyFloat_AS_DOUBLE(self->freq);
-
-    if (freq < 0.00001)
-        freq = 0.00001;
-    else if (freq > self->srOverFour)
-        freq = self->srOverFour;
-
-    inc = freq * self->oneOverSr;
-
-    MYFLT *sh = Stream_getData((Stream *)self->sharp_stream);
-
-    switch (self->wavetype)
-    {
-        case 0: /* Saw up */
-            maxHarms = (int)(self->srOverFour / freq);
-
-            for (i = 0; i < self->bufsize; i++)
-            {
-                sharp = sh[i];
-
-                if (sharp < 0.0)
-                    sharp = 0.0;
-                else if (sharp > 1.0)
-                    sharp = 1.0;
-
-                numh = sharp * 46.0 + 4.0;
-
-                if (numh > maxHarms)
-                    numh = maxHarms;
-
-                pointer = self->pointerPos + 0.5;
-
-                if (pointer >= 1.0)
-                    pointer -= 1.0;
-
-                pointer = pointer * 2.0 - 1.0;
-                val = pointer - MYTANH(numh * pointer) / MYTANH(numh);
-                self->data[i] = val;
-                self->pointerPos += inc;
-
-                if (self->pointerPos < 0)
-                    self->pointerPos += 1.0;
-                else if (self->pointerPos >= 1)
-                    self->pointerPos -= 1.0;
-            }
-
-            break;
-
-        case 1: /* Saw down */
-            maxHarms = (int)(self->srOverFour / freq);
-
-            for (i = 0; i < self->bufsize; i++)
-            {
-                sharp = sh[i];
-
-                if (sharp < 0.0)
-                    sharp = 0.0;
-                else if (sharp > 1.0)
-                    sharp = 1.0;
-
-                numh = sharp * 46.0 + 4.0;
-
-                if (numh > maxHarms)
-                    numh = maxHarms;
-
-                pointer = self->pointerPos + 0.5;
-
-                if (pointer >= 1.0)
-                    pointer -= 1.0;
-
-                pointer = pointer * 2.0 - 1.0;
-                val = -(pointer - MYTANH(numh * pointer) / MYTANH(numh));
-                self->data[i] = val;
-                self->pointerPos += inc;
-
-                if (self->pointerPos < 0)
-                    self->pointerPos += 1.0;
-                else if (self->pointerPos >= 1)
-                    self->pointerPos -= 1.0;
-            }
-
-            break;
-
-        case 2: /* Square */
-            maxHarms = (int)(self->srOverEight / freq);
-
-            for (i = 0; i < self->bufsize; i++)
-            {
-                sharp = sh[i];
-
-                if (sharp < 0.0)
-                    sharp = 0.0;
-                else if (sharp > 1.0)
-                    sharp = 1.0;
-
-                numh = sharp * 46.0 + 4.0;
-
-                if (numh > maxHarms)
-                    numh = maxHarms;
-
-                val = MYATAN(numh * MYSIN(TWOPI * self->pointerPos));
-                self->data[i] = val * self->oneOverPiOverTwo;
-                self->pointerPos += inc;
-
-                if (self->pointerPos < 0)
-                    self->pointerPos += 1.0;
-                else if (self->pointerPos >= 1)
-                    self->pointerPos -= 1.0;
-            }
-
-            break;
-
-        case 3: /* Triangle */
-            maxHarms = (int)(self->srOverFour / freq);
-
-            for (i = 0; i < self->bufsize; i++)
-            {
-                sharp = sh[i];
-
-                if (sharp < 0.0)
-                    sharp = 0.0;
-                else if (sharp > 1.0)
-                    sharp = 1.0;
-
-                if ((sharp * 36.0) > maxHarms)
-                    numh = (MYFLT)(maxHarms / 36.0);
-                else
-                    numh = sharp;
-
-                v1 = MYTAN(MYSIN(TWOPI * self->pointerPos)) * self->oneOverPiOverTwo;
-                pointer = self->pointerPos + 0.25;
-
-                if (pointer > 1.0)
-                    pointer -= 1.0;
-
-                v2 = 4.0 * (0.5 - MYFABS(pointer - (MYFLT)0.5)) - 1.0;
-                val = v1 * (1 - numh) + v2 * numh;
-                self->data[i] = val;
-                self->pointerPos += inc;
-
-                if (self->pointerPos < 0)
-                    self->pointerPos += 1.0;
-                else if (self->pointerPos >= 1)
-                    self->pointerPos -= 1.0;
-            }
-
-            break;
-
-        case 4: /* Pulse */
-            maxHarms = (int)(self->srOverEight / freq);
-
-            for (i = 0; i < self->bufsize; i++)
-            {
-                sharp = sh[i];
-
-                if (sharp < 0.0)
-                    sharp = 0.0;
-                else if (sharp > 1.0)
-                    sharp = 1.0;
-
-                numh = MYFLOOR(sharp * 46.0 + 4.0);
-
-                if (numh > maxHarms)
-                    numh = maxHarms;
-
-                if (MYFMOD(numh, 2.0) == 0.0)
-                    numh += 1.0;
-
-                val = MYTAN(MYPOW(MYFABS(MYSIN(TWOPI * self->pointerPos)), numh));
-                self->data[i] = val * self->oneOverPiOverTwo;
-                self->pointerPos += inc;
-
-                if (self->pointerPos < 0)
-                    self->pointerPos += 1.0;
-                else if (self->pointerPos >= 1)
-                    self->pointerPos -= 1.0;
-            }
-
-            break;
-
-        case 5: /* Bi-Pulse */
-            maxHarms = (int)(self->srOverEight / freq);
-
-            for (i = 0; i < self->bufsize; i++)
-            {
-                sharp = sh[i];
-
-                if (sharp < 0.0)
-                    sharp = 0.0;
-                else if (sharp > 1.0)
-                    sharp = 1.0;
-
-                numh = MYFLOOR(sharp * 46.0 + 4.0);
-
-                if (numh > maxHarms)
-                    numh = maxHarms;
-
-                if (MYFMOD(numh, 2.0) == 0.0)
-                    numh += 1.0;
-
-                val = MYTAN(MYPOW(MYSIN(TWOPI * self->pointerPos), numh));
-                self->data[i] = val * self->oneOverPiOverTwo;
-                self->pointerPos += inc;
-
-                if (self->pointerPos < 0)
-                    self->pointerPos += 1.0;
-                else if (self->pointerPos >= 1)
-                    self->pointerPos -= 1.0;
-            }
-
-            break;
-
-        case 6: /* SAH */
-            for (i = 0; i < self->bufsize; i++)
-            {
-                sharp = sh[i];
-
-                if (sharp < 0.0)
-                    sharp = 0.0;
-                else if (sharp > 1.0)
-                    sharp = 1.0;
-
-                numh = 1.0 - sharp;
-                inc2 = 1.0 / (int)(1.0 / inc * numh);
-                self->pointerPos += inc;
-
-                if (self->pointerPos < 0)
-                    self->pointerPos += 1.0;
-                else if (self->pointerPos >= 1)
-                {
-                    self->pointerPos -= 1.0;
-                    self->sahPointerPos = 0.0;
-                    self->sahLastValue = self->sahCurrentValue;
-                    self->sahCurrentValue = RANDOM_UNIFORM * 2.0 - 1.0;
-                }
-
-                if (self->sahPointerPos < 1.0)
-                {
-                    fade = 0.5 * MYSIN(PI * (self->sahPointerPos + 0.5)) + 0.5;
-                    val = self->sahCurrentValue * (1.0 - fade) + self->sahLastValue * fade;
-                    self->sahPointerPos += inc2;
-                }
-                else
-                {
-                    val = self->sahCurrentValue;
-                }
-
-                self->data[i] = val;
-            }
-
-            break;
-
-        case 7: /* Sine-mod */
-            for (i = 0; i < self->bufsize; i++)
-            {
-                sharp = sh[i];
-
-                if (sharp < 0.0)
-                    sharp = 0.0;
-                else if (sharp > 1.0)
-                    sharp = 1.0;
-
-                inc2 = inc * sharp * 0.99;
-                sharp2 = sharp * 0.5;
-                self->modPointerPos += inc2;
-
-                if (self->modPointerPos < 0)
-                    self->modPointerPos += 1.0;
-                else if (self->modPointerPos >= 1)
-                    self->modPointerPos -= 1.0;
-
-                val = ((sharp2 * MYCOS(TWOPI * self->modPointerPos) + sharp2) + (1.0 - sharp)) * MYSIN(TWOPI * self->pointerPos);
-                self->data[i] = val;
-                self->pointerPos += inc;
-
-                if (self->pointerPos < 0)
-                    self->pointerPos += 1.0;
-                else if (self->pointerPos >= 1)
-                    self->pointerPos -= 1.0;
-            }
-
-            break;
-
-        default:
-            break;
-    }
-}
-
-static void
-LFO_generates_aa(LFO *self)
-{
-    MYFLT val, inc, freq, sharp, pointer, numh;
-    MYFLT v1, v2, inc2, fade;
-    MYFLT sharp2 = 0.0;
-    int i, maxHarms;
-
-    MYFLT *fr = Stream_getData((Stream *)self->freq_stream);
-    MYFLT *sh = Stream_getData((Stream *)self->sharp_stream);
-
-    switch (self->wavetype)
-    {
-        case 0: /* Saw up */
-            for (i = 0; i < self->bufsize; i++)
-            {
-                sharp = sh[i];
-
-                if (sharp < 0.0)
-                    sharp = 0.0;
-                else if (sharp > 1.0)
-                    sharp = 1.0;
-
-                freq = fr[i];
-
-                if (freq < 0.00001)
-                    freq = 0.00001;
-                else if (freq > self->srOverFour)
-                    freq = self->srOverFour;
-
-                inc = freq * self->oneOverSr;
-                maxHarms = (int)(self->srOverFour / freq);
-                numh = sharp * 46.0 + 4.0;
-
-                if (numh > maxHarms)
-                    numh = maxHarms;
-
-                pointer = self->pointerPos + 0.5;
-
-                if (pointer >= 1.0)
-                    pointer -= 1.0;
-
-                pointer = pointer * 2.0 - 1.0;
-                val = pointer - MYTANH(numh * pointer) / MYTANH(numh);
-                self->data[i] = val;
-                self->pointerPos += inc;
-
-                if (self->pointerPos < 0)
-                    self->pointerPos += 1.0;
-                else if (self->pointerPos >= 1)
-                    self->pointerPos -= 1.0;
-            }
-
-            break;
-
-        case 1: /* Saw down */
-            for (i = 0; i < self->bufsize; i++)
-            {
-                sharp = sh[i];
-
-                if (sharp < 0.0)
-                    sharp = 0.0;
-                else if (sharp > 1.0)
-                    sharp = 1.0;
-
-                freq = fr[i];
-
-                if (freq < 0.00001)
-                    freq = 0.00001;
-                else if (freq > self->srOverFour)
-                    freq = self->srOverFour;
-
-                inc = freq * self->oneOverSr;
-                maxHarms = (int)(self->srOverFour / freq);
-                numh = sharp * 46.0 + 4.0;
-
-                if (numh > maxHarms)
-                    numh = maxHarms;
-
-                pointer = self->pointerPos + 0.5;
-
-                if (pointer >= 1.0)
-                    pointer -= 1.0;
-
-                pointer = pointer * 2.0 - 1.0;
-                val = -(pointer - MYTANH(numh * pointer) / MYTANH(numh));
-                self->data[i] = val;
-                self->pointerPos += inc;
-
-                if (self->pointerPos < 0)
-                    self->pointerPos += 1.0;
-                else if (self->pointerPos >= 1)
-                    self->pointerPos -= 1.0;
-            }
-
-            break;
-
-        case 2: /* Square */
-            for (i = 0; i < self->bufsize; i++)
-            {
-                sharp = sh[i];
-
-                if (sharp < 0.0)
-                    sharp = 0.0;
-                else if (sharp > 1.0)
-                    sharp = 1.0;
-
-                freq = fr[i];
-
-                if (freq < 0.00001)
-                    freq = 0.00001;
-                else if (freq > self->srOverFour)
-                    freq = self->srOverFour;
-
-                inc = freq * self->oneOverSr;
-                maxHarms = (int)(self->srOverEight / freq);
-                numh = sharp * 46.0 + 4.0;
-
-                if (numh > maxHarms)
-                    numh = maxHarms;
-
-                val = MYATAN(numh * MYSIN(TWOPI * self->pointerPos));
-                self->data[i] = val * self->oneOverPiOverTwo;
-                self->pointerPos += inc;
-
-                if (self->pointerPos < 0)
-                    self->pointerPos += 1.0;
-                else if (self->pointerPos >= 1)
-                    self->pointerPos -= 1.0;
-            }
-
-            break;
-
-        case 3: /* Triangle */
-            for (i = 0; i < self->bufsize; i++)
-            {
-                sharp = sh[i];
-
-                if (sharp < 0.0)
-                    sharp = 0.0;
-                else if (sharp > 1.0)
-                    sharp = 1.0;
-
-                freq = fr[i];
-
-                if (freq < 0.00001)
-                    freq = 0.00001;
-                else if (freq > self->srOverFour)
-                    freq = self->srOverFour;
-
-                inc = freq * self->oneOverSr;
-                maxHarms = (int)(self->srOverFour / freq);
-
-                if ((sharp * 36.0) > maxHarms)
-                    numh = (MYFLT)(maxHarms / 36.0);
-                else
-                    numh = sharp;
-
-                v1 = MYTAN(MYSIN(TWOPI * self->pointerPos)) * self->oneOverPiOverTwo;
-                pointer = self->pointerPos + 0.25;
-
-                if (pointer > 1.0)
-                    pointer -= 1.0;
-
-                v2 = 4.0 * (0.5 - MYFABS(pointer - (MYFLT)0.5)) - 1.0;
-                val = v1 * (1 - numh) + v2 * numh;
-                self->data[i] = val;
-                self->pointerPos += inc;
-
-                if (self->pointerPos < 0)
-                    self->pointerPos += 1.0;
-                else if (self->pointerPos >= 1)
-                    self->pointerPos -= 1.0;
-            }
-
-            break;
-
-        case 4: /* Pulse */
-            for (i = 0; i < self->bufsize; i++)
-            {
-                sharp = sh[i];
-
-                if (sharp < 0.0)
-                    sharp = 0.0;
-                else if (sharp > 1.0)
-                    sharp = 1.0;
-
-                freq = fr[i];
-
-                if (freq < 0.00001)
-                    freq = 0.00001;
-                else if (freq > self->srOverFour)
-                    freq = self->srOverFour;
-
-                inc = freq * self->oneOverSr;
-                maxHarms = (int)(self->srOverEight / freq);
-                numh = MYFLOOR(sharp * 46.0 + 4.0);
-
-                if (numh > maxHarms)
-                    numh = maxHarms;
-
-                if (MYFMOD(numh, 2.0) == 0.0)
-                    numh += 1.0;
-
-                val = MYTAN(MYPOW(MYFABS(MYSIN(TWOPI * self->pointerPos)), numh));
-                self->data[i] = val * self->oneOverPiOverTwo;
-                self->pointerPos += inc;
-
-                if (self->pointerPos < 0)
-                    self->pointerPos += 1.0;
-                else if (self->pointerPos >= 1)
-                    self->pointerPos -= 1.0;
-            }
-
-            break;
-
-        case 5: /* Bi-Pulse */
-            for (i = 0; i < self->bufsize; i++)
-            {
-                sharp = sh[i];
-
-                if (sharp < 0.0)
-                    sharp = 0.0;
-                else if (sharp > 1.0)
-                    sharp = 1.0;
-
-                freq = fr[i];
-
-                if (freq < 0.00001)
-                    freq = 0.00001;
-                else if (freq > self->srOverFour)
-                    freq = self->srOverFour;
-
-                inc = freq * self->oneOverSr;
-                maxHarms = (int)(self->srOverEight / freq);
-                numh = MYFLOOR(sharp * 46.0 + 4.0);
-
-                if (numh > maxHarms)
-                    numh = maxHarms;
-
-                if (MYFMOD(numh, 2.0) == 0.0)
-                    numh += 1.0;
-
-                val = MYTAN(MYPOW(MYSIN(TWOPI * self->pointerPos), numh));
-                self->data[i] = val * self->oneOverPiOverTwo;
-                self->pointerPos += inc;
-
-                if (self->pointerPos < 0)
-                    self->pointerPos += 1.0;
-                else if (self->pointerPos >= 1)
-                    self->pointerPos -= 1.0;
-            }
-
-            break;
-
-        case 6: /* SAH */
-            for (i = 0; i < self->bufsize; i++)
-            {
-                sharp = sh[i];
-
-                if (sharp < 0.0)
-                    sharp = 0.0;
-                else if (sharp > 1.0)
-                    sharp = 1.0;
-
-                numh = 1.0 - sharp;
-                freq = fr[i];
-
-                if (freq < 0.00001)
-                    freq = 0.00001;
-                else if (freq > self->srOverFour)
-                    freq = self->srOverFour;
-
-                inc = freq * self->oneOverSr;
-                inc2 = 1.0 / (int)(1.0 / inc * numh);
-                self->pointerPos += inc;
-
-                if (self->pointerPos < 0)
-                    self->pointerPos += 1.0;
-                else if (self->pointerPos >= 1)
-                {
-                    self->pointerPos -= 1.0;
-                    self->sahPointerPos = 0.0;
-                    self->sahLastValue = self->sahCurrentValue;
-                    self->sahCurrentValue = RANDOM_UNIFORM * 2.0 - 1.0;
-                }
-
-                if (self->sahPointerPos < 1.0)
-                {
-                    fade = 0.5 * MYSIN(PI * (self->sahPointerPos + 0.5)) + 0.5;
-                    val = self->sahCurrentValue * (1.0 - fade) + self->sahLastValue * fade;
-                    self->sahPointerPos += inc2;
-                }
-                else
-                {
-                    val = self->sahCurrentValue;
-                }
-
-                self->data[i] = val;
-            }
-
-            break;
-
-        case 7: /* Sine-mod */
-            for (i = 0; i < self->bufsize; i++)
-            {
-                sharp = sh[i];
-
-                if (sharp < 0.0)
-                    sharp = 0.0;
-                else if (sharp > 1.0)
-                    sharp = 1.0;
-
-                freq = fr[i];
-
-                if (freq < 0.00001)
-                    freq = 0.00001;
-                else if (freq > self->srOverFour)
-                    freq = self->srOverFour;
-
-                inc = freq * self->oneOverSr;
-                inc2 = inc * sharp * 0.99;
-                sharp2 = sharp * 0.5;
-                self->modPointerPos += inc2;
-
-                if (self->modPointerPos < 0)
-                    self->modPointerPos += 1.0;
-                else if (self->modPointerPos >= 1)
-                    self->modPointerPos -= 1.0;
-
-                val = ((sharp2 * MYCOS(TWOPI * self->modPointerPos) + sharp2) + (1.0 - sharp)) * MYSIN(TWOPI * self->pointerPos);
-                self->data[i] = val;
-                self->pointerPos += inc;
-
-                if (self->pointerPos < 0)
-                    self->pointerPos += 1.0;
-                else if (self->pointerPos >= 1)
-                    self->pointerPos -= 1.0;
-            }
-
-            break;
-
-        default:
-            break;
-    }
-}
-
-static void LFO_postprocessing_ii(LFO *self) { POST_PROCESSING_II };
-static void LFO_postprocessing_ai(LFO *self) { POST_PROCESSING_AI };
-static void LFO_postprocessing_ia(LFO *self) { POST_PROCESSING_IA };
-static void LFO_postprocessing_aa(LFO *self) { POST_PROCESSING_AA };
-static void LFO_postprocessing_ireva(LFO *self) { POST_PROCESSING_IREVA };
-static void LFO_postprocessing_areva(LFO *self) { POST_PROCESSING_AREVA };
-static void LFO_postprocessing_revai(LFO *self) { POST_PROCESSING_REVAI };
-static void LFO_postprocessing_revaa(LFO *self) { POST_PROCESSING_REVAA };
-static void LFO_postprocessing_revareva(LFO *self) { POST_PROCESSING_REVAREVA };
-
-static void
-LFO_setProcMode(LFO *self)
-{
-    int procmode, muladdmode;
-    procmode = self->modebuffer[2] + self->modebuffer[3] * 10;
-    muladdmode = self->modebuffer[0] + self->modebuffer[1] * 10;
-
-    switch (procmode)
-    {
-        case 0:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(LFO_generates_ii);
-            break;
-
-        case 1:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(LFO_generates_ai);
-            break;
-
-        case 10:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(LFO_generates_ia);
-            break;
-
-        case 11:
-            self->proc_func_ptr = PYO_AUDIO_CALLBACK(LFO_generates_aa);
-            break;
-    }
-
-    switch (muladdmode)
-    {
-        case 0:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(LFO_postprocessing_ii);
-            break;
-
-        case 1:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(LFO_postprocessing_ai);
-            break;
-
-        case 2:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(LFO_postprocessing_revai);
-            break;
-
-        case 10:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(LFO_postprocessing_ia);
-            break;
-
-        case 11:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(LFO_postprocessing_aa);
-            break;
-
-        case 12:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(LFO_postprocessing_revaa);
-            break;
-
-        case 20:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(LFO_postprocessing_ireva);
-            break;
-
-        case 21:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(LFO_postprocessing_areva);
-            break;
-
-        case 22:
-            self->muladd_func_ptr = PYO_AUDIO_CALLBACK(LFO_postprocessing_revareva);
-            break;
-    }
-}
-
-static void
-LFO_compute_next_data_frame(LFO *self)
-{
-    (*self->proc_func_ptr)(self);
-    (*self->muladd_func_ptr)(self);
-}
-
-static int
-LFO_traverse(LFO *self, visitproc visit, void *arg)
-{
-    pyo_VISIT
-    Py_VISIT(self->freq);
-    Py_VISIT(self->sharp);
     return 0;
 }
 
-static int
-LFO_clear(LFO *self)
+static int LFO_clear(LFO *self)
 {
-    pyo_CLEAR
-    Py_CLEAR(self->freq);
-    Py_CLEAR(self->sharp);
+    if (self->server && self->stream)
+    {
+        Server_removeStream((Server *)self->server, Stream_getStreamId(self->stream));
+    }
+
+    if (self->stream)
+    {
+        Stream_unbindCore(self->stream);
+    }
+
+    asig_lfo_destroy(&self->dsp);
+    Asig_ClearParameter(&self->mul);
+    Asig_ClearParameter(&self->add);
+    Asig_ClearParameter(&self->freq);
+    Asig_ClearParameter(&self->sharp);
+    Py_CLEAR(self->server);
+
     return 0;
 }
 
-static void
-LFO_dealloc(LFO* self)
+static void LFO_dealloc(LFO *self)
 {
-    pyo_DEALLOC
+    pyo_GC_UNTRACK(self);
     LFO_clear(self);
     Py_CLEAR(self->stream);
-    Py_TYPE(self)->tp_free((PyObject*)self);
+    Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
-static PyObject *
-LFO_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+static PyObject *LFO_getServer(LFO *self)
 {
-    int i;
-    PyObject *freqtmp = NULL, *sharptmp = NULL, *multmp = NULL, *addtmp = NULL;
-    LFO *self;
-    self = (LFO *)type->tp_alloc(type, 0);
-    if (self == NULL)
+    GET_SERVER
+}
+
+static PyObject *LFO_getStream(LFO *self)
+{
+    GET_STREAM
+}
+
+static PyObject *LFO_play(LFO *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 0);
+}
+
+static PyObject *LFO_stop(LFO *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Stop(&self->dsp.base, args, kwds);
+}
+
+static PyObject *LFO_setMul(LFO *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_VALUE, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *LFO_setAdd(LFO *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_VALUE, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *LFO_setDiv(LFO *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->mul, PYO_PARAM_DIV, Asig_SetMul, &self->dsp.base);
+}
+
+static PyObject *LFO_setSub(LFO *self, PyObject *arg)
+{
+    return Asig_SetArithmeticParameter(arg, &self->add, PYO_PARAM_SUB, Asig_SetAdd, &self->dsp.base);
+}
+
+static PyObject *LFO_multiply(LFO *self, PyObject *arg)
+{
+    MULTIPLY
+}
+
+static PyObject *LFO_add(LFO *self, PyObject *arg)
+{
+    ADD
+}
+
+static PyObject *LFO_sub(LFO *self, PyObject *arg)
+{
+    SUB
+}
+
+static PyObject *LFO_div(LFO *self, PyObject *arg)
+{
+    DIV
+}
+
+static PyObject *LFO_inplace_multiply(LFO *self, PyObject *arg)
+{
+    INPLACE_MULTIPLY
+}
+
+static PyObject *LFO_inplace_add(LFO *self, PyObject *arg)
+{
+    INPLACE_ADD
+}
+
+static PyObject *LFO_inplace_sub(LFO *self, PyObject *arg)
+{
+    INPLACE_SUB
+}
+
+static PyObject *LFO_inplace_div(LFO *self, PyObject *arg)
+{
+    INPLACE_DIV
+}
+
+static PyObject *LFO_get_mul(LFO *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->mul, self->dsp.base.mul);
+}
+
+static int LFO_set_mul(LFO *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = LFO_setMul(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *LFO_get_add(LFO *self, void *closure)
+{
+    (void)closure;
+
+    return Asig_GetParameter(&self->add, self->dsp.base.add);
+}
+
+static int LFO_set_add(LFO *self, PyObject *value, void *closure)
+{
+    (void)closure;
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete arithmetic parameters.");
+        return -1;
+    }
+
+    PyObject *result = LFO_setAdd(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *LFO_out(LFO *self, PyObject *args, PyObject *kwds)
+{
+    return Asig_Play((PyObject *)self, self->server, &self->dsp.base, args, kwds, 1);
+}
+
+static int lfo_error(asig_status status)
+{
+    if (status == ASIG_OK)
+    {
+        return 0;
+    }
+
+    if (status == ASIG_OUT_OF_MEMORY)
+    {
+        PyErr_NoMemory();
+    }
+    else
+    {
+        PyErr_SetString(PyExc_ValueError, "Invalid LFO configuration, waveform or control stream.");
+    }
+
+    return -1;
+}
+
+static void LFO_apply_freq(void *object, double value, const asig_stream *source)
+{
+    lfo_error(asig_lfo_set_freq(object, value, source));
+}
+
+static PyObject *LFO_setFreq(LFO *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->freq, LFO_apply_freq, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *LFO_get_freq(LFO *self, void *closure)
+{
+    return Asig_GetParameter(&self->freq, self->dsp.freq);
+}
+
+static int LFO_set_freq(LFO *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete freq.");
+
+        return -1;
+    }
+
+    PyObject *result = LFO_setFreq(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static void LFO_apply_sharp(void *object, double value, const asig_stream *source)
+{
+    lfo_error(asig_lfo_set_sharp(object, value, source));
+}
+
+static PyObject *LFO_setSharp(LFO *self, PyObject *arg)
+{
+    return Asig_SetParameter(arg, &self->sharp, LFO_apply_sharp, &self->dsp, self->dsp.base.bufsize);
+}
+
+static PyObject *LFO_get_sharp(LFO *self, void *closure)
+{
+    return Asig_GetParameter(&self->sharp, self->dsp.sharp);
+}
+
+static int LFO_set_sharp(LFO *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete sharp.");
+
+        return -1;
+    }
+
+    PyObject *result = LFO_setSharp(self, value);
+    if (!result)
+    {
+        return -1;
+    }
+
+    Py_DECREF(result);
+
+    return 0;
+}
+
+static PyObject *LFO_reset(LFO *self)
+{
+    asig_lfo_reset(&self->dsp);
+
+    Py_RETURN_NONE;
+}
+
+static PyObject *LFO_get_type(LFO *self, void *closure)
+{
+    return PyLong_FromLong(self->dsp.wavetype);
+}
+
+static int LFO_set_type(LFO *self, PyObject *value, void *closure)
+{
+    if (!value)
+    {
+        PyErr_SetString(PyExc_TypeError, "Cannot delete type.");
+
+        return -1;
+    }
+
+    long long waveform = PyLong_AsLongLong(value);
+    if (PyErr_Occurred())
+    {
+        return -1;
+    }
+
+    if (waveform < 0 || waveform > 7)
+    {
+        PyErr_SetString(PyExc_ValueError, "LFO type must be between zero and seven.");
+
+        return -1;
+    }
+
+    return lfo_error(asig_lfo_set_type(&self->dsp, (int)waveform));
+}
+
+static PyObject *LFO_setType(LFO *self, PyObject *arg)
+{
+    if (LFO_set_type(self, arg, NULL) < 0)
+    {
         return NULL;
+    }
 
-    self->freq = PyFloat_FromDouble(100);
-    self->sharp = PyFloat_FromDouble(0.5);
-    self->oneOverPiOverTwo = 1.0 / (PI / 2.0);
-    self->wavetype = 0;
-    self->pointerPos = 0.0;
-    self->sahPointerPos = 0.0;
-    self->modPointerPos = 0.0;
-    self->modebuffer[0] = 0;
-    self->modebuffer[1] = 0;
-    self->modebuffer[2] = 0;
-    self->modebuffer[3] = 0;
+    Py_RETURN_NONE;
+}
 
-    INIT_OBJECT_COMMON
+static PyObject *LFO_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+{
+    PyObject *freq = NULL, *sharp = NULL, *mul = NULL, *add = NULL;
+    int waveform = 0;
+    /* Existing oscillator constructor keyword order. */
+    static char *keywords[] = {"freq", "sharp", "type", "mul", "add", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "|OOiOO", keywords, &freq, &sharp, &waveform, &mul, &add))
+    {
+        return NULL;
+    }
 
-    self->oneOverSr = 1.0 / (MYFLT)self->sr;
-    self->srOverFour = (MYFLT)self->sr * 0.25;
-    self->srOverEight = (MYFLT)self->sr * 0.125;
-    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(LFO_compute_next_data_frame));
-    self->mode_func_ptr = PYO_AUDIO_CALLBACK(LFO_setProcMode);
+    LFO *self = (LFO *)type->tp_alloc(type, 0);
+    if (!self)
+    {
+        return NULL;
+    }
 
-    static char *kwlist[] = {"freq", "sharp", "type", "mul", "add", NULL};
-
-    if (! PyArg_ParseTupleAndKeywords(args, kwds, "|OOiOO", kwlist, &freqtmp, &sharptmp, &self->wavetype, &multmp, &addtmp)) {
+    INIT_OBJECT_COMMON_DSP
+    asig_server *server = &((Server *)self->server)->dsp;
+    if (lfo_error(asig_lfo_init_from_server(&self->dsp, server, waveform, NULL, NULL)) < 0)
+    {
         Py_DECREF(self);
+
         return NULL;
     }
 
-    if (freqtmp)
+    Stream_setFunctionPtr(self->stream, PYO_AUDIO_CALLBACK(LFO_compute));
+    Stream_bindCore(self->stream, &self->dsp.base.stream);
+    if (freq)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFreq", freqtmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setFreq", freq);
     }
 
-    if (sharptmp)
+    if (sharp)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setSharp", sharptmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setSharp", sharp);
     }
 
-    if (multmp)
+    if (mul)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", multmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setMul", mul);
     }
 
-    if (addtmp)
+    if (add)
     {
-        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", addtmp);
+        PYO_CALL_METHOD_O_OR_RETURN_NULL(self, "setAdd", add);
     }
 
     PYO_ADD_STREAM_OR_RETURN_NULL(self);
+    PyoModuleState *state = PyoState_Get();
+    if (!state || Server_generateSeed((Server *)self->server, LFO_ID) < 0)
+    {
+        PyErr_SetString(PyExc_RuntimeError, "Cannot initialize LFO random state.");
+        Py_DECREF(self);
 
-    Server_generateSeed((Server *)self->server, LFO_ID);
+        return NULL;
+    }
 
-    self->sahCurrentValue = self->sahLastValue = RANDOM_UNIFORM * 2.0 - 1.0;
+    if (lfo_error(asig_lfo_set_random_state(&self->dsp, &state->rand_seed)) < 0)
+    {
+        Py_DECREF(self);
 
-    (*self->mode_func_ptr)(self);
+        return NULL;
+    }
 
     return (PyObject *)self;
 }
 
-static PyObject * LFO_getServer(LFO* self) { GET_SERVER };
-static PyObject * LFO_getStream(LFO* self) { GET_STREAM };
-static PyObject * LFO_setMul(LFO *self, PyObject *arg) { SET_MUL };
-static PyObject * LFO_setAdd(LFO *self, PyObject *arg) { SET_ADD };
-static PyObject * LFO_setSub(LFO *self, PyObject *arg) { SET_SUB };
-static PyObject * LFO_setDiv(LFO *self, PyObject *arg) { SET_DIV };
-
-static PyObject * LFO_play(LFO *self, PyObject *args, PyObject *kwds) { PLAY };
-static PyObject * LFO_out(LFO *self, PyObject *args, PyObject *kwds) { OUT };
-static PyObject * LFO_stop(LFO *self, PyObject *args, PyObject *kwds) { STOP };
-
-static PyObject * LFO_multiply(LFO *self, PyObject *arg) { MULTIPLY };
-static PyObject * LFO_inplace_multiply(LFO *self, PyObject *arg) { INPLACE_MULTIPLY };
-static PyObject * LFO_add(LFO *self, PyObject *arg) { ADD };
-static PyObject * LFO_inplace_add(LFO *self, PyObject *arg) { INPLACE_ADD };
-static PyObject * LFO_sub(LFO *self, PyObject *arg) { SUB };
-static PyObject * LFO_inplace_sub(LFO *self, PyObject *arg) { INPLACE_SUB };
-static PyObject * LFO_div(LFO *self, PyObject *arg) { DIV };
-static PyObject * LFO_inplace_div(LFO *self, PyObject *arg) { INPLACE_DIV };
-
-static PyObject * LFO_setFreq(LFO *self, PyObject *arg) { SET_PARAM(self->freq, self->freq_stream, 2); }
-static PyObject * LFO_setSharp(LFO *self, PyObject *arg) { SET_PARAM(self->sharp, self->sharp_stream, 3); }
-
-static PyObject *
-LFO_setType(LFO *self, PyObject *arg)
-{
-    int tmp;
-
-    ASSERT_ARG_NOT_NULL
-
-    if (PyLong_Check(arg))
-    {
-        tmp = PyLong_AsLong(arg);
-
-        if (tmp >= 0 && tmp < 8)
-            self->wavetype = tmp;
-    }
-
-    (*self->mode_func_ptr)(self);
-
-    Py_RETURN_NONE;
-}
-
-static PyObject *
-LFO_reset(LFO *self)
-{
-    self->pointerPos = 0.0;
-    self->sahPointerPos = 0.0;
-    self->modPointerPos = 0.0;
-    Py_RETURN_NONE;
-}
-
-static PyMemberDef LFO_members[] =
-{
-    {"server", T_OBJECT_EX, offsetof(LFO, server), 0, "Pyo server."},
-    {"stream", T_OBJECT_EX, offsetof(LFO, stream), 0, "Stream object."},
-    {"freq", T_OBJECT_EX, offsetof(LFO, freq), 0, "Cutoff frequency in cycle per second."},
-    {"sharp", T_OBJECT_EX, offsetof(LFO, sharp), 0, "Sharpness factor."},
-    {"mul", T_OBJECT_EX, offsetof(LFO, mul), 0, "Mul factor."},
-    {"add", T_OBJECT_EX, offsetof(LFO, add), 0, "Add factor."},
-    {NULL}  /* Sentinel */
+/* Native-backed properties and immutable binding identities for LFO. */
+static PyGetSetDef LFO_getset[] = {
+    {"freq", (getter)LFO_get_freq, (setter)LFO_set_freq, NULL, NULL},
+    {"sharp", (getter)LFO_get_sharp, (setter)LFO_set_sharp, NULL, NULL},
+    {"type", (getter)LFO_get_type, (setter)LFO_set_type, NULL, NULL},
+    {"mul", (getter)LFO_get_mul, (setter)LFO_set_mul, NULL, NULL},
+    {"add", (getter)LFO_get_add, (setter)LFO_set_add, NULL, NULL},
+    {NULL}
 };
 
-static PyMethodDef LFO_methods[] =
-{
-    {"getServer", (PyCFunction)LFO_getServer, METH_NOARGS, "Returns server object."},
-    {"_getStream", (PyCFunction)LFO_getStream, METH_NOARGS, "Returns stream object."},
-    {"play", (PyCFunction)LFO_play, METH_VARARGS | METH_KEYWORDS, "Starts computing without sending sound to soundcard."},
-    {"out", (PyCFunction)LFO_out, METH_VARARGS | METH_KEYWORDS, "Starts computing and sends sound to soundcard channel speficied by argument."},
-    {"stop", (PyCFunction)LFO_stop, METH_VARARGS | METH_KEYWORDS, "Stops computing."},
-    {"setFreq", (PyCFunction)LFO_setFreq, METH_O, "Sets oscillator frequency in cycle per second."},
-    {"setSharp", (PyCFunction)LFO_setSharp, METH_O, "Sets the sharpness factor."},
-    {"setType", (PyCFunction)LFO_setType, METH_O, "Sets waveform type."},
-    {"reset", (PyCFunction)LFO_reset, METH_NOARGS, "Resets pointer position to 0."},
-    {"setMul", (PyCFunction)LFO_setMul, METH_O, "Sets oscillator mul factor."},
-    {"setAdd", (PyCFunction)LFO_setAdd, METH_O, "Sets oscillator add factor."},
-    {"setSub", (PyCFunction)LFO_setSub, METH_O, "Sets inverse add factor."},
-    {"setDiv", (PyCFunction)LFO_setDiv, METH_O, "Sets inverse mul factor."},
-    {NULL}  /* Sentinel */
+/* Read-only server and stream references for LFO. */
+static PyMemberDef LFO_members[] = {
+    {"server", T_OBJECT_EX, offsetof(LFO, server), READONLY, "Server."},
+    {"stream", T_OBJECT_EX, offsetof(LFO, stream), READONLY, "Stream."},
+    {NULL}
 };
 
+/* Public adapter methods for LFO. */
+static PyMethodDef LFO_methods[] = {
+    {"setFreq", (PyCFunction)LFO_setFreq, METH_O, "Set frequency in Hz."},
+    {"setSharp", (PyCFunction)LFO_setSharp, METH_O, "Set waveform sharpness."},
+    {"setType", (PyCFunction)LFO_setType, METH_O, "Select a waveform from zero through seven."},
+    {"reset", (PyCFunction)LFO_reset, METH_NOARGS, "Reset phases while retaining held random values."},
+    {"getServer", (PyCFunction)LFO_getServer, METH_NOARGS, "getServer."},
+    {"_getStream", (PyCFunction)LFO_getStream, METH_NOARGS, "_getStream."},
+    {"play", (PyCFunction)LFO_play, METH_VARARGS | METH_KEYWORDS, "play."},
+    {"stop", (PyCFunction)LFO_stop, METH_VARARGS | METH_KEYWORDS, "stop."},
+    {"out", (PyCFunction)LFO_out, METH_VARARGS | METH_KEYWORDS, "out."},
+    {"setMul", (PyCFunction)LFO_setMul, METH_O, "setMul."},
+    {"setAdd", (PyCFunction)LFO_setAdd, METH_O, "setAdd."},
+    {"setDiv", (PyCFunction)LFO_setDiv, METH_O, "setDiv."},
+    {"setSub", (PyCFunction)LFO_setSub, METH_O, "setSub."},
+    {NULL}
+};
+
+/* Python heap type slots for LFO. */
 static PyType_Slot LFOType_slots[] = {
+    {Py_tp_doc, "Eight-waveform oscillator with frequency and sharpness controls."},
     {Py_tp_dealloc, LFO_dealloc},
-    {Py_tp_doc, "LFO objects. Generates a Low Frequency Oscillator with different waveshapes."},
     {Py_tp_traverse, LFO_traverse},
     {Py_tp_clear, LFO_clear},
     {Py_tp_methods, LFO_methods},
     {Py_tp_members, LFO_members},
+    {Py_tp_getset, LFO_getset},
     {Py_tp_new, LFO_new},
+    {Py_nb_multiply, LFO_multiply},
     {Py_nb_add, LFO_add},
     {Py_nb_subtract, LFO_sub},
-    {Py_nb_multiply, LFO_multiply},
     {Py_nb_true_divide, LFO_div},
+    {Py_nb_inplace_multiply, LFO_inplace_multiply},
     {Py_nb_inplace_add, LFO_inplace_add},
     {Py_nb_inplace_subtract, LFO_inplace_sub},
-    {Py_nb_inplace_multiply, LFO_inplace_multiply},
     {Py_nb_inplace_true_divide, LFO_inplace_div},
     {0, NULL}
 };
 
-static PyType_Spec LFOType_spec =
-{
-    "_pyo.LFO_base",
-    sizeof(LFO),
-    0,
-    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
-    LFOType_slots
+/* Python heap type specification for LFO. */
+static PyType_Spec LFOType_spec = {
+    "_pyo.LFO_base", sizeof(LFO), 0,
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC, LFOType_slots
 };
 
-PyTypeObject *
-PyoCreateLFOType(PyObject *module)
+PyTypeObject *PyoCreateLFOType(PyObject *module)
 {
     return (PyTypeObject *)PyType_FromModuleAndSpec(module, &LFOType_spec, NULL);
 }
