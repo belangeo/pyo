@@ -26,6 +26,7 @@ Parts of the documentation
    structure
    gettingstarted
    winaudioinspect
+   asio
    perftips
 
 .. toctree::

@@ -22,7 +22,63 @@ License along with pyo. If not, see <http://www.gnu.org/licenses/>.
 from setuptools import setup, Extension
 from setuptools.command.build_ext import build_ext
 import copy
+import functools
+import tempfile
 import os, sys, subprocess, platform, glob, shutil
+
+
+def _spawn_mingw(spawn, command, **kwargs):
+    """Keep the extracted DSP object's link arguments below Windows' command limit."""
+    if "-shared" not in command or "-c" in command:
+        return spawn(command, **kwargs)
+
+    # GCC response files use backslash escaping, including inside quoted paths.
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", suffix=".rsp", delete=False) as response:
+        for argument in command[1:]:
+            escaped = argument.replace("\\", "\\\\").replace('"', '\\"')
+            response.write(f'"{escaped}"\n')
+
+    try:
+        return spawn([command[0], "@" + response.name], **kwargs)
+    finally:
+        os.remove(response.name)
+
+
+def _probe_portaudio_asio(compiler, extension, config_dir):
+    """Check optional ASIO extensions without compiling a known-missing header."""
+    from pathlib import Path
+    from setuptools.errors import CompileError, LinkError
+
+    include_dirs = list(extension.include_dirs or []) + list(getattr(compiler, "include_dirs", None) or [])
+    for variable in ("CPATH", "C_INCLUDE_PATH", "INCLUDE"):
+        include_dirs.extend(directory for directory in os.environ.get(variable, "").split(os.pathsep) if directory)
+    if not any((Path(directory) / "pa_asio.h").is_file() for directory in include_dirs):
+        return False, "pa_asio.h was not found in the compiler include paths."
+
+    probe = Path(config_dir) / "portaudio_asio_probe.c"
+    probe.write_text(
+        '#include <pa_asio.h>\n\nint main(void)\n{\n'
+        '    long minimum, maximum, preferred, granularity;\n'
+        '    const char *name;\n'
+        '    int result = PaAsio_GetAvailableBufferSizes(0, &minimum, &maximum, &preferred, &granularity);\n'
+        '    result += PaAsio_GetInputChannelName(0, 0, &name);\n'
+        '    result += PaAsio_GetOutputChannelName(0, 0, &name);\n\n'
+        '    return result;\n}\n',
+        encoding="utf-8",
+    )
+    try:
+        objects = compiler.compile([str(probe)], output_dir=str(config_dir), include_dirs=extension.include_dirs)
+    except CompileError:
+        return False, "PortAudio ASIO development headers could not be compiled."
+    try:
+        compiler.link_executable(
+            objects, str(Path(config_dir) / "portaudio_asio_probe"),
+            libraries=["portaudio"], library_dirs=extension.library_dirs,
+        )
+    except LinkError:
+        return False, "The PortAudio library does not provide linkable ASIO extensions."
+
+    return True, "PortAudio ASIO extensions are available."
 
 
 class PrecisionBuildExt(build_ext):
@@ -32,6 +88,9 @@ class PrecisionBuildExt(build_ext):
         from pathlib import Path
         import warnings
         from setuptools.errors import CompileError, LinkError
+
+        if sys.platform == "win32" and getattr(self.compiler, "compiler_type", None) == "mingw32":
+            self.compiler.spawn = functools.partial(_spawn_mingw, self.compiler.spawn)
 
         config_dir = Path(self.build_temp) / "asig-config"
         config_dir.mkdir(parents=True, exist_ok=True)
@@ -114,6 +173,19 @@ class PrecisionBuildExt(build_ext):
             if not device_available[macro]:
                 warnings.warn(f"{library} support disabled: development files were not found.")
 
+        portaudio_asio = False
+        asio_reason = "PortAudio support is unavailable on this build."
+        if sys.platform == "win32" and device_available["USE_PORTAUDIO"]:
+            portaudio_asio, asio_reason = _probe_portaudio_asio(
+                self.compiler, self.extensions[0], config_dir,
+            )
+            if not portaudio_asio and not require_portaudio_asio:
+                self.announce("PortAudio ASIO disabled (optional): " + asio_reason, level=2)
+        if require_portaudio_asio and not portaudio_asio:
+            raise RuntimeError(
+                "ASIG_REQUIRE_PORTAUDIO_ASIO needs an ASIO-enabled PortAudio library and pa_asio.h. " + asio_reason
+            )
+
         content = ("/* Optional components detected for this extension build. */\n"
                    "#ifndef ASIG_CONFIG_H\n#define ASIG_CONFIG_H\n\n"
                    "/* One when this extension includes the optional OSC objects. */\n"
@@ -124,6 +196,11 @@ class PrecisionBuildExt(build_ext):
                    f"#define ASIG_HAS_JACK {int(build_with_jack_support)}\n"
                    "/* One when this extension includes the native PulseAudio backend. */\n"
                    f"#define ASIG_HAS_PULSEAUDIO {int(build_with_pulseaudio_support)}\n"
+                   "/* Native Windows shared/exclusive audio uses the Windows SDK. */\n"
+                   f"#define ASIG_HAS_WASAPI {int(build_with_wasapi_support)}\n"
+                   "/* Opt-in native ASIO and separately detected PortAudio ASIO extensions. */\n"
+                   f"#define ASIG_HAS_ASIO {int(build_with_asio_support)}\n"
+                   f"#define ASIG_PORTAUDIO_ASIO {int(portaudio_asio)}\n"
                    "/* Portable device backends detected by compile/link probes. */\n"
                    f"#define ASIG_HAS_PORTAUDIO {int(device_available['USE_PORTAUDIO'])}\n"
                    f"#define ASIG_HAS_PORTMIDI {int(device_available['USE_PORTMIDI'])}\n\n#endif // ASIG_CONFIG_H\n")
@@ -132,6 +209,7 @@ class PrecisionBuildExt(build_ext):
         if changed:
             header.write_text(content)
         for ext in self.extensions:
+            ext.define_macros.append(("ASIG_PORTAUDIO_ASIO", int(portaudio_asio)))
             ext.include_dirs.insert(0, str(config_dir))
             for macro, library, excluded in (
                 ("USE_PORTAUDIO", "portaudio", ("ad_portaudio.c", "portaudio_backend.c")),
@@ -178,6 +256,32 @@ if "--without-sndfile" in sys.argv:
 
 build_with_jack_support = False
 build_with_pulseaudio_support = False
+build_with_wasapi_support = sys.platform == "win32" and os.environ.get("ASIG_WITH_WASAPI", "ON").upper() not in (
+    "OFF", "0", "FALSE", "NO"
+)
+if "--without-wasapi" in sys.argv:
+    sys.argv.remove("--without-wasapi")
+    build_with_wasapi_support = False
+if "--use-wasapi" in sys.argv:
+    sys.argv.remove("--use-wasapi")
+    if sys.platform != "win32":
+        raise RuntimeError("The WASAPI backend is supported on Windows only.")
+    build_with_wasapi_support = True
+
+build_with_asio_support = os.environ.get("ASIG_WITH_ASIO", "OFF").upper() in ("ON", "1", "TRUE", "YES")
+if "--use-asio" in sys.argv:
+    sys.argv.remove("--use-asio")
+    build_with_asio_support = True
+asio_sdk_root = os.environ.get("ASIO_SDK_ROOT", r"C:\ASIOSDK" if sys.platform == "win32" else "")
+if build_with_asio_support:
+    if sys.platform != "win32":
+        raise RuntimeError("Native ASIO is supported on Windows only.")
+    if not os.path.isfile(os.path.join(asio_sdk_root, "common", "iasiodrv.h")):
+        raise RuntimeError(
+            f"Native ASIO requires an SDK containing common/iasiodrv.h under {asio_sdk_root!r}. "
+            "Set ASIO_SDK_ROOT to override the SDK location."
+        )
+require_portaudio_asio = os.environ.get("ASIG_REQUIRE_PORTAUDIO_ASIO", "OFF").upper() in ("ON", "1", "TRUE", "YES")
 compile_externals = False
 win_arch = platform.architecture()[0]
 
@@ -217,6 +321,14 @@ else:
 ad_files = []
 obj_files = []
 libraries = []
+if build_with_wasapi_support:
+    macros.append(("USE_WASAPI", None))
+    ad_files.append("ad_wasapi.c")
+    libraries.extend(["ole32", "uuid", "avrt"])
+if build_with_asio_support:
+    macros.append(("USE_ASIO", None))
+    ad_files.append("ad_asio.c")
+    libraries += ["ole32", "advapi32", "user32"]
 
 # Special flag to build without portaudio, portmidi and liblo deps.
 if "--minimal" in sys.argv:
@@ -617,6 +729,12 @@ for macro, source in (("USE_PORTAUDIO", "portaudio_backend.c"), ("USE_PORTMIDI",
 if build_with_pulseaudio_support:
     source_files.append("src/asig/src/pulse_backend.c")
 
+if build_with_wasapi_support:
+    source_files.append("src/asig/src/wasapi_backend.c")
+
+if build_with_asio_support:
+    source_files.append("src/asig/src/asio_backend.cpp")
+
 if build_with_jack_support:
     source_files.append("src/asig/src/jack_backend.c")
 
@@ -642,7 +760,9 @@ if sys.platform == "win32":
     }
     # We can't use relative path fot vcpkg because the build system copies the entire repo
     # in a temp folder and build from there. VCPKG_ROOT should be defined to build on a user computer.
-    vcpkg_root = os.environ.get("VCPKG_ROOT", r"C:\Users\belan\git\vcpkg")
+    vcpkg_root = os.environ.get(
+        "VCPKG_ROOT", os.environ.get("VCPKG_INSTALLATION_ROOT", r"C:\Users\belan\git\vcpkg")
+    )
     vcpkg_packages_root = os.environ.get(
         "VCPKG_PACKAGES_ROOT", os.path.join(vcpkg_root, "installed")
     )
@@ -747,6 +867,20 @@ else:
     if build_with_jack_support:
         libraries.append("jack")
 
+# Explicit PortAudio dependencies take precedence over system/vcpkg packages.
+portaudio_root = os.environ.get("PORTAUDIO_ROOT")
+if portaudio_root:
+    if not os.path.isfile(os.path.join(portaudio_root, "include", "portaudio.h")):
+        raise RuntimeError("PORTAUDIO_ROOT must supply include/portaudio.h.")
+    if not any(os.path.isfile(os.path.join(portaudio_root, "lib", name)) for name in (
+        "portaudio.lib", "libportaudio.dll.a", "libportaudio.a", "libportaudio.so", "libportaudio.dylib",
+    )):
+        raise RuntimeError("PORTAUDIO_ROOT must supply a PortAudio library in lib/.")
+    include_dirs.insert(0, os.path.join(portaudio_root, "include"))
+    library_dirs.insert(0, os.path.join(portaudio_root, "lib"))
+if build_with_asio_support:
+    include_dirs.append(os.path.join(asio_sdk_root, "common"))
+
 # Platform-specific data files
 dlls = []
 data_files = []
@@ -755,6 +889,12 @@ if sys.platform == "win32":
         dlls.extend(glob.glob(os.path.join(bind, "*.dll")))
     dlls = [item for item in dlls if "FLAC++" not in item]  # Lame: remove this manually
     dlls.extend(glob.glob(os.path.join(msys2_mingw_root, "bin", "lib*pthread*.dll")))
+    if portaudio_root:
+        selected_dll = os.path.join(portaudio_root, "bin", "portaudio.dll")
+        if not os.path.isfile(selected_dll):
+            raise RuntimeError("PORTAUDIO_ROOT must supply bin/portaudio.dll on Windows.")
+        dlls = [item for item in dlls if os.path.basename(item).lower() != "portaudio.dll"]
+        dlls.append(selected_dll)
 elif sys.platform == "darwin":
     if "bdist_wheel" in sys.argv:
         dylibs = []
@@ -786,6 +926,8 @@ for extension_name, extra_macros in zip(extension_names, extra_macros_per_extens
             library_dirs=library_dirs,
             include_dirs=include_dirs,
             extra_compile_args=extra_compile_args,
+            extra_link_args=(["-static-libgcc"] + (["-static-libstdc++"] if build_with_asio_support else []))
+            if sys.platform == "win32" else [],
             define_macros=macros + extra_macros,
         )
     )
@@ -815,4 +957,8 @@ if sys.platform == "win32" and os.path.isfile("setup.cfg"):
 # Remove packaged dlls from pyo folder
 if sys.platform == "win32":
     for dll in dlls:
-        os.remove(os.path.join("pyo", os.path.basename(dll)))
+        try:
+            os.remove(os.path.join("pyo", os.path.basename(dll)))
+        except FileNotFoundError:
+            # Another build may already have removed this shared staging file.
+            pass

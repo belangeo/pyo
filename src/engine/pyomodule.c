@@ -89,6 +89,87 @@ static PyObject *with_pulseaudio(PyObject *module, PyObject *unused)
 #endif // USE_PULSEAUDIO
 }
 
+/* Native Windows audio is independent of PortAudio and reports availability on every platform. */
+static PyObject *with_wasapi(PyObject *module, PyObject *unused)
+{
+    (void)module;
+    (void)unused;
+#ifdef USE_WASAPI
+    Py_RETURN_TRUE;
+#else
+    Py_RETURN_FALSE;
+#endif // USE_WASAPI
+}
+
+#ifdef USE_WASAPI
+
+#include "ad_wasapi.h"
+
+#else
+static PyObject *pyo_wasapi_devices(PyObject *module, PyObject *unused)
+{
+    (void)module;
+    (void)unused;
+    PyErr_SetString(PyExc_RuntimeError, "Pyo was built without native WASAPI support.");
+
+    return NULL;
+}
+#endif // USE_WASAPI
+
+/* Native and PortAudio ASIO capabilities are independent of installed driver discovery. */
+static PyObject *with_asio(PyObject *module, PyObject *unused)
+{
+    (void)module;
+    (void)unused;
+#ifdef USE_ASIO
+    Py_RETURN_TRUE;
+#else
+    Py_RETURN_FALSE;
+#endif // USE_ASIO
+}
+
+static PyObject *with_portaudio_asio(PyObject *module, PyObject *unused)
+{
+    (void)module;
+    (void)unused;
+#ifdef USE_PORTAUDIO
+    return PyBool_FromLong(asig_portaudio_has_asio());
+#else
+    Py_RETURN_FALSE;
+#endif // USE_PORTAUDIO
+}
+
+#ifdef USE_ASIO
+
+#include "ad_asio.h"
+
+#else
+static PyObject *pyo_asio_devices(PyObject *module, PyObject *unused)
+{
+    (void)module;
+    (void)unused;
+    PyErr_SetString(PyExc_RuntimeError, "Pyo was built without native ASIO support.");
+
+    return NULL;
+}
+#endif // USE_ASIO
+
+#ifndef USE_PORTAUDIO
+static PyObject *portaudio_get_host_apis(PyObject *module, PyObject *unused)
+{
+    (void)module;
+    (void)unused;
+    PyErr_SetString(PyExc_RuntimeError, "Pyo was built without PortAudio support.");
+
+    return NULL;
+}
+
+static PyObject *portaudio_asio_info(PyObject *module, PyObject *arg)
+{
+    return portaudio_get_host_apis(module, arg);
+}
+#endif // USE_PORTAUDIO
+
 #ifdef USE_COREAUDIO
 static PyObject * with_coreaudio() { Py_INCREF(Py_True); return Py_True; };
 #else
@@ -2148,6 +2229,13 @@ static PyMethodDef pyo_functions[] =
     {"withPortaudio", (PyCFunction)with_portaudio, METH_NOARGS, "Returns True if pyo is built with portaudio support."},
     {"withPortmidi", (PyCFunction)with_portmidi, METH_NOARGS, "Returns True if pyo is built with portmidi support."},
     {"withPulseAudio", with_pulseaudio, METH_NOARGS, "Reports native PulseAudio backend availability."},
+    {"withAsio", with_asio, METH_NOARGS, "Report native ASIO build support; drivers may still be absent."},
+    {"withPortaudioAsio", with_portaudio_asio, METH_NOARGS, "Report linked PortAudio ASIO extension support."},
+    {"asio_get_devices", pyo_asio_devices, METH_NOARGS, "Return registered native ASIO driver CLSIDs and names."},
+    {"pa_get_host_apis", portaudio_get_host_apis, METH_NOARGS, "Return structured PortAudio host API descriptors."},
+    {"pa_asio_get_info", portaudio_asio_info, METH_O, "Return ASIO hardware buffer constraints and channel names."},
+    {"withWasapi", with_wasapi, METH_NOARGS, "Reports native Windows WASAPI backend availability."},
+    {"wasapi_get_devices", pyo_wasapi_devices, METH_NOARGS, "Return native input/output endpoint IDs and names."},
     {"withJack", (PyCFunction)with_jack, METH_NOARGS, "Returns True if pyo is built with jack support."},
     {"withCoreaudio", (PyCFunction)with_coreaudio, METH_NOARGS, "Returns True if pyo is built with coreaudio support."},
     {"withSndfile", with_sndfile, METH_NOARGS, "Reports extended libsndfile support; WAV is always available."},

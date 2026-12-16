@@ -24,6 +24,12 @@
 #include "portaudio_backend.h"
 #include "backend_thread.h"
 
+#if ASIG_PORTAUDIO_ASIO
+
+#include <pa_asio.h>
+
+#endif // ASIG_PORTAUDIO_ASIO
+
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
@@ -47,6 +53,8 @@ struct asig_portaudio_state
     int channels;
     double sample_rate;
     int planar;
+    int *input_selectors;
+    int *output_selectors;
     asig_backend_atomic stop_requested;
     asig_backend_atomic failed;
 };
@@ -136,6 +144,61 @@ const PaHostApiInfo *asig_portaudio_host_info(int host)
 const char *asig_portaudio_error_text(PaError error)
 {
     return Pa_GetErrorText(error);
+}
+
+int asig_portaudio_has_asio(void)
+{
+#if ASIG_PORTAUDIO_ASIO
+    return 1;
+#else
+    return 0;
+#endif // ASIG_PORTAUDIO_ASIO
+}
+
+int asig_portaudio_is_callback_thread(const asig_portaudio *self)
+{
+    return self && self->state && portaudio_processing == self;
+}
+
+PaError asig_portaudio_asio_buffer_sizes(int device, long *minimum, long *maximum, long *preferred, long *granularity)
+{
+    if (!minimum || !maximum || !preferred || !granularity)
+    {
+        return paBadBufferPtr;
+    }
+
+#if ASIG_PORTAUDIO_ASIO
+    return PaAsio_GetAvailableBufferSizes(device, minimum, maximum, preferred, granularity);
+#else
+    (void)device;
+
+    return paIncompatibleHostApiSpecificStreamInfo;
+#endif // ASIG_PORTAUDIO_ASIO
+}
+
+PaError asig_portaudio_asio_channel_name(int device, int input, int channel, const char **name)
+{
+    if (!name || channel < 0)
+    {
+        return paInvalidChannelCount;
+    }
+
+#if ASIG_PORTAUDIO_ASIO
+    const char *value = NULL;
+    PaError error = input ? PaAsio_GetInputChannelName(device, channel, &value) :
+        PaAsio_GetOutputChannelName(device, channel, &value);
+    if (error == paNoError)
+    {
+        *name = value;
+    }
+
+    return error;
+#else
+    (void)device;
+    (void)input;
+
+    return paIncompatibleHostApiSpecificStreamInfo;
+#endif // ASIG_PORTAUDIO_ASIO
 }
 
 static int asig_portaudio_process(
@@ -247,6 +310,10 @@ asig_status asig_portaudio_open(asig_portaudio *self, asig_server *server, const
     const PaDeviceInfo *output_info;
     const PaDeviceInfo *input_info = NULL;
     const PaHostApiInfo *host;
+#if ASIG_PORTAUDIO_ASIO
+    PaAsioStreamInfo asio_input = {sizeof(PaAsioStreamInfo), paASIO, 1, paAsioUseChannelSelectors, NULL};
+    PaAsioStreamInfo asio_output = {sizeof(PaAsioStreamInfo), paASIO, 1, paAsioUseChannelSelectors, NULL};
+#endif // ASIG_PORTAUDIO_ASIO
     if (!self || self->state || !server || !server->mix_buffer || server->stream_count || !config ||
         config->input_device < -1 || config->output_device < -1 || config->input_channels < 0 ||
         config->input_offset < 0 || config->output_offset < 0 || server->buffer_size <= 0 || server->nchnls <= 0 ||
@@ -263,6 +330,35 @@ asig_status asig_portaudio_open(asig_portaudio *self, asig_server *server, const
     resolved = *config;
     resolved.output_device = config->output_device < 0 ? Pa_GetDefaultOutputDevice() : config->output_device;
     resolved.input_device = config->input_device < 0 ? Pa_GetDefaultInputDevice() : config->input_device;
+    if (config->required_host)
+    {
+        const PaHostApiInfo *required = NULL;
+        for (int index = 0; index < Pa_GetHostApiCount(); index++)
+        {
+            const PaHostApiInfo *candidate = Pa_GetHostApiInfo(index);
+            if (candidate && candidate->type == config->required_host)
+            {
+                required = candidate;
+                break;
+            }
+        }
+
+        if (!required)
+        {
+            goto release;
+        }
+
+        if (config->input_device == -1)
+        {
+            resolved.input_device = required->defaultInputDevice;
+        }
+
+        if (config->output_device == -1)
+        {
+            resolved.output_device = required->defaultOutputDevice;
+        }
+    }
+
     output_info = Pa_GetDeviceInfo(resolved.output_device);
     host = output_info ? Pa_GetHostApiInfo(output_info->hostApi) : NULL;
     if (!output_info || !host || output_info->maxOutputChannels <= 0)
@@ -270,7 +366,22 @@ asig_status asig_portaudio_open(asig_portaudio *self, asig_server *server, const
         goto release;
     }
 
-    if (host->type == paALSA && config->prefer_alsa_device_zero &&
+    if (config->required_host && host->type != config->required_host)
+    {
+        result = ASIG_INVALID_ARGUMENT;
+        goto release;
+    }
+
+    if ((config->input_selectors || config->output_selectors) &&
+        (host->type != paASIO || !asig_portaudio_has_asio() ||
+         (config->input_selectors && config->input_offset) ||
+         (config->output_selectors && config->output_offset)))
+    {
+        result = ASIG_INVALID_ARGUMENT;
+        goto release;
+    }
+
+    if (host->type == paALSA && config->prefer_alsa_device_zero && !config->required_host &&
         config->input_device == -1 && config->output_device == -1)
     {
         resolved.input_device = resolved.output_device = 0;
@@ -285,7 +396,7 @@ asig_status asig_portaudio_open(asig_portaudio *self, asig_server *server, const
     channels = server->nchnls;
     if (channels + resolved.output_offset > output_info->maxOutputChannels)
     {
-        if (!config->clamp_channels)
+        if (!config->clamp_channels || host->type == paASIO)
         {
             result = ASIG_INVALID_ARGUMENT;
             goto release;
@@ -303,9 +414,16 @@ asig_status asig_portaudio_open(asig_portaudio *self, asig_server *server, const
             goto release;
         }
 
+        if (input_info->hostApi != output_info->hostApi ||
+            (host->type == paASIO && resolved.input_device != resolved.output_device))
+        {
+            result = ASIG_INVALID_ARGUMENT;
+            goto release;
+        }
+
         if (resolved.input_channels + resolved.input_offset > input_info->maxInputChannels)
         {
-            if (!config->clamp_channels)
+            if (!config->clamp_channels || host->type == paASIO)
             {
                 result = ASIG_INVALID_ARGUMENT;
                 goto release;
@@ -334,6 +452,11 @@ asig_status asig_portaudio_open(asig_portaudio *self, asig_server *server, const
     self->state = state;
     state->server = server;
     state->config = resolved;
+    if (!resolved.input_channels)
+    {
+        state->config.input_selectors = NULL;
+    }
+
     state->frames = server->buffer_size;
     state->sample_rate = server->sampling_rate;
     state->channels = channels;
@@ -360,6 +483,66 @@ asig_status asig_portaudio_open(asig_portaudio *self, asig_server *server, const
     input.channelCount = resolved.input_channels + resolved.input_offset;
     input.sampleFormat = output.sampleFormat;
     input.suggestedLatency = input_info ? input_info->defaultLowInputLatency : 0;
+#if ASIG_PORTAUDIO_ASIO
+    for (int direction = 0; direction < 2; direction++)
+    {
+        const int *selectors = direction ? config->output_selectors : config->input_selectors;
+        int count = direction ? channels : resolved.input_channels;
+        if (!selectors || !count)
+        {
+            continue;
+        }
+
+        int maximum = direction ? output_info->maxOutputChannels : input_info->maxInputChannels;
+        int **owned = direction ? &state->output_selectors : &state->input_selectors;
+        *owned = malloc((size_t)count * sizeof(int));
+        if (!*owned)
+        {
+            result = ASIG_OUT_OF_MEMORY;
+            goto fail;
+        }
+
+        for (int index = 0; index < count; index++)
+        {
+            if (selectors[index] < 0 || selectors[index] >= maximum)
+            {
+                result = ASIG_INVALID_ARGUMENT;
+                goto fail;
+            }
+
+            for (int previous = 0; previous < index; previous++)
+            {
+                if (selectors[previous] == selectors[index])
+                {
+                    result = ASIG_INVALID_ARGUMENT;
+                    goto fail;
+                }
+            }
+
+            (*owned)[index] = selectors[index];
+        }
+
+        PaAsioStreamInfo *info = direction ? &asio_output : &asio_input;
+        info->channelSelectors = *owned;
+        if (direction)
+        {
+            output.hostApiSpecificStreamInfo = info;
+            state->config.output_selectors = *owned;
+        }
+        else
+        {
+            input.hostApiSpecificStreamInfo = info;
+            state->config.input_selectors = *owned;
+        }
+    }
+#endif // ASIG_PORTAUDIO_ASIO
+
+    if (Pa_IsFormatSupported(resolved.input_channels ? &input : NULL, &output, state->sample_rate) != paNoError)
+    {
+        result = ASIG_UNSUPPORTED_FORMAT;
+        goto fail;
+    }
+
     if (Pa_OpenStream(
         &state->stream,
         resolved.input_channels ? &input : NULL,
@@ -372,6 +555,13 @@ asig_status asig_portaudio_open(asig_portaudio *self, asig_server *server, const
     ) != paNoError)
     {
         result = ASIG_IO_ERROR;
+        goto fail;
+    }
+
+    const PaStreamInfo *stream_info = Pa_GetStreamInfo(state->stream);
+    if (!stream_info || stream_info->sampleRate != state->sample_rate)
+    {
+        result = ASIG_UNSUPPORTED_FORMAT;
         goto fail;
     }
 
@@ -482,6 +672,8 @@ asig_status asig_portaudio_close(asig_portaudio *self)
 
     free(state->input);
     free(state->output);
+    free(state->input_selectors);
+    free(state->output_selectors);
     free(state);
     self->state = NULL;
     if (asig_portaudio_release() != paNoError)

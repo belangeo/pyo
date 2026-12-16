@@ -847,7 +847,7 @@ class Beat(PyoObject):
             self._w2 = w2
         if w3 is not None:
             self._w3 = w3
-        w1, w2, w3, lmax = convertArgsToLists(w1, w2, w3)
+        w1, w2, w3, lmax = convertArgsToLists(self._w1, self._w2, self._w3)
         [
             obj.setWeights(wrap(w1, i), wrap(w2, i), wrap(w3, i))
             for i, obj in enumerate(self._base_players)

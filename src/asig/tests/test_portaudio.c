@@ -20,6 +20,12 @@
 #include "portaudio_backend.h"
 #include "sine.h"
 
+#if ASIG_PORTAUDIO_ASIO
+
+#include <pa_asio.h>
+
+#endif // ASIG_PORTAUDIO_ASIO
+
 #ifdef NDEBUG
 #undef NDEBUG
 #endif // NDEBUG
@@ -37,6 +43,8 @@ typedef struct
     int active;
     PaStreamParameters input;
     PaStreamParameters output;
+    int input_selectors[2];
+    int output_selectors[2];
 } fake_audio_stream;
 
 /* Host selection/capacity returned by the simulated vendor API. */
@@ -50,6 +58,39 @@ static PaDeviceInfo devices[2] = {
 static fake_audio_stream *last_stream;
 /* Vendor initialization/handle counters and failure controls. */
 static int leases, handles, fail_init, fail_open, fail_start, default_device;
+/* Format/rate failures must be rejected before the DSP graph can use a different clock. */
+static int fail_format, wrong_rate;
+
+#if ASIG_PORTAUDIO_ASIO
+PaError PaAsio_GetAvailableBufferSizes(PaDeviceIndex device, long *minimum, long *maximum, long *preferred, long *step)
+{
+    (void)device;
+    *minimum = 8;
+    *maximum = 512;
+    *preferred = 64;
+    *step = -1;
+
+    return paNoError;
+}
+
+PaError PaAsio_GetInputChannelName(PaDeviceIndex device, int channel, const char **name)
+{
+    (void)device;
+    (void)channel;
+    *name = "capture";
+
+    return paNoError;
+}
+
+PaError PaAsio_GetOutputChannelName(PaDeviceIndex device, int channel, const char **name)
+{
+    (void)device;
+    (void)channel;
+    *name = "playback";
+
+    return paNoError;
+}
+#endif // ASIG_PORTAUDIO_ASIO
 
 /* Vendor entry points called by the separately compiled backend; keep their external linkage. */
 PaError Pa_Initialize(void)
@@ -152,10 +193,43 @@ PaError Pa_OpenStream(
         last_stream->input = *input;
     }
 
+#if ASIG_PORTAUDIO_ASIO
+    for (int direction = 0; direction < 2; direction++)
+    {
+        const PaStreamParameters *parameters = direction ? output : input;
+        if (parameters && parameters->hostApiSpecificStreamInfo)
+        {
+            const PaAsioStreamInfo *info = parameters->hostApiSpecificStreamInfo;
+            assert(info->size == sizeof(*info) && info->version == 1 && info->hostApiType == paASIO);
+            assert(info->flags == paAsioUseChannelSelectors && parameters->channelCount <= 2);
+            int *selectors = direction ? last_stream->output_selectors : last_stream->input_selectors;
+            memcpy(selectors, info->channelSelectors, (size_t)parameters->channelCount * sizeof(int));
+        }
+    }
+#endif // ASIG_PORTAUDIO_ASIO
+
     *stream = (PaStream *)last_stream;
     handles++;
 
     return paNoError;
+}
+
+PaError Pa_IsFormatSupported(const PaStreamParameters *input, const PaStreamParameters *output, double rate)
+{
+    (void)input;
+    (void)output;
+    (void)rate;
+
+    return fail_format ? paInvalidSampleRate : paNoError;
+}
+
+const PaStreamInfo *Pa_GetStreamInfo(PaStream *stream)
+{
+    (void)stream;
+    static PaStreamInfo info = {1, .01, .01, 48000};
+    info.sampleRate = wrong_rate ? 44100 : 48000;
+
+    return &info;
 }
 
 PaError Pa_StartStream(PaStream *stream)
@@ -305,6 +379,45 @@ int main(void)
     assert(asig_portaudio_open(&driver, &server, &config) == ASIG_IO_ERROR);
     assert(!driver.state && !leases && !handles);
     fail_open = 0;
+    fail_format = 1;
+    assert(asig_portaudio_open(&driver, &server, &config) == ASIG_UNSUPPORTED_FORMAT);
+    assert(!driver.state && !leases && !handles);
+    fail_format = 0;
+    wrong_rate = 1;
+    assert(asig_portaudio_open(&driver, &server, &config) == ASIG_UNSUPPORTED_FORMAT);
+    assert(!driver.state && !leases && !handles);
+    wrong_rate = 0;
+    config.required_host = paASIO;
+    assert(asig_portaudio_open(&driver, &server, &config) == ASIG_IO_ERROR);
+    assert(!leases && !handles);
+    config.required_host = 0;
+    host.type = paASIO;
+    config.input_channels = 1;
+    config.input_device = 1;
+    assert(asig_portaudio_open(&driver, &server, &config) == ASIG_INVALID_ARGUMENT);
+    config.input_channels = 0;
+    config.input_device = -1;
+#if ASIG_PORTAUDIO_ASIO
+    int selectors[] = {1, 0};
+    config.output_selectors = selectors;
+    assert(asig_portaudio_open(&driver, &server, &config) == ASIG_OK);
+    assert(last_stream->output.channelCount == 2);
+    assert(last_stream->output_selectors[0] == 1 && last_stream->output_selectors[1] == 0);
+    selectors[0] = 0;
+    asig_portaudio_config copied;
+    assert(asig_portaudio_get_config(&driver, &copied) == ASIG_OK && copied.output_selectors[0] == 1);
+    assert(asig_portaudio_close(&driver) == ASIG_OK);
+    assert(asig_portaudio_open(&driver, &server, &config) == ASIG_INVALID_ARGUMENT);
+    selectors[0] = 2;
+    assert(asig_portaudio_open(&driver, &server, &config) == ASIG_INVALID_ARGUMENT);
+    config.output_selectors = NULL;
+#endif // ASIG_PORTAUDIO_ASIO
+
+    devices[0].maxOutputChannels = 1;
+    config.clamp_channels = 1;
+    assert(asig_portaudio_open(&driver, &server, &config) == ASIG_INVALID_ARGUMENT);
+    config.clamp_channels = 0;
+    host.type = paALSA;
     devices[0].maxOutputChannels = 1;
     assert(asig_portaudio_open(&driver, &server, &config) == ASIG_INVALID_ARGUMENT);
     config.clamp_channels = 1;

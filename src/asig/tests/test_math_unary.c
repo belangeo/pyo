@@ -689,9 +689,55 @@ static asig_object *exp_base(void *object)
 #define TEST_MATH(name) name##f
 #endif // ASIG_USE_DOUBLE
 
+/* Local wrappers keep imported CRT function addresses out of static initializers on Windows. */
+static asig_sample expected_sin(asig_sample value)
+{
+    return TEST_MATH(sin)(value);
+}
+
+static asig_sample expected_cos(asig_sample value)
+{
+    return TEST_MATH(cos)(value);
+}
+
+static asig_sample expected_tan(asig_sample value)
+{
+    return TEST_MATH(tan)(value);
+}
+
+static asig_sample expected_floor(asig_sample value)
+{
+    return TEST_MATH(floor)(value);
+}
+
+static asig_sample expected_ceil(asig_sample value)
+{
+    return TEST_MATH(ceil)(value);
+}
+
+static asig_sample expected_round(asig_sample value)
+{
+    return TEST_MATH(round)(value);
+}
+
+static asig_sample expected_tanh(asig_sample value)
+{
+    return TEST_MATH(tanh)(value);
+}
+
+static asig_sample expected_exp(asig_sample value)
+{
+    return TEST_MATH(exp)(value);
+}
+
 /* Absolute value preserves a signed zero because zero is not negative. */
 static asig_sample expected_abs(asig_sample value)
 {
+    if (value == 0)
+    {
+        return TEST_MATH(copysign)(0, value);
+    }
+
     return value < 0 ? -value : value;
 }
 
@@ -731,11 +777,11 @@ static void expected_samples(const unary_api *api, const asig_sample *input, asi
 /* Concrete adapters and standard mathematical expectations. */
 static const unary_api processors[] = {
     {"sin", sizeof(asig_math_sin), sin_init, sin_init_from_server, sin_destroy,
-        sin_set_input, sin_process, sin_base, TEST_MATH(sin)},
+        sin_set_input, sin_process, sin_base, expected_sin},
     {"cos", sizeof(asig_math_cos), cos_init, cos_init_from_server, cos_destroy,
-        cos_set_input, cos_process, cos_base, TEST_MATH(cos)},
+        cos_set_input, cos_process, cos_base, expected_cos},
     {"tan", sizeof(asig_math_tan), tan_init, tan_init_from_server, tan_destroy,
-        tan_set_input, tan_process, tan_base, TEST_MATH(tan)},
+        tan_set_input, tan_process, tan_base, expected_tan},
     {"abs", sizeof(asig_math_abs), abs_init, abs_init_from_server, abs_destroy,
         abs_set_input, abs_process, abs_base, expected_abs},
     {"sqrt", sizeof(asig_math_sqrt), sqrt_init, sqrt_init_from_server, sqrt_destroy,
@@ -747,15 +793,15 @@ static const unary_api processors[] = {
     {"log2", sizeof(asig_math_log2), log2_init, log2_init_from_server, log2_destroy,
         log2_set_input, log2_process, log2_base, expected_log2},
     {"floor", sizeof(asig_math_floor), floor_init, floor_init_from_server, floor_destroy,
-        floor_set_input, floor_process, floor_base, TEST_MATH(floor)},
+        floor_set_input, floor_process, floor_base, expected_floor},
     {"ceil", sizeof(asig_math_ceil), ceil_init, ceil_init_from_server, ceil_destroy,
-        ceil_set_input, ceil_process, ceil_base, TEST_MATH(ceil)},
+        ceil_set_input, ceil_process, ceil_base, expected_ceil},
     {"round", sizeof(asig_math_round), round_init, round_init_from_server, round_destroy,
-        round_set_input, round_process, round_base, TEST_MATH(round)},
+        round_set_input, round_process, round_base, expected_round},
     {"tanh", sizeof(asig_math_tanh), tanh_init, tanh_init_from_server, tanh_destroy,
-        tanh_set_input, tanh_process, tanh_base, TEST_MATH(tanh)},
+        tanh_set_input, tanh_process, tanh_base, expected_tanh},
     {"exp", sizeof(asig_math_exp), exp_init, exp_init_from_server, exp_destroy,
-        exp_set_input, exp_process, exp_base, TEST_MATH(exp)},
+        exp_set_input, exp_process, exp_base, expected_exp},
 };
 
 /* Compare finite samples bit for bit, including signed zero; allow any quiet NaN payload. */

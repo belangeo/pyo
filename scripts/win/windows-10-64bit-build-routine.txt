@@ -1,52 +1,146 @@
-=== STEP 1 ===
---- Install msys2 64-bit and update it
+Windows 64-bit builds
+=====================
 
-=== STEP 2 ===
---- Install msys2 packages (pacman -S package_name)
+Pyo embeds the asig sources from src/asig/src in each Python extension. There is
+no separate asig build or asig DLL to install for pyo. The standalone C library
+can also be built without Python; see the last section.
 
-* setup.py file assumes that msys2 is installed on the default location. If
-not, you'll have to change the paths in include_dirs and library_dirs to
-reflect your installation.
+Build a pyo wheel
+-----------------
 
-mingw-w64-x86_64-toolchain
-make
-autoconf
-automake
-libtool
-subversion
+1. Install Windows CPython 3.11 through 3.15 (64-bit), Git, and MSYS2. Use Windows
+   CPython for the wheel, rather than the Python interpreter supplied by MSYS2.
 
-=== STEP 3 ===
-Add the MinGW and MSYS2 bin dirs to your Windows PATH:
+2. In the MSYS2 MINGW64 shell, install the compiler:
 
-Open System Properties, click Environment Variables,
-Then edit the system Path variable. Add these two paths in this order:
+       pacman -S --needed mingw-w64-x86_64-toolchain
 
-C:\msys64\mingw64\bin  
-C:\msys64\usr\bin  
+3. Add C:\msys64\mingw64\bin to PATH so gcc is available in a Windows command
+   prompt. For a different installation, also set MSYS2_MINGW_ROOT to the
+   directory containing the MinGW include and bin directories.
 
-=== STEP 4 ===
---- Install Git
-https://git-scm.com/download/win
+4. For audio/MIDI devices, OSC and extended soundfile formats, install Visual
+   Studio with the C++ tools and a Windows SDK, then bootstrap vcpkg. In a
+   Windows command prompt, install the shared dependencies:
 
-=== STEP 5 ===
---- Install Visual Studio Community 2022
+       vcpkg install portaudio:x64-windows portmidi:x64-windows liblo:x64-windows libsndfile:x64-windows
 
-=== STEP 6 ===
---- Clone vcpkg repo and bootstrap it.
+   Set VCPKG_ROOT to your vcpkg checkout, for example:
 
-=== STEP 7 ===
-From vcpkg repo, install portaudio, portmidi, libsndfile, liblo and pthreads
+       set "VCPKG_ROOT=C:\vcpkg"
 
-=== STEP 8 ===
---- Install Python 3.9+ 64-bit.
---- Add PythonXX and PythonXX\Scripts paths to environment variables.
- 
-=== STEP 9 ===
-Update python modules (for all python versions)
+   VCPKG_INSTALLATION_ROOT is also recognized. VCPKG_PACKAGES_ROOT can override
+   the installed directory, and VCPKG_DEFAULT_TRIPLET defaults to x64-windows.
+   The Python extensions use MinGW's winpthreads runtime; a separate vcpkg
+   pthreads installation is not required.
 
-py -3.x -m pip install -U pip build numpy pytest wxPython 
+5. From the pyo checkout, in a Windows command prompt:
 
-=== STEP 10 ===
---- Download pyo sources from git and build it with (in a standard command prompt):
+       py -3.12 -m pip install -U pip build
+       py -3.12 -m build --wheel --config-setting="--build-option=--use-double"
 
-py -X.X -m build --config-setting="--build-option=--use-double"
+   Replace 3.12 with your Python version. --use-double builds both pyo._pyo
+   (float) and pyo._pyo64 (double), with separate object directories. Both embed
+   the matching asig precision. MinGW shared links use GCC response files and
+   link libgcc statically; required device/codec DLLs and winpthreads are bundled
+   in the wheel.
+
+   Optional dependencies are checked by compiling and linking probes. Missing
+   libraries disable the corresponding feature; built-in WAV I/O remains
+   available without libsndfile. ASIG_WITH_SNDFILE, ASIG_WITH_OSC,
+   ASIG_WITH_PORTAUDIO and ASIG_WITH_PORTMIDI can each be set to OFF to disable
+   that dependency. --minimal disables device and OSC dependencies, and
+   --without-sndfile selects built-in WAV I/O explicitly.
+
+   Native WASAPI is included by default, including --minimal builds, and requires
+   no PortAudio installation. ASIG_WITH_WASAPI=OFF or --without-wasapi explicitly
+   excludes it. --use-wasapi explicitly enables it on Windows. Linux and macOS
+   builds never compile or link the WASAPI sources or Windows SDK libraries.
+
+6. Install the wheel from dist in a clean environment, then check it from
+   outside the source checkout so the local pyo directory does not shadow it:
+
+       py -3.12 -m pip install --force-reinstall dist\pyo-1.1.0-cp312-cp312-win_amd64.whl
+       cd %TEMP%
+       py -3.12 -c "import pyo, pyo64; print(pyo.withSndfile(), pyo.withOSC(), pyo.withPortaudio(), pyo.withPortmidi())"
+
+   Adjust the wheel filename to match the built Python version.
+
+Use native WASAPI in pyo
+------------------------
+
+Server() defaults to native shared WASAPI on Windows. Use audio="portaudio"
+explicitly to retain PortAudio host selection through winhost.
+
+    import pyo
+    print(pyo.withWasapi())
+    print(pyo.wasapi_get_devices())
+    server = pyo.Server(sr=48000, buffersize=127, duplex=0, audio="wasapi")
+    server.setWasapiOptions(period=64)  # device period, independent of DSP block size
+    server.boot()
+    print(server.getWasapiInfo())
+    signal = pyo.Sine(440, mul=0.05).out()
+    server.start()
+    input("Press Enter to stop")
+    server.stop()
+    server.shutdown()
+
+Shared mode tries IAudioClient3 for supported low-latency periods and falls back
+to standard shared WASAPI when unavailable or locked. getWasapiInfo reports the
+actual period and low_latency_shared flag. No particular end-to-end latency is
+guaranteed. Endpoint IDs from wasapi_get_devices() can be supplied as input_device
+and output_device to setWasapiOptions; PortAudio's numeric device IDs do not apply.
+
+For exclusive access, use audio="wasapi_exclusive", or call
+setWasapiOptions(exclusive=True) before boot. The requested sample rate must be
+supported natively, Windows must allow exclusive access, and the endpoint must be
+available. Failure never switches to shared mode or changes the rate. This path
+bypasses the Windows mixer; float DSP samples may still be quantized to the
+device's native integer format. It is not a general bit-identical source playback
+guarantee. Stop before editing the graph; shutdown releases the endpoint.
+
+duplex=1 enables native capture. Input/output offsets select physical channels;
+independent capture and playback clocks are buffered, with silence on underruns
+and oldest-frame discard on overruns. MIDI remains a separate PortMidi backend.
+Set ASIG_TEST_WASAPI=1 to enable physical endpoint Python tests in
+tests/pytests/test_wasapi_dsp.py; regular CI checks do not require audio hardware.
+
+Build standalone asig
+---------------------
+
+Install CMake 3.16 or newer and Visual Studio 2022 with C++ tools and a Windows
+SDK. From the pyo checkout:
+
+    cmake -S src/asig -B build/asig -A x64
+    cmake --build build/asig --config Release --parallel
+    ctest --test-dir build/asig -C Release --output-on-failure
+    cmake --install build/asig --config Release --prefix build/asig-install
+
+Dependencies are optional here too. To discover installed vcpkg packages and
+copy their DLLs beside the executables, add this configure argument:
+
+    -DCMAKE_TOOLCHAIN_FILE=%VCPKG_ROOT%/scripts/buildsystems/vcpkg.cmake
+
+For MinGW, use -G "MinGW Makefiles" instead of -A x64, and add
+-DCMAKE_BUILD_TYPE=Release. Keep separate build/install directories for each
+compiler and precision. Add -DASIG_USE_DOUBLE=ON for double-precision samples.
+The standalone library has no Python or pyo dependency.
+
+
+Optional ASIO (native and PortAudio)
+------------------------------------
+See documentation/source/asio.rst for SDK licensing and complete instructions.
+Native ASIO is opt-in: build with --use-asio (or ASIG_WITH_ASIO=ON).
+The SDK defaults to C:/ASIOSDK; set ASIO_SDK_ROOT to use another location.
+No SDK sources are vendored by this project.
+
+The old vcpkg PortAudio package disables ASIO. Use a recent portaudio[asio]
+feature or scripts/win/build-portaudio-asio.ps1 to build an isolated dependency
+without changing vcpkg. The helper also defaults to C:/ASIOSDK; override it with
+-AsioSdkRoot C:/deps/ASIOSDK. Set PORTAUDIO_ROOT
+to its installed prefix and ASIG_REQUIRE_PORTAUDIO_ASIO=ON for pyo.
+
+Native: Server(audio='asio'), asio_get_devices(), setAsioOptions(driver=CLSID).
+PortAudio: Server(audio='portaudio', winhost='asio'), pa_asio_get_info(index).
+withAsio() and withPortaudioAsio() report the two independent build capabilities.
+Windows still defaults to native WASAPI; Linux/macOS defaults are unchanged.

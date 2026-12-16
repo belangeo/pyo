@@ -16,6 +16,8 @@ Functions in this category
 - :py:func:`withPortmidi` :     Returns True if pyo is built with portmidi support.
 - :py:func:`withJack` :     Returns True if pyo is built with jack support.
 - :py:func:`withCoreaudio` :     Returns True if pyo is built with coreaudio support.
+- :py:func:`withWasapi` :        Reports native Windows shared/exclusive WASAPI availability.
+- :py:func:`wasapi_get_devices` : Returns native Windows input/output endpoint IDs and names.
 - :py:func:`withOSC` :     Returns True if pyo is built with OSC (Open Sound Control) support.
 - :py:func:`convertStringToSysEncoding` :     Convert a string to the current platform file system encoding.
 - :py:func:`convertArgsToLists` :     Convert all arguments to list if not already a list or a PyoObjectBase.
@@ -70,6 +72,31 @@ Functions in this category
 ---------------------------------
 
 .. autofunction:: withCoreaudio
+
+*withWasapi*
+------------
+
+.. autofunction:: withWasapi
+
+ASIO discovery and build capabilities
+--------------------------------------
+
+.. autofunction:: withAsio
+
+.. autofunction:: withPortaudioAsio
+
+.. autofunction:: asio_get_devices
+
+.. autofunction:: pa_get_host_apis
+
+.. autofunction:: pa_asio_get_info
+
+See :doc:`../../asio` for both backend options, routing and build instructions.
+
+*wasapi_get_devices*
+--------------------
+
+.. autofunction:: wasapi_get_devices
 
 *withOSC*
 ---------------------------------

@@ -33,7 +33,6 @@ import tempfile
 import locale
 from subprocess import call
 from weakref import proxy
-from contextlib import redirect_stdout
 
 import builtins
 
@@ -158,7 +157,9 @@ def listscramble(lst):
 
 def stringencode(st):
     if type(st) is str:
-        st = st.encode(locale.getpreferredencoding())
+        # asig's Windows file backends accept UTF-8 and open paths through wide APIs.
+        encoding = "utf-8" if sys.platform == "win32" else locale.getpreferredencoding()
+        st = st.encode(encoding)
     return st
 
 
@@ -772,54 +773,28 @@ def pa_get_default_devices_from_host(host):
             - For linux: alsa, oss, pulse or jack.
             - For MacOS: core audio, jack or soundflower.
 
+    ASIO requests raise RuntimeError when ASIO support or a driver is absent; they never
+    fall back to another host. Other unavailable hosts retain the system-default fallback.
+
     Return: (default_input_device, default_output_device)
 
     """
-    host_default_in = pa_get_default_input()
-    host_default_out = pa_get_default_output()
-
-    # Retrieve host apis infos.
-    tempfile = os.path.join(os.path.expanduser("~"), "pa_retrieve_host_apis")
-    with open(tempfile, "w") as f:
-        with redirect_stdout(f):
-            pa_list_host_apis()
-
-    with open(tempfile, "r") as f:
-        lines = f.readlines()
-
-    os.remove(tempfile)
-
-    # Build the list of currently available hosts.
-    host_names = []
-    for line in lines:
-        p1 = line.find("name: ") + 6
-        p2 = line.find(",", p1 + 1)
-        host_names.append(line[p1:p2])
-
-    # Search for the desired host.
-    found = False
-    for line in lines:
-        if host.lower() in line.lower():
-            splitted = line.replace("\n", "").split(", ")
-            attributes = [x.split(": ") for x in splitted]
-            found = True
-            break
-
-    # If not found, return portaudio default values.
-    if not found:
-        print("Pyo can't find audio host '%s'. Currently available hosts are:" % host)
-        for host in host_names:
-            print("    %s" % host.lower())
-        return host_default_in, host_default_out
-
-    # If found, search default device indexes.
-    for attribute in attributes:
-        if attribute[0] == "default in":
-            host_default_in = int(attribute[1])
-        elif attribute[0] == "default out":
-            host_default_out = int(attribute[1])
-
-    return host_default_in, host_default_out
+    if not isinstance(host, str) or not host.strip():
+        raise ValueError("Audio host must be a nonempty string.")
+    requested = host.strip().lower()
+    if requested == "asio" and not withPortaudioAsio():
+        raise RuntimeError("This PortAudio build lacks ASIO support. Use an ASIO-enabled PortAudio build.")
+    hosts = pa_get_host_apis()
+    for info in hosts:
+        if requested in info["name"].lower():
+            if requested == "asio" and info["default_output"] < 0:
+                raise RuntimeError("PortAudio ASIO has no available default output driver.")
+            return info["default_input"], info["default_output"]
+    available = ", ".join(info["name"] for info in hosts)
+    if requested == "asio":
+        raise RuntimeError("No ASIO driver is available to PortAudio. Available hosts: " + available)
+    print("Pyo can't find audio host '%s'. Available hosts: %s" % (host, available))
+    return pa_get_default_input(), pa_get_default_output()
 
 
 def getWeakMethodRef(x):

@@ -5,6 +5,7 @@ import subprocess
 import sys
 
 import pytest
+import pyo
 
 
 SCENARIO = r'''
@@ -89,9 +90,9 @@ for name in ["TrigLinseg", "TrigExpseg"]:
 
 @pytest.mark.parametrize("module", ["pyo", "pyo64"])
 def test_current_processor_contracts(module):
-    root = Path(__file__).resolve().parents[2]
+    root = Path(pyo.__file__).resolve().parent.parent
     environment = os.environ.copy()
-    environment["PYO_TEST_PACKAGE_ROOT"] = str(root)
+    environment.setdefault("PYO_TEST_PACKAGE_ROOT", str(root))
     result = subprocess.run([sys.executable, "-c", SCENARIO, module], env=environment,
                             capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stdout + result.stderr

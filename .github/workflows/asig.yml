@@ -196,6 +196,120 @@ jobs:
         run: |
           python -c "import os, pyo, pyo64; expected = os.environ['ASIG_WITH_SNDFILE'] == 'ON'; assert pyo.withSndfile() == expected; assert pyo64.withSndfile() == expected"
           python -m pytest -q tests/pytests/test_processor_contracts.py tests/pytests/test_fader_dsp.py tests/pytests/test_disto_dsp.py tests/pytests/test_delay_dsp.py tests/pytests/test_convolve_dsp.py tests/pytests/test_compress_dsp.py tests/pytests/test_bandsplit_dsp.py tests/pytests/test_math_dsp.py tests/pytests/test_analysis_dsp.py tests/pytests/test_scope_dsp.py tests/pytests/test_attack_detector_dsp.py tests/pytests/test_pitch_spectral_dsp.py tests/pytests/test_soundfile_dsp.py tests/pytests/test_soundfile_native_bindings.py tests/pytests/test_osc_dsp.py tests/pytests/test_osc_remaining_dsp.py tests/pytests/test_pan_dsp.py tests/pytests/test_pattern_dsp.py tests/pytests/test_trigger_dsp.py tests/pytests/test_trig_remaining_dsp.py tests/pytests/test_utils_dsp.py tests/pytests/test_wgverb_dsp.py tests/pytests/test_dummy_dsp.py tests/pytests/test_expr_mml_dsp.py tests/pytests/test_stream_binding.py tests/pytests/test_metro_remaining_dsp.py tests/pytests/test_midi_dsp.py tests/pytests/test_pv_dsp.py tests/pytests/test_pv_remaining_dsp.py tests/pytests/test_spectral_dsp.py tests/pytests/test_fft_remaining_dsp.py tests/pytests/test_filter_dsp.py tests/pytests/test_freeverb_dsp.py tests/pytests/test_granular_dsp.py tests/pytests/test_harmonizer_dsp.py tests/pytests/test_hilbert_dsp.py tests/pytests/test_hrtf_dsp.py tests/pytests/test_input_dsp.py tests/pytests/test_input_fader_dsp.py tests/pytests/test_mix_dsp.py tests/pytests/test_lfo_dsp.py tests/pytests/test_oscillators_dsp.py tests/pytests/test_osc_bank_dsp.py tests/pytests/test_noise_dsp.py tests/pytests/test_random_dsp.py tests/pytests/test_record_dsp.py tests/pytests/test_select_dsp.py tests/pytests/test_sig_dsp.py tests/pytests/test_sf_marker_dsp.py tests/pytests/test_matrix_dsp.py tests/pytests/test_matrix_remaining_dsp.py tests/pytests/test_table_dsp.py tests/pytests/test_table_remaining_dsp.py tests/pytests/test_engine_dsp.py tests/pytests/test_chorus_dsp.py tests/pytests/test_baseObjects.py tests/pytests/test_pulse_dsp.py
+  windows-python:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.11', '3.12', '3.13', '3.14', '3.15']
+        sndfile: ["OFF", "ON"]
+    env:
+      ASIG_WITH_SNDFILE: ${{ matrix.sndfile }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: msys2/setup-msys2@v2
+        id: msys2
+        with:
+          msystem: MINGW64
+          install: mingw-w64-x86_64-gcc
+      - name: Expose the MinGW compiler to Windows CPython
+        run: |
+          $mingw = "${{ steps.msys2.outputs.msys2-location }}/mingw64"
+          "$mingw/bin" >> $env:GITHUB_PATH
+          "MSYS2_MINGW_ROOT=$mingw" >> $env:GITHUB_ENV
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - run: vcpkg install portaudio:x64-windows portmidi:x64-windows liblo:x64-windows libsndfile:x64-windows
+      - run: python -m pip install build pytest numpy
+      - run: python -m pytest -q tests/test_windows_build.py
+      - run: python -m build --wheel --config-setting="--build-option=--use-double"
+      - name: Install and test the wheel outside the source tree
+        run: |
+          $wheel = (Get-ChildItem dist/*.whl).FullName
+          python -m pip install --no-deps $wheel
+          $tests = @(
+            "tests/pytests/test_processor_contracts.py",
+            "tests/pytests/test_engine_dsp.py",
+            "tests/pytests/test_stream_binding.py",
+            "tests/pytests/test_math_dsp.py",
+            "tests/pytests/test_soundfile_dsp.py",
+            "tests/pytests/test_osc_dsp.py",
+            "tests/pytests/test_table_dsp.py",
+            "tests/pytests/test_spectral_dsp.py"
+            "tests/pytests/test_wasapi_dsp.py"
+          ) | ForEach-Object { Join-Path $env:GITHUB_WORKSPACE $_ }
+          Set-Location $env:RUNNER_TEMP
+          $env:PYO_TEST_PACKAGE_ROOT = python -c "import sysconfig; print(sysconfig.get_path('platlib'))"
+          python -c "import os, pyo, pyo64; expected = os.environ['ASIG_WITH_SNDFILE'] == 'ON'; assert pyo.withSndfile() == expected; assert pyo64.withSndfile() == expected; assert pyo.withOSC() and pyo.withPortaudio() and pyo.withPortmidi(); assert pyo.withWasapi() and pyo64.withWasapi()"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pytest -q @tests
+  wasapi-minimal-python:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: msys2/setup-msys2@v2
+        id: msys2
+        with:
+          msystem: MINGW64
+          install: mingw-w64-x86_64-gcc
+      - name: Expose the MinGW runtime and compiler
+        run: |
+          $mingw = "${{ steps.msys2.outputs.msys2-location }}/mingw64"
+          "$mingw/bin" >> $env:GITHUB_PATH
+          "MSYS2_MINGW_ROOT=$mingw" >> $env:GITHUB_ENV
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - run: python -m pip install build pytest
+      - run: python -m build --wheel --config-setting="--build-option=--minimal" --config-setting="--build-option=--without-sndfile" --config-setting="--build-option=--use-double"
+      - name: Validate native audio without portable backends
+        run: |
+          python -m pip install --no-deps (Get-ChildItem dist/*.whl).FullName
+          $tests = Join-Path $env:GITHUB_WORKSPACE "tests/pytests/test_wasapi_dsp.py"
+          Set-Location $env:RUNNER_TEMP
+          $env:PYO_TEST_PACKAGE_ROOT = python -c "import sysconfig; print(sysconfig.get_path('platlib'))"
+          python -c "import pyo; assert pyo.withWasapi(); assert not pyo.withPortaudio() and not pyo.withPortmidi() and not pyo.withOSC() and not pyo.withSndfile()"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pytest -q $tests
+  wasapi-mingw:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        double: ["OFF", "ON"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: msys2/setup-msys2@v2
+        id: msys2
+        with:
+          msystem: MINGW64
+          install: mingw-w64-x86_64-gcc mingw-w64-x86_64-make
+      - name: Configure the native SDK-only backend
+        run: |
+          "${{ steps.msys2.outputs.msys2-location }}/mingw64/bin" >> $env:GITHUB_PATH
+          $env:PATH = "${{ steps.msys2.outputs.msys2-location }}/mingw64/bin;$env:PATH"
+          cmake -S src/asig -B wasapi-build -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release -DASIG_USE_DOUBLE=${{ matrix.double }} -DASIG_WITH_PORTAUDIO=OFF -DASIG_WITH_PORTMIDI=OFF -DASIG_WITH_OSC=OFF -DASIG_WITH_SNDFILE=OFF -DASIG_WITH_JACK=OFF
+      - run: cmake --build wasapi-build --parallel
+      - run: ctest --test-dir wasapi-build --output-on-failure
+      - run: cmake --install wasapi-build --prefix "${{ github.workspace }}/wasapi-install"
+      - name: Verify installed static/shared WASAPI consumers
+        run: |
+          $env:PATH = "${{ steps.msys2.outputs.msys2-location }}/mingw64/bin;${{ github.workspace }}/wasapi-install/bin;$env:PATH"
+          foreach ($static in @("OFF", "ON")) {
+            cmake -S src/asig/tests/installed -B "wasapi-consumer-$static" -G "MinGW Makefiles" -DCMAKE_PREFIX_PATH="${{ github.workspace }}/wasapi-install" -DTEST_WASAPI=ON -DTEST_STATIC=$static
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            cmake --build "wasapi-consumer-$static"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            ctest --test-dir "wasapi-consumer-$static" --output-on-failure
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Verify WASAPI can be disabled explicitly
+        run: |
+          $env:PATH = "${{ steps.msys2.outputs.msys2-location }}/mingw64/bin;$env:PATH"
+          cmake -S src/asig -B no-wasapi -G "MinGW Makefiles" -DASIG_WITH_WASAPI=OFF -DBUILD_TESTING=OFF -DASIG_BUILD_EXAMPLES=OFF
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Select-String -Path no-wasapi/asig_config.h -Pattern '#define ASIG_HAS_WASAPI 0' -Quiet)) { exit 1 }
   jack:
     runs-on: ubuntu-latest
     strategy:

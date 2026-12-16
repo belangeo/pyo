@@ -13,7 +13,7 @@ Dependencies
 
 To compile pyo with all its features, you will need the following dependencies: 
 
-- `Python 3.11, 3.12, 3.13, or 3.14 <https://www.python.org/downloads/>`_.
+- `Python 3.11 through 3.15 <https://www.python.org/downloads/>`_.
 - `WxPython Phoenix 4.2.0 or higher <https://www.wxpython.org/pages/downloads/>`_
 - `Portaudio <http://www.portaudio.com/>`_
 - `Portmidi <http://portmedia.sourceforge.net/portmidi/>`_
@@ -182,3 +182,11 @@ Finally, in a terminal window, install pyo's dependencies, clone, and build pyo:
     cd pyo
     python3 -m build --config-setting="--build-option=--use-coreaudio" --config-setting="--build-option=--use-double"
     python3 -m pip install --user dist/<YOUR_WHEEL_FILE.whl>
+
+
+Optional Windows ASIO builds
+-----------------------------
+
+See :doc:`asio` for the independent native ASIO backend, the ASIO-enabled
+PortAudio dependency build, channel routing and SDK licensing choices. Both
+remain optional; regular Windows builds continue to provide native WASAPI.

@@ -24,6 +24,10 @@ import os, sys, time
 from ._core import *
 from ._widgets import createServerGUI
 
+# Native host defaults are shared by initial construction and reinitialization.
+_DEFAULT_AUDIO = "pulseaudio" if sys.platform.startswith("linux") else (
+    "wasapi" if sys.platform == "win32" else "portaudio"
+)
 
 ######################################################################
 ### Proxy of Server object
@@ -58,9 +62,22 @@ class Server(object):
         duplex: int {0, 1}, optional
             Input - output mode. 0 is output only and 1 is both ways.
             Defaults to 1.
-        audio: string {'portaudio', 'pa', 'jack', 'pulseaudio', 'coreaudio', 'offline', 'offline_nb', 'embedded', 'manual'}, optional
+        audio: string, optional
             Audio backend to use. 'pa' is equivalent to 'portaudio'. Default is
-            'pulseaudio' on Linux and 'portaudio' on other platforms.
+            'pulseaudio' on Linux, 'wasapi' on Windows, and 'portaudio' elsewhere.
+
+            'wasapi' uses asig's native Windows shared-mode backend, independently of PortAudio.
+            It requests a supported low-latency IAudioClient3 period when available and otherwise
+            uses standard shared WASAPI. 'wasapi_exclusive' requests exclusive access to a native
+            device format at the configured sample rate, without resampling or shared-mode fallback.
+            Device period and DSP buffer size are independent; see setWasapiOptions and getWasapiInfo.
+            wasapi_get_devices() returns native endpoint IDs, which differ from PortAudio indexes.
+            'asio' selects the optional native ASIO backend; asio_get_devices returns driver CLSIDs.
+            'portaudio' with winhost='asio' selects the separate PortAudio ASIO path and requires
+            an ASIO-enabled PortAudio dependency. See setAsioOptions for multichannel routing.
+            MIDI uses the separate PortMidi backend. Windows builds include WASAPI by default.
+
+            Other backends are 'jack', 'coreaudio', 'offline', 'offline_nb', 'embedded', and 'manual'.
 
             'pulseaudio' uses asig's native PulseAudio playback/capture backend on Linux.
             Build pyo with --use-pulseaudio. PULSE_SERVER, PULSE_SINK, and PULSE_SOURCE select
@@ -96,8 +113,9 @@ class Server(object):
         ichnls: int, optional
             Number of input channels if different of output channels. If None (default), ichnls = nchnls.
         winhost: string, optional
-            Under Windows, pyo's Server will try to use the default devices of the given host.
+            Under Windows, the PortAudio backend tries to use the default devices of the given host.
             This behavior can be changed with the SetXXXDevice methods. Defaults to "directsound".
+            Native WASAPI uses setWasapiOptions endpoint IDs instead of this setting.
 
             User can set an environment variable named PYO_SERVER_WINHOST to set this value globally.
         midi: string {'portmidi', 'pm', 'jack'}, optional
@@ -147,7 +165,7 @@ class Server(object):
         nchnls=2,
         buffersize=256,
         duplex=1,
-        audio="pulseaudio" if sys.platform.startswith("linux") else "portaudio",
+        audio=_DEFAULT_AUDIO,
         jackname="pyo",
         ichnls=None,
         winhost="directsound",
@@ -192,6 +210,7 @@ class Server(object):
             host_default_in, host_default_out = pa_get_default_devices_from_host(winhost)
             self._server.setInputDevice(host_default_in)
             self._server.setOutputDevice(host_default_out)
+            self._server._setPortaudioHost(3 if winhost.strip().lower() == "asio" else 0)
 
     def __del__(self):
         self.setTime = None
@@ -218,7 +237,7 @@ class Server(object):
         nchnls=2,
         buffersize=256,
         duplex=1,
-        audio="pulseaudio" if sys.platform.startswith("linux") else "portaudio",
+        audio=_DEFAULT_AUDIO,
         jackname="pyo",
         ichnls=None,
         winhost="directsound",
@@ -267,6 +286,80 @@ class Server(object):
             host_default_in, host_default_out = pa_get_default_devices_from_host(winhost)
             self._server.setInputDevice(host_default_in)
             self._server.setOutputDevice(host_default_out)
+            self._server._setPortaudioHost(3 if winhost.strip().lower() == "asio" else 0)
+
+    def setAsioOptions(self, driver=None, input_channels=None, output_channels=None):
+        """
+        Configure ASIO before booting; returns this server for chaining.
+
+        driver is a native driver CLSID from asio_get_devices(), or None for the first
+        registered driver. It applies to audio='asio'; PortAudio uses setInputDevice and
+        setOutputDevice indexes with audio='portaudio', winhost='asio'.
+
+        input_channels and output_channels are optional sequences of distinct, zero-based
+        hardware channel indexes, with exactly ichnls and nchnls entries respectively.
+        None selects contiguous channels using the server's input/output offsets. PortAudio
+        selectors require zero offsets. No ASIO path silently reduces requested channels.
+        Native ASIO requires buffersize and sr supported exactly by the selected driver;
+        use the manufacturer's settings or pa_asio_get_info(device) to inspect supported
+        hardware buffer sizes. Reboot after changing sample rate, block size or routing.
+        """
+        self._server.setAsioOptions(driver, input_channels, output_channels)
+        return self
+
+    def getAsioInfo(self):
+        """Return native ASIO buffer constraints, latencies in frames, rate and driver status.
+
+        Requires a booted audio='asio' server. usable=False or a nonzero error after a
+        driver reset/clock change requires shutdown and reboot; no rate switch is automatic.
+        """
+        return self._server.getAsioInfo()
+
+    def asioControlPanel(self):
+        """Show the booted, stopped native ASIO driver's panel; returns this server.
+
+        The panel may block until dismissed. Reboot after changing hardware settings.
+        """
+        self._server.asioControlPanel()
+        return self
+
+    def setWasapiOptions(self, exclusive=None, period=0, input_device=None, output_device=None):
+        """
+        Configure native WASAPI before booting; returns this server for chaining.
+
+        :Args:
+
+            exclusive: bool or None, optional
+                None preserves the selected mode, including audio='wasapi_exclusive'. False selects
+                shared mode; True requires exclusive access without shared fallback.
+            period: int, optional
+                Desired Windows device period in frames, independently of buffersize. Zero selects
+                the smallest supported period. Requests are rounded to device granularity; shared
+                legacy fallback can use the engine default. getWasapiInfo reports the actual period.
+            input_device: str or None, optional
+                Native capture endpoint ID from wasapi_get_devices(), or None for the system default.
+                Capture is enabled only with duplex=1; independent device clocks are buffered.
+            output_device: str or None, optional
+                Native playback endpoint ID, or None for the system default. Numeric PortAudio
+                device settings do not select WASAPI endpoints. An unavailable endpoint fails boot.
+
+        Exclusive mode preserves the configured rate and bypasses the Windows mixer. Float DSP output
+        is clipped/quantized when the device requires integer PCM; arbitrary source audio is not
+        guaranteed bit-identical. Stop before graph edits; shutdown must run outside audio callbacks.
+        """
+        self._server.setWasapiOptions(exclusive, period, input_device, output_device)
+        return self
+
+    def getWasapiInfo(self):
+        """
+        Return the booted native WASAPI stream's negotiated settings.
+
+        The dictionary contains mode, sample_rate, period_frames, buffer_frames, bits_per_sample,
+        valid_bits, floating_point, low_latency_shared (IAudioClient3), and the last failing Windows
+        HRESULT in error. Raises RuntimeError when no native WASAPI stream is open. The DSP block
+        size is unchanged; a small period does not guarantee a particular end-to-end latency.
+        """
+        return self._server.getWasapiInfo()
 
     def setCallback(self, callback):
         """

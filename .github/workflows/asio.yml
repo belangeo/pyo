@@ -1,0 +1,71 @@
+name: Windows ASIO
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+jobs:
+  drivers:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        double: ["OFF", "ON"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - uses: msys2/setup-msys2@v2
+        with:
+          install: mingw-w64-x86_64-gcc
+      - name: Obtain pinned public dual-license SDK for test builds
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force build/deps | Out-Null
+          Invoke-WebRequest 'https://download.steinberg.net/sdk_downloads/ASIO-SDK_2.3.4_2025-10-15.zip' -OutFile build/deps/asiosdk.zip
+          $expected = '57de2c0cd0df0783275987e08255abfa49da12982f9d462ac40b7f57300c36e024dcb65d100b799fb3c96a9c7c5ee86e61ceb0e68d2839324206c1629d3905ed'
+          if ((Get-FileHash build/deps/asiosdk.zip -Algorithm SHA512).Hash -ne $expected) { throw 'SDK checksum mismatch' }
+          Expand-Archive build/deps/asiosdk.zip -DestinationPath build/deps/sdk
+          "ASIO_SDK_ROOT=$pwd/build/deps/sdk/ASIOSDK" >> $env:GITHUB_ENV
+          "C:/msys64/mingw64/bin" >> $env:GITHUB_PATH
+      - name: Build isolated ASIO-enabled PortAudio
+        shell: pwsh
+        run: |
+          ./scripts/win/build-portaudio-asio.ps1 -AsioSdkRoot $env:ASIO_SDK_ROOT
+          "PORTAUDIO_ROOT=$pwd/build/portaudio-asio/installed" >> $env:GITHUB_ENV
+      - name: Build and test native and PortAudio drivers with MSVC
+        shell: pwsh
+        run: |
+          cmake -S src/asig -B build/asio -DASIG_USE_DOUBLE=${{ matrix.double }} -DASIG_WITH_ASIO=ON "-DASIO_SDK_ROOT=$env:ASIO_SDK_ROOT" -DASIG_REQUIRE_PORTAUDIO_ASIO=ON "-DPortAudio_INCLUDE_DIR=$env:PORTAUDIO_ROOT/include" "-DPortAudio_LIBRARY=$env:PORTAUDIO_ROOT/lib/portaudio.lib" -DASIG_WITH_OSC=OFF -DASIG_WITH_SNDFILE=OFF -DASIG_WITH_JACK=OFF -DASIG_WITH_PORTMIDI=OFF -DASIG_BUILD_EXAMPLES=OFF
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build build/asio --config Release --parallel
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ctest --test-dir build/asio -C Release --output-on-failure
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --install build/asio --config Release --prefix build/installed
+      - name: Installed native ASIO C consumers without SDK headers
+        shell: pwsh
+        run: |
+          $env:PATH = "$pwd/build/installed/bin;$env:PATH"
+          foreach ($kind in @('ON', 'OFF')) {
+            cmake -S src/asig/tests/installed -B "build/consumer-$kind" "-DCMAKE_PREFIX_PATH=$pwd/build/installed" -DTEST_ASIO=ON "-DTEST_STATIC=$kind"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            cmake --build "build/consumer-$kind" --config Release
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            ctest --test-dir "build/consumer-$kind" -C Release --output-on-failure
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+      - name: Build both pyo precisions using MinGW
+        env:
+          ASIG_REQUIRE_PORTAUDIO_ASIO: 'ON'
+        run: |
+          python -m pip install setuptools wheel pytest
+          python setup.py --use-asio --use-double --without-osc --without-sndfile --without-portmidi build_ext --inplace -j2
+      - name: Python ASIO contracts without physical audio hardware
+        shell: pwsh
+        run: |
+          Copy-Item "$env:PORTAUDIO_ROOT/bin/portaudio.dll" pyo/
+          Copy-Item C:/msys64/mingw64/bin/libwinpthread-1.dll pyo/
+          python -m pytest -q tests/pytests/test_asio_dsp.py tests/pytests/test_engine_dsp.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -c "import pyo64; assert pyo64.withAsio() and pyo64.withPortaudioAsio(); s=pyo64.Server(audio='manual', verbosity=0).boot(); s.shutdown()"

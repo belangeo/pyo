@@ -60,10 +60,13 @@ typedef struct
     int input_channels; /**< Capture channel count; zero disables capture. */
     int input_offset; /**< Nonnegative leading capture channels to skip. */
     int output_offset; /**< Nonnegative leading playback channels to silence. */
-    int clamp_channels; /**< Nonzero to reduce unavailable channel counts and clear offsets. */
+    int clamp_channels; /**< Nonzero reduces unavailable channels and clears offsets on non-ASIO hosts only. */
     int prefer_alsa_device_zero; /**< Nonzero to select ALSA device zero when both device IDs are default. */
     asig_portaudio_render_fn render; /**< Optional override; NULL calls asig_server_process. */
     void *context; /**< Borrowed rendering state, alive until close. */
+    PaHostApiTypeId required_host; /**< Zero accepts any host; otherwise defaults/explicit devices must use this API. */
+    const int *input_selectors; /**< ASIO-only input_channels indexes, copied during open; input_offset must be zero. */
+    const int *output_selectors; /**< ASIO-only nchnls indexes, copied during open; output_offset must be zero. */
 } asig_portaudio_config;
 
 /**
@@ -127,11 +130,48 @@ const PaHostApiInfo *asig_portaudio_host_info(int host);
 const char *asig_portaudio_error_text(PaError error);
 
 /**
+ * @brief Report whether this backend was linked with PortAudio's ASIO extensions.
+ * @return Nonzero when extensions are built; driver availability still requires host/device discovery.
+ */
+int asig_portaudio_has_asio(void);
+
+/**
+ * @brief Identify a rendering callback so hosts can defer destruction safely.
+ * @param self Open/closed driver, or NULL; do not overlap close.
+ * @return Nonzero during this driver's render hook, zero otherwise.
+ */
+int asig_portaudio_is_callback_thread(const asig_portaudio *self);
+
+/**
+ * @brief Query ASIO hardware buffer constraints without opening a stream, under an acquired lease.
+ * @param device ASIO PortAudio device index.
+ * @param minimum Writable minimum buffer frames.
+ * @param maximum Writable maximum buffer frames.
+ * @param preferred Writable preferred buffer frames.
+ * @param granularity Writable step size; -1 means powers of two, zero means fixed preferred size.
+ * @return paNoError or a PortAudio error; paIncompatibleHostApiSpecificStreamInfo if extensions are absent.
+ */
+PaError asig_portaudio_asio_buffer_sizes(int device, long *minimum, long *maximum, long *preferred, long *granularity);
+
+/**
+ * @brief Query an ASIO hardware channel name under an acquired lease.
+ * @param device ASIO PortAudio device index.
+ * @param input Nonzero for capture, zero for playback.
+ * @param channel Nonnegative hardware channel index.
+ * @param name Writable borrowed string pointer, valid until lease release; unchanged on failure.
+ * @return paNoError or a PortAudio error; absent extensions return paIncompatibleHostApiSpecificStreamInfo.
+ */
+PaError asig_portaudio_asio_channel_name(int device, int input, int channel, const char **name);
+
+/**
  * @brief Open an inactive device stream and allocate conversion buffers.
  *
  * The renderer must be initialized/configured with an empty registry. Default devices and available
  * channels are resolved before processors are initialized. ASIO uses planar callbacks; other hosts use
- * interleaved float callbacks. With clamp_channels, success may reconfigure the renderer's output channel
+ * interleaved float callbacks. ASIO duplex requires one device, rejects channel clamping, and supports
+ * optional distinct hardware selectors when the ASIO extensions are linked. Capture/playback must share
+ * a host; unsupported formats and a negotiated rate different from the server rate fail without resampling.
+ * With clamp_channels on non-ASIO hosts, success may reconfigure the renderer's output channel
  * count; a later open failure may leave that negotiated count in place. Other failures clean partial
  * resources and leave self safe to close/retry. Input NULL blocks are zero-filled; unused outputs are silent.
  * @param self Zero-initialized or closed driver.
@@ -143,7 +183,7 @@ asig_status asig_portaudio_open(asig_portaudio *self, asig_server *server, const
 /**
  * @brief Obtain negotiated device IDs, channel counts, offsets, and copied host hooks.
  * @param self Open driver.
- * @param config Writable result descriptor; its context remains borrowed.
+ * @param config Writable result; context remains borrowed and selector pointers are valid only until close.
  * @return ASIG_OK, or ASIG_INVALID_ARGUMENT for closed/NULL arguments.
  */
 asig_status asig_portaudio_get_config(const asig_portaudio *self, asig_portaudio_config *config);

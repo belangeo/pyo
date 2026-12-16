@@ -38,6 +38,7 @@ extern "C" {
 #include <CoreAudio/AudioHardware.h>
 #endif
 
+/* Audio driver selection, including independent native Linux and Windows backends. */
 typedef enum
 {
     PyoPortaudio = 0,
@@ -47,7 +48,9 @@ typedef enum
     PyoOfflineNB,
     PyoEmbedded,
     PyoManual,
-    PyoPulseAudio
+    PyoPulseAudio,
+    PyoWasapi,
+    PyoAsio
 } PyoAudioBackendType;
 
 typedef enum
@@ -74,6 +77,8 @@ typedef asig_midi_message PyoMidiEvent;
 
 /************************************************/
 
+int *Server_asio_selectors(PyObject *channels, int count);
+
 struct Server
 {
     PyObject_HEAD
@@ -81,6 +86,14 @@ struct Server
     PyoAudioBackendType audio_be_type;
     PyoMidiBackendType midi_be_type;
     void *audio_be_data;
+    int portaudio_host_type; /* Required host type; zero accepts the selected device's host. */
+    PyObject *asio_driver; /* Owned native driver CLSID or NULL for the first registered driver. */
+    PyObject *asio_input_channels; /* Owned tuple of capture selectors, or NULL for contiguous channels. */
+    PyObject *asio_output_channels; /* Owned tuple of playback selectors, or NULL for contiguous channels. */
+    int wasapi_exclusive; /* Nonzero requests native exclusive access, without shared-mode fallback. */
+    unsigned int wasapi_period; /* Requested device period in frames; zero uses the supported minimum. */
+    PyObject *wasapi_input_device; /* Owned Unicode endpoint ID, or NULL for the Windows default. */
+    PyObject *wasapi_output_device; /* Owned Unicode endpoint ID, or NULL for the Windows default. */
     void *midi_be_data;
     char *serverName; /* Only used for jack client name */
     int jackautoin; /* jack port auto-connection (on by default) */

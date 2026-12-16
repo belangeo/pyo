@@ -142,10 +142,14 @@
         {
             "label": "Compile Windows (single)",
             "type": "shell",
-            "command": "py -3.${input:pyMinVersion} -m build --wheel & py -3.${input:pyMinVersion} -m pip install --user --force-reinstall dist\\pyo-${config:pyo_version}-cp3${input:pyMinVersion}-cp3${input:pyMinVersion}-win_amd64.whl",
+            "command": "py -3.${input:pyMinVersion} -m build --wheel --config-setting=\"--build-option=--use-asio\" && py -3.${input:pyMinVersion} -m pip install --user --force-reinstall dist\\pyo-${config:pyo_version}-cp3${input:pyMinVersion}-cp3${input:pyMinVersion}-win_amd64.whl",
             "problemMatcher": [],
             "options": {
-                "cwd": "${workspaceFolder}"
+                "cwd": "${workspaceFolder}",
+                "shell": {
+                    "executable": "cmd.exe",
+                    "args": ["/d", "/c"]
+                }
             },
             "presentation": {
                 "echo": true,
@@ -159,10 +163,14 @@
         {
             "label": "Compile Windows (double)",
             "type": "shell",
-            "command": "py -3.${input:pyMinVersion} -m build --wheel --config-setting=\"--build-option=--use-double\" & py -3.${input:pyMinVersion} -m pip install --user --force-reinstall dist\\pyo-${config:pyo_version}-cp3${input:pyMinVersion}-cp3${input:pyMinVersion}-win_amd64.whl",
+            "command": "py -3.${input:pyMinVersion} -m build --wheel --config-setting=\"--build-option=--use-asio\" --config-setting=\"--build-option=--use-double\" && py -3.${input:pyMinVersion} -m pip install --user --force-reinstall dist\\pyo-${config:pyo_version}-cp3${input:pyMinVersion}-cp3${input:pyMinVersion}-win_amd64.whl",
             "problemMatcher": [],
             "options": {
-                "cwd": "${workspaceFolder}"
+                "cwd": "${workspaceFolder}",
+                "shell": {
+                    "executable": "cmd.exe",
+                    "args": ["/d", "/c"]
+                }
             },
             "presentation": {
                 "echo": true,
@@ -415,7 +423,7 @@
             "id": "pyMinVersion",
             "description": "Choose your python minor version...",
             "options": ["11", "12", "13", "14", "15"],
-            "default": "9"
+            "default": "14"
         },
         {
             "type": "pickString",

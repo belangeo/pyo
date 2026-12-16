@@ -29,6 +29,15 @@ unavailable; CTest registers them when their supporting targets are built.
 Tables, allocation objects and other supporting APIs have additional units and
 retained storage tests beyond that processing-entry-point inventory.
 
+On Windows, `wasapi_backend` uses simulated COM endpoints with real Windows
+threads and events. It verifies IAudioClient3 periods, legacy shared fallback,
+exclusive native format selection and alignment retries, PCM bytes, capture
+offsets/overruns/silence, callback stop, rejected callback close, allocation
+failures, device invalidation, and COM release on its owning thread.
+`wasapi_validation` checks the public API without opening hardware. Physical
+shared/exclusive tests are enabled only with `ASIG_TEST_WASAPI=ON` and require a
+default playback device accepting 48000 Hz in both modes.
+
 ## Expectations
 
 Numerical units use recognizable landmarks: scalar functions, frequency/MIDI
@@ -83,3 +92,19 @@ Add a direct unit file and describe it in `unit_expectations.json`, or extend a
 relevant retained contract and its explicit registration. Check both precisions.
 When an intended behavior changes, update the expectation and its explanation;
 do not capture fresh output from the implementation and call it an oracle.
+
+
+## Windows ASIO simulations
+
+With `ASIG_WITH_ASIO=ON` and an external `ASIO_SDK_ROOT`, `asio_backend` uses a
+fake IASIO COM driver with the real STA worker, Windows events and callback
+dispatch. It verifies PCM/float conversion in both byte orders, planar routing,
+buffer/rate rejection, worker ownership, callback stop/destruction guards,
+clock invalidation and cleanup after partial open/start failures. No driver
+registration or physical playback is required. `TEST_ASIO=ON` selects the
+installed C API consumer; enable a C++ linker for static linking.
+
+`portaudio_backend` additionally checks host/device mismatches, ASIO's refusal
+to clamp channels, unsupported formats and negotiated-rate mismatches. When
+ASIO extensions are detected it also exercises owned selector arrays, exact
+selector counts and invalid/duplicate hardware channel indexes.

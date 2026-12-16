@@ -40,6 +40,11 @@ static void pyo_portaudio_render(void *context, const asig_sample *input, float 
     self->midi_count = 0;
 }
 
+int Server_pa_in_callback(Server *self)
+{
+    return asig_portaudio_is_callback_thread(self->audio_be_data);
+}
+
 int Server_pa_init(Server *self)
 {
     asig_portaudio_config config = {0};
@@ -57,6 +62,19 @@ int Server_pa_init(Server *self)
     config.input_offset = self->input_offset;
     config.output_offset = self->output_offset;
     config.clamp_channels = 1;
+    config.required_host = (PaHostApiTypeId)self->portaudio_host_type;
+    int *inputs = Server_asio_selectors(self->asio_input_channels, config.input_channels);
+    int *outputs = Server_asio_selectors(self->asio_output_channels, self->nchnls);
+    if (PyErr_Occurred())
+    {
+        PyMem_RawFree(inputs);
+        PyMem_RawFree(outputs);
+
+        return -1;
+    }
+
+    config.input_selectors = inputs;
+    config.output_selectors = outputs;
     config.prefer_alsa_device_zero = 1;
     config.render = pyo_portaudio_render;
     config.context = self;
@@ -68,6 +86,8 @@ int Server_pa_init(Server *self)
     }
 
     Py_END_ALLOW_THREADS
+    PyMem_RawFree(inputs);
+    PyMem_RawFree(outputs);
 
     if (status != ASIG_OK)
     {
@@ -209,6 +229,152 @@ PyObject *portaudio_get_default_host_api(PyObject *self, PyObject *unused)
     pyo_portaudio_release();
 
     return PyLong_FromLong(host);
+}
+
+PyObject *portaudio_get_host_apis(PyObject *self, PyObject *unused)
+{
+    (void)self;
+    (void)unused;
+    if (asig_portaudio_acquire() != paNoError)
+    {
+        PyErr_SetString(PyExc_RuntimeError, "Cannot initialize PortAudio for host discovery.");
+
+        return NULL;
+    }
+
+    PyObject *result = PyList_New(0);
+    int count = asig_portaudio_host_count();
+    if (count < 0 && result)
+    {
+        Py_CLEAR(result);
+        PyErr_SetString(PyExc_RuntimeError, "Cannot enumerate PortAudio host APIs.");
+    }
+
+    for (int index = 0; result && index < count; index++)
+    {
+        const PaHostApiInfo *info = asig_portaudio_host_info(index);
+        if (!info)
+        {
+            Py_CLEAR(result);
+            PyErr_SetString(PyExc_RuntimeError, "PortAudio returned an invalid host API descriptor.");
+            break;
+        }
+
+        PyObject *item = Py_BuildValue(
+            "{s:i,s:i,s:s,s:i,s:i,s:i}",
+            "index",
+            index,
+            "type",
+            info->type,
+            "name",
+            info->name,
+            "device_count",
+            info->deviceCount,
+            "default_input",
+            info->defaultInputDevice,
+            "default_output",
+            info->defaultOutputDevice
+        );
+        if (!item || PyList_Append(result, item) < 0)
+        {
+            Py_CLEAR(result);
+        }
+
+        Py_XDECREF(item);
+    }
+
+    asig_portaudio_release();
+
+    return result;
+}
+
+PyObject *portaudio_asio_info(PyObject *self, PyObject *arg)
+{
+    (void)self;
+    long device = PyLong_AsLong(arg);
+    if (PyErr_Occurred())
+    {
+        return NULL;
+    }
+
+    if (device < 0 || device > INT_MAX)
+    {
+        PyErr_SetString(PyExc_ValueError, "ASIO device index must be a nonnegative integer.");
+
+        return NULL;
+    }
+
+    if (asig_portaudio_acquire() != paNoError)
+    {
+        PyErr_SetString(PyExc_RuntimeError, "Cannot initialize PortAudio.");
+
+        return NULL;
+    }
+
+    long minimum, maximum, preferred, granularity;
+    PaError error = asig_portaudio_asio_buffer_sizes((int)device, &minimum, &maximum, &preferred, &granularity);
+    PyObject *result = NULL;
+    if (error == paNoError)
+    {
+        const PaDeviceInfo *info = asig_portaudio_device_info((int)device);
+        PyObject *names[2] = {PyList_New(0), PyList_New(0)};
+        if (info && names[0] && names[1])
+        {
+            for (int direction = 0; direction < 2 && !PyErr_Occurred(); direction++)
+            {
+                int count = direction ? info->maxOutputChannels : info->maxInputChannels;
+                for (int channel = 0; channel < count; channel++)
+                {
+                    const char *name;
+                    error = asig_portaudio_asio_channel_name((int)device, !direction, channel, &name);
+                    if (error != paNoError)
+                    {
+                        PyErr_SetString(PyExc_RuntimeError, asig_portaudio_error_text(error));
+                        break;
+                    }
+
+                    PyObject *text = PyUnicode_DecodeLocale(name, "surrogateescape");
+                    if (!text || PyList_Append(names[direction], text) < 0)
+                    {
+                        Py_XDECREF(text);
+                        break;
+                    }
+
+                    Py_DECREF(text);
+                }
+            }
+
+            if (!PyErr_Occurred())
+            {
+                result = Py_BuildValue(
+                    "{s:l,s:l,s:l,s:l,s:O,s:O}",
+                    "minimum_frames",
+                    minimum,
+                    "maximum_frames",
+                    maximum,
+                    "preferred_frames",
+                    preferred,
+                    "granularity",
+                    granularity,
+                    "input_channels",
+                    names[0],
+                    "output_channels",
+                    names[1]
+                );
+            }
+        }
+
+        Py_XDECREF(names[0]);
+        Py_XDECREF(names[1]);
+    }
+
+    asig_portaudio_release();
+    if (!result && !PyErr_Occurred())
+    {
+        PyErr_SetString(PyExc_RuntimeError, asig_portaudio_error_text(error));
+    }
+
+    return result;
 }
 
 PyObject *portaudio_count_devices(PyObject *self, PyObject *unused)

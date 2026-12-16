@@ -43,6 +43,12 @@ int Server_pa_init(Server *self) { return -10; };
 int Server_pa_deinit(Server *self) { return 0; };
 int Server_pa_start(Server *self) { return 0; };
 int Server_pa_stop(Server *self) { return 0; };
+int Server_pa_in_callback(Server *self)
+{
+    (void)self;
+
+    return 0;
+}
 #endif
 
 #ifdef USE_PULSEAUDIO
@@ -80,6 +86,113 @@ int Server_pulse_stop(Server *self)
 }
 
 #endif // USE_PULSEAUDIO
+
+#ifdef USE_WASAPI
+
+#include "ad_wasapi.h"
+
+#else
+/* Keep unavailable native Windows audio explicit on non-Windows or disabled builds. */
+int Server_wasapi_init(Server *self)
+{
+    (void)self;
+
+    return -10;
+}
+
+int Server_wasapi_deinit(Server *self)
+{
+    (void)self;
+
+    return 0;
+}
+
+int Server_wasapi_start(Server *self)
+{
+    (void)self;
+
+    return -10;
+}
+
+int Server_wasapi_stop(Server *self)
+{
+    (void)self;
+
+    return 0;
+}
+
+int Server_wasapi_in_callback(Server *self)
+{
+    (void)self;
+
+    return 0;
+}
+
+PyObject *Server_getWasapiInfo(Server *self, PyObject *unused)
+{
+    (void)self;
+    (void)unused;
+    PyErr_SetString(PyExc_RuntimeError, "Pyo was built without native WASAPI support.");
+
+    return NULL;
+}
+#endif // USE_WASAPI
+
+#ifdef USE_ASIO
+
+#include "ad_asio.h"
+
+#else
+/* Keep unavailable native Windows audio explicit on non-Windows or disabled builds. */
+int Server_asio_init(Server *self)
+{
+    (void)self;
+
+    return -10;
+}
+
+int Server_asio_deinit(Server *self)
+{
+    (void)self;
+
+    return 0;
+}
+
+int Server_asio_start(Server *self)
+{
+    (void)self;
+
+    return -10;
+}
+
+int Server_asio_stop(Server *self)
+{
+    (void)self;
+
+    return 0;
+}
+
+int Server_asio_in_callback(Server *self)
+{
+    (void)self;
+
+    return 0;
+}
+
+PyObject *Server_getAsioInfo(Server *self, PyObject *unused)
+{
+    (void)self;
+    (void)unused;
+    PyErr_SetString(PyExc_RuntimeError, "Pyo was built without native ASIO support.");
+
+    return NULL;
+}
+PyObject *Server_asioControlPanel(Server *self, PyObject *unused)
+{
+    return Server_getAsioInfo(self, unused);
+}
+
+#endif // USE_ASIO
 
 #ifdef USE_JACK
 #include "ad_jack.h"
@@ -659,6 +772,11 @@ Server_traverse(Server *self, visitproc visit, void *arg)
         Py_VISIT(self->CALLBACK);
 
     Py_VISIT(self->streams);
+    Py_VISIT(self->asio_driver);
+    Py_VISIT(self->asio_input_channels);
+    Py_VISIT(self->asio_output_channels);
+    Py_VISIT(self->wasapi_input_device);
+    Py_VISIT(self->wasapi_output_device);
     Py_VISIT(self->jackInputPortNames);
     Py_VISIT(self->jackOutputPortNames);
     Py_VISIT(self->jackMidiInputPortName);
@@ -681,6 +799,11 @@ Server_clear(Server *self)
 
     asig_server_clear(&self->dsp);
     Py_CLEAR(self->streams);
+    Py_CLEAR(self->asio_driver);
+    Py_CLEAR(self->asio_input_channels);
+    Py_CLEAR(self->asio_output_channels);
+    Py_CLEAR(self->wasapi_input_device);
+    Py_CLEAR(self->wasapi_output_device);
     Py_CLEAR(self->jackInputPortNames);
     Py_CLEAR(self->jackOutputPortNames);
     Py_CLEAR(self->jackMidiInputPortName);
@@ -841,7 +964,24 @@ Server_init(Server *self, PyObject *args, PyObject *kwds)
                                       &self->dsp.sampling_rate, &self->nchnls, &self->dsp.buffer_size, &self->duplex, &audioType, &serverName, &self->ichnls, &midiType, &self->verbosity))
         return -1;
 
-    if (strcmp(audioType, "jack") == 0)
+    self->wasapi_exclusive = strcmp(audioType, "wasapi_exclusive") == 0;
+    self->wasapi_period = 0;
+    self->portaudio_host_type = 0;
+    Py_CLEAR(self->asio_driver);
+    Py_CLEAR(self->asio_input_channels);
+    Py_CLEAR(self->asio_output_channels);
+    Py_CLEAR(self->wasapi_input_device);
+    Py_CLEAR(self->wasapi_output_device);
+
+    if (strcmp(audioType, "asio") == 0)
+    {
+        self->audio_be_type = PyoAsio;
+    }
+    else if (strcmp(audioType, "wasapi") == 0 || self->wasapi_exclusive)
+    {
+        self->audio_be_type = PyoWasapi;
+    }
+    else if (strcmp(audioType, "jack") == 0)
     {
         self->audio_be_type = PyoJack;
     }
@@ -992,6 +1132,222 @@ Server_setOutputDevice(Server *self, PyObject *arg)
             self->output = PyLong_AsLong(arg);
     }
 
+    Py_RETURN_NONE;
+}
+
+
+/* Copy validated routing selectors for an adapter; the adapter frees them with PyMem_RawFree. */
+int *Server_asio_selectors(PyObject *channels, int count)
+{
+    if (!channels)
+    {
+        return NULL;
+    }
+
+    if (PyTuple_GET_SIZE(channels) != count)
+    {
+        PyErr_SetString(PyExc_ValueError, "ASIO selector count must match the server channel count.");
+
+        return NULL;
+    }
+
+    int *selectors = PyMem_RawCalloc((size_t)count, sizeof(int));
+    if (!selectors)
+    {
+        PyErr_NoMemory();
+
+        return NULL;
+    }
+
+    for (int index = 0; index < count; index++)
+    {
+        selectors[index] = (int)PyLong_AsLong(PyTuple_GET_ITEM(channels, index));
+    }
+
+    return selectors;
+}
+
+static PyObject *Server_setPortaudioHost(Server *self, PyObject *arg)
+{
+    long host = PyLong_AsLong(arg);
+    if (PyErr_Occurred())
+    {
+        return NULL;
+    }
+
+    if (self->server_booted || host < 0 || host > INT_MAX)
+    {
+        PyErr_SetString(PyExc_ValueError, "Set a valid PortAudio host type before booting.");
+
+        return NULL;
+    }
+
+    self->portaudio_host_type = (int)host;
+    Py_RETURN_NONE;
+}
+
+static PyObject *Server_setAsioOptions(Server *self, PyObject *args, PyObject *keywords)
+{
+    static char *names[] = {"driver", "input_channels", "output_channels", NULL};
+    PyObject *driver = Py_None;
+    PyObject *input = Py_None;
+    PyObject *output = Py_None;
+    if (!PyArg_ParseTupleAndKeywords(args, keywords, "|OOO", names, &driver, &input, &output))
+    {
+        return NULL;
+    }
+
+    if (self->server_booted)
+    {
+        PyErr_SetString(PyExc_RuntimeError, "Configure ASIO options before booting the server.");
+
+        return NULL;
+    }
+
+    if (driver != Py_None)
+    {
+        Py_ssize_t size;
+        const char *text = PyUnicode_Check(driver) ? PyUnicode_AsUTF8AndSize(driver, &size) : NULL;
+        if (!text || !size || (Py_ssize_t)strlen(text) != size)
+        {
+            if (!PyErr_Occurred())
+            {
+                PyErr_SetString(PyExc_ValueError, "ASIO driver must be a nonempty Unicode CLSID without NUL.");
+            }
+
+            return NULL;
+        }
+    }
+
+    PyObject *routes[2] = {NULL, NULL};
+    PyObject *sources[2] = {input, output};
+    for (int direction = 0; direction < 2; direction++)
+    {
+        if (sources[direction] == Py_None)
+        {
+            continue;
+        }
+
+        routes[direction] = PySequence_Tuple(sources[direction]);
+        if (!routes[direction])
+        {
+            goto fail;
+        }
+
+        Py_ssize_t count = PyTuple_GET_SIZE(routes[direction]);
+        int expected = direction ? self->nchnls : (self->duplex ? self->ichnls : 0);
+        if (count != expected)
+        {
+            PyErr_SetString(PyExc_ValueError, "ASIO selector count must match the server channel count.");
+            goto fail;
+        }
+
+        for (Py_ssize_t index = 0; index < count; index++)
+        {
+            long value = PyLong_AsLong(PyTuple_GET_ITEM(routes[direction], index));
+            if (PyErr_Occurred())
+            {
+                goto fail;
+            }
+
+            if (value < 0 || value > INT_MAX)
+            {
+                PyErr_SetString(PyExc_ValueError, "ASIO channel indexes must be nonnegative integers.");
+                goto fail;
+            }
+
+            for (Py_ssize_t previous = 0; previous < index; previous++)
+            {
+                if (value == PyLong_AsLong(PyTuple_GET_ITEM(routes[direction], previous)))
+                {
+                    PyErr_SetString(PyExc_ValueError, "ASIO channel selectors must be distinct.");
+                    goto fail;
+                }
+            }
+        }
+    }
+
+    Py_XSETREF(self->asio_driver, driver == Py_None ? NULL : Py_NewRef(driver));
+    Py_XSETREF(self->asio_input_channels, routes[0]);
+    Py_XSETREF(self->asio_output_channels, routes[1]);
+    Py_RETURN_NONE;
+
+fail:
+    Py_XDECREF(routes[0]);
+    Py_XDECREF(routes[1]);
+
+    return NULL;
+}
+
+static PyObject *Server_setWasapiOptions(Server *self, PyObject *args, PyObject *keywords)
+{
+    /* Endpoint IDs are retained as Unicode and converted to UTF-8 only while opening the native driver. */
+    static char *names[] = {"exclusive", "period", "input_device", "output_device", NULL};
+    int exclusive = self->wasapi_exclusive;
+    PyObject *mode = Py_None;
+    Py_ssize_t period = 0;
+    PyObject *input = Py_None;
+    PyObject *output = Py_None;
+    if (!PyArg_ParseTupleAndKeywords(args, keywords, "|OnOO", names, &mode, &period, &input, &output))
+    {
+        return NULL;
+    }
+
+    if (mode != Py_None)
+    {
+        exclusive = PyObject_IsTrue(mode);
+        if (exclusive < 0)
+        {
+            return NULL;
+        }
+    }
+
+    if (self->server_booted)
+    {
+        PyErr_SetString(PyExc_RuntimeError, "Configure WASAPI options before booting the server.");
+
+        return NULL;
+    }
+
+    if (period < 0 || (uintmax_t)period > UINT_MAX)
+    {
+        PyErr_SetString(PyExc_ValueError, "WASAPI period must be a nonnegative frame count.");
+
+        return NULL;
+    }
+
+    PyObject *devices[] = {input, output};
+    for (size_t index = 0; index < 2; index++)
+    {
+        if (devices[index] != Py_None)
+        {
+            if (!PyUnicode_Check(devices[index]))
+            {
+                PyErr_SetString(PyExc_TypeError, "WASAPI devices must be Unicode endpoint IDs or None.");
+
+                return NULL;
+            }
+
+            Py_ssize_t length;
+            const char *text = PyUnicode_AsUTF8AndSize(devices[index], &length);
+            if (!text)
+            {
+                return NULL;
+            }
+
+            if (!length || memchr(text, 0, (size_t)length))
+            {
+                PyErr_SetString(PyExc_ValueError, "WASAPI endpoint IDs must be nonempty and contain no NUL.");
+
+                return NULL;
+            }
+        }
+    }
+
+    self->wasapi_exclusive = exclusive;
+    self->wasapi_period = (unsigned int)period;
+    Py_XSETREF(self->wasapi_input_device, input == Py_None ? NULL : Py_NewRef(input));
+    Py_XSETREF(self->wasapi_output_device, output == Py_None ? NULL : Py_NewRef(output));
     Py_RETURN_NONE;
 }
 
@@ -1497,6 +1853,27 @@ Server_shutdown(Server *self)
     int i, ret = -1;
     PyGILState_STATE s = 0;
 
+    if (self->audio_be_type == PyoPortaudio && Server_pa_in_callback(self))
+    {
+        PyErr_SetString(PyExc_RuntimeError, "Shut down PortAudio from the control thread, outside audio callbacks.");
+
+        return NULL;
+    }
+
+    if (self->audio_be_type == PyoAsio && Server_asio_in_callback(self))
+    {
+        PyErr_SetString(PyExc_RuntimeError, "Shut down ASIO from the control thread, outside audio callbacks.");
+
+        return NULL;
+    }
+
+    if (self->audio_be_type == PyoWasapi && Server_wasapi_in_callback(self))
+    {
+        PyErr_SetString(PyExc_RuntimeError, "Shut down WASAPI from the control thread, outside audio callbacks.");
+
+        return NULL;
+    }
+
     if (self->server_booted == 0)
     {
         Server_error(self, "The Server must be booted!\n");
@@ -1554,6 +1931,14 @@ Server_shutdown(Server *self)
 
         case PyoPulseAudio:
             ret = Server_pulse_deinit(self);
+            break;
+
+        case PyoWasapi:
+            ret = Server_wasapi_deinit(self);
+            break;
+
+        case PyoAsio:
+            ret = Server_asio_deinit(self);
             break;
 
         case PyoJack:
@@ -1668,6 +2053,32 @@ Server_boot(Server *self, PyObject *arg)
 
             break;
 
+        case PyoAsio:
+            audioerr = Server_asio_init(self);
+            if (audioerr < 0)
+            {
+                Server_asio_deinit(self);
+                if (audioerr == -10)
+                {
+                    Server_error(self, "Pyo built without native ASIO support; rebuild with --use-asio.\n");
+                }
+            }
+
+            break;
+
+        case PyoWasapi:
+            audioerr = Server_wasapi_init(self);
+            if (audioerr < 0)
+            {
+                Server_wasapi_deinit(self);
+                if (audioerr == -10)
+                {
+                    Server_error(self, "Pyo built without native WASAPI support; use a Windows WASAPI build.\n");
+                }
+            }
+
+            break;
+
         case PyoJack:
             audioerr = Server_jack_init(self);
 
@@ -1739,6 +2150,11 @@ Server_boot(Server *self, PyObject *arg)
     {
         self->server_booted = 0;
         Server_error(self, "Server not booted.\n");
+        if (PyErr_Occurred())
+        {
+            return NULL;
+        }
+
         Py_RETURN_NONE;
     }
 
@@ -1927,6 +2343,14 @@ Server_start(Server *self)
             err = Server_pulse_start(self);
             break;
 
+        case PyoWasapi:
+            err = Server_wasapi_start(self);
+            break;
+
+        case PyoAsio:
+            err = Server_asio_start(self);
+            break;
+
         case PyoJack:
             err = Server_jack_start(self);
             break;
@@ -1950,6 +2374,11 @@ Server_start(Server *self)
 
     if (err)
     {
+        if (self->audio_be_type == PyoWasapi || self->audio_be_type == PyoAsio)
+        {
+            self->server_started = 0;
+        }
+
         Server_error(self, "Error starting server.\n");
         if (self->audio_be_type == PyoOffline)
         {
@@ -1989,6 +2418,14 @@ Server_stop(Server *self)
 
         case PyoPulseAudio:
             err = Server_pulse_stop(self);
+            break;
+
+        case PyoWasapi:
+            err = Server_wasapi_stop(self);
+            break;
+
+        case PyoAsio:
+            err = Server_asio_stop(self);
             break;
 
         case PyoJack:
@@ -2905,6 +3342,15 @@ Server_manualProcess(Server *self)
 
 static PyMethodDef Server_methods[] =
 {
+    {"setAsioOptions", (PyCFunction)Server_setAsioOptions, METH_VARARGS | METH_KEYWORDS,
+        "Set the native driver CLSID and ASIO hardware channel selectors before boot."},
+    {"getAsioInfo", (PyCFunction)Server_getAsioInfo, METH_NOARGS, "Return native ASIO stream diagnostics."},
+    {"asioControlPanel", (PyCFunction)Server_asioControlPanel, METH_NOARGS, "Show the inactive native driver's panel."},
+    {"_setPortaudioHost", (PyCFunction)Server_setPortaudioHost, METH_O, "Require a PortAudio host type before boot."},
+    {"setWasapiOptions", (PyCFunction)Server_setWasapiOptions, METH_VARARGS | METH_KEYWORDS,
+        "Configure native WASAPI sharing mode, period in frames, and Unicode endpoint IDs before boot."},
+    {"getWasapiInfo", (PyCFunction)Server_getWasapiInfo, METH_NOARGS,
+        "Return negotiated WASAPI mode, device period, buffer size, wire format, and last HRESULT."},
     {"setInputDevice", (PyCFunction)Server_setInputDevice, METH_O, "Sets audio input device."},
     {"setOutputDevice", (PyCFunction)Server_setOutputDevice, METH_O, "Sets audio output device."},
     {"setInputOffset", (PyCFunction)Server_setInputOffset, METH_O, "Sets audio input channel offset."},

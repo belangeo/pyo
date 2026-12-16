@@ -13,5 +13,5 @@
     "build_linux_wheel_single_d": "python3d -m build --wheel --config-setting=\"--build-option=--use-jack\" --config-setting=\"--build-option=--use-pulseaudio\"",
     "build_linux_wheel_double_d": "python3d -m build --wheel --config-setting=\"--build-option=--use-jack\" --config-setting=\"--build-option=--use-pulseaudio\" --config-setting=\"--build-option=--use-double\"",
     "install_linux_d": "python3d -m pip install --force-reinstall dist/pyo-*-cp314-cp314d-linux_x86_64.whl",
-    "cmake.sourceDirectory": "/home/olivier/git/pyo/src/asig",
+    "cmake.sourceDirectory": "${workspaceFolder}/src/asig",
 }

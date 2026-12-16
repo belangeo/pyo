@@ -32,6 +32,15 @@
 /* One when the native PulseAudio driver can be built with libpulse on Linux. */
 #cmakedefine01 ASIG_HAS_PULSEAUDIO
 
+/* One when the native Windows WASAPI shared/exclusive backend is built. */
+#cmakedefine01 ASIG_HAS_WASAPI
+
+/* One when the opt-in native Windows ASIO backend is built. */
+#cmakedefine01 ASIG_HAS_ASIO
+
+/* One when PortAudio exports its ASIO extension functions. */
+#cmakedefine01 ASIG_PORTAUDIO_ASIO
+
 /* One when the portable PortAudio backend can be built. */
 #cmakedefine01 ASIG_HAS_PORTAUDIO
 

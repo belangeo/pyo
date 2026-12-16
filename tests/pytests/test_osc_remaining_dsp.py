@@ -33,9 +33,12 @@ def packet(path, types, values):
     return bytes(data)
 
 
-def wire_socket():
+def wire_socket(host='127.0.0.1'):
     result = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    result.bind(('127.0.0.1', 0))
+    if hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
+        # Windows otherwise permits liblo's reusable socket to bind this port too.
+        result.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+    result.bind((host, 0))
     result.settimeout(.2)
     return result
 
@@ -405,7 +408,8 @@ def test_payload_conversion_reentry_keeps_snapshots_alive(audio_server):
 
 
 def test_busy_ports_fail_without_registering_resources(audio_server):
-    with wire_socket() as occupied:
+    # Match liblo's wildcard listener so Windows rejects the overlapping bind.
+    with wire_socket('0.0.0.0') as occupied:
         port = occupied.getsockname()[1]
         count = audio_server.getNumberOfStreams()
         for constructor in [lambda: native.OscDataReceive_base(port, ['/a'], lambda *args: None),

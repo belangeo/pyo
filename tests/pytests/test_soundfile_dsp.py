@@ -57,7 +57,7 @@ def test_independent_wav_encodings(audio_server, tmp_path, bits, floating):
 
 @pytest.mark.parametrize('sampletype,width', [(0,2),(1,3),(2,4),(3,4),(4,8)])
 def test_shared_wav_writing(audio_server, tmp_path, sampletype, width):
-    path = str(tmp_path/'output.wav')
+    path = str(tmp_path/'output-\u03b4\u97f3.wav')
     samples = [-.5, 0, .25, .5]
     pyo.savefile(samples, path, sr=32000, channels=1, fileformat=0, sampletype=sampletype)
     info = pyo.sndinfo(path, raise_on_failure=True)

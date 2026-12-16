@@ -28,8 +28,11 @@ int Server_pa_init(Server *self);
 int Server_pa_deinit(Server *self);
 int Server_pa_start(Server *self);
 int Server_pa_stop(Server *self);
+int Server_pa_in_callback(Server *self);
 
 /* Queries. */
+PyObject *portaudio_get_host_apis(PyObject *self, PyObject *unused);
+PyObject *portaudio_asio_info(PyObject *self, PyObject *arg);
 PyObject *portaudio_get_version(PyObject *self, PyObject *unused);
 PyObject *portaudio_get_version_text(PyObject *self, PyObject *unused);
 PyObject *portaudio_count_host_apis(PyObject *self, PyObject *unused);
