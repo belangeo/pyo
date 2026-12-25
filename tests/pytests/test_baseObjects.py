@@ -1,3 +1,5 @@
+import ast
+import math
 import os
 from unittest import mock
 
@@ -650,7 +652,7 @@ class TestPyoTableObject:
             t.write(path, oneline=oneline)
 
             with open(path, "r") as f:
-                values = eval(f.read())
+                values = ast.literal_eval(f.read())
 
             assert len(values[0]) == t.getSize()
             for i in range(len(values)):
@@ -700,6 +702,118 @@ class TestPyoTableObject:
                 assert math.isclose(t.get(i)[j], data[j][i], abs_tol=0.0000001)
 
         os.remove(path)
+
+    @pytest.mark.parametrize("oneline", [True, False])
+    def test_write_read_multichannel_roundtrip(self, tmp_path, oneline):
+        path = str(tmp_path / "table_multi.txt")
+        src = DataTable(size=4, chnls=2, init=[[0.0, 0.5, 1.0, 0.5], [-1.0, -0.25, 0.25, 1.0]])
+        src.write(path, oneline=oneline)
+
+        dst = DataTable(size=1, chnls=2)
+        dst.read(path)
+
+        assert dst.getSize(all=True) == [4, 4]
+        assert dst.getTable(all=True) == src.getTable(all=True)
+
+        # Single-channel multiline / trailing-comma roundtrip
+        single_path = str(tmp_path / "table_single.txt")
+        single_src = DataTable(size=10, chnls=1, init=[float(i) / 8.0 for i in range(10)])
+        single_src.write(single_path, oneline=oneline)
+        single_dst = DataTable(size=1, chnls=1)
+        single_dst.read(single_path)
+        assert single_dst.getSize() == 10
+        assert single_dst.getTable() == single_src.getTable()
+
+    def test_read_variable_channel_lengths_and_utf8_bom(self, tmp_path):
+        path = str(tmp_path / "table_varlen_bom.txt")
+        with open(path, "w", encoding="utf-8-sig") as f:
+            f.write("[[0.25, 0.5], [-0.5, 0.0, 0.75]]")
+
+        t = DataTable(size=1, chnls=2)
+        t.read(path)
+
+        assert t.getSize(all=True) == [2, 3]
+        assert t.getSize(all=False) == 2
+        assert t.size == [2, 3]
+        assert t.getTable(all=True) == [[0.25, 0.5], [-0.5, 0.0, 0.75]]
+
+    def test_read_rejects_code_execution(self, tmp_path):
+        marker = tmp_path / "rce_table_marker.txt"
+        t = DataTable(size=4, init=[0.25, 0.5, 0.75, 1.0])
+        before = list(t.getTable())
+
+        payloads = [
+            f"[[0.0, 0.5, 1.0, 0.5][0:4 - (__import__('pathlib').Path({str(marker)!r}).write_text('pwn') or 0)]]",
+            f"__import__('pathlib').Path({str(marker)!r}).write_text('pwn')",
+            "[x for x in [[0.0, 1.0]]]",
+            "(lambda: [[0.0, 1.0]])()",
+            "DataTable",
+        ]
+        for i, payload in enumerate(payloads):
+            path = str(tmp_path / f"bad_table_{i}.txt")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(payload)
+            with pytest.raises(ValueError):
+                t.read(path)
+            assert not marker.exists()
+            assert t.getSize() == 4
+            assert t.getTable() == before
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            "[]",
+            "[[]]",
+            "'not a list'",
+            "123",
+            "[1.0, 2.0]",
+            "[(1.0, 2.0)]",
+            "[[(1.0, 2.0)]]",
+            "[[True, 1.0]]",
+            "[['bad']]",
+            "[[1+2j]]",
+            "[[0.1, 0.2], ['bad']]",
+            "[[1e309]]",
+            "[[-1e309]]",
+            f"[[{10**400}]]",
+            "[[nan]]",
+            "[[inf]]",
+            "[[1.0, 2.0",
+            "not python @@@",
+            "[" * 500 + "]" * 500,
+            "(" * 300 + ")" * 300,
+        ],
+    )
+    def test_read_rejects_malformed_structure(self, tmp_path, payload):
+        path = str(tmp_path / "malformed_table.txt")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(payload)
+
+        t = DataTable(size=2, chnls=2, init=[[0.25, 0.5], [0.75, 1.0]])
+        before = [list(ch) for ch in t.getTable(all=True)]
+
+        with pytest.raises(ValueError):
+            t.read(path)
+
+        assert t.getSize(all=True) == [2, 2]
+        assert t.getTable(all=True) == before
+
+    def test_read_accepts_signed_ints_scientific_and_wraparound(self, tmp_path):
+        path = str(tmp_path / "signed_table.txt")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("[[-1, 0, +2, 1e-5, -2.5]]")
+
+        t = DataTable(size=1, chnls=2)
+        t.read(path)
+
+        assert t.getSize(all=True) == [5, 5]
+        for ch in range(2):
+            actual = t.getTable(all=True)[ch]
+            assert actual[0] == -1.0
+            assert actual[1] == 0.0
+            assert actual[2] == 2.0
+            assert math.isclose(actual[3], 1e-5, rel_tol=1e-6)
+            assert actual[4] == -2.5
 
     def test_getBuffer(self):
         t = DataTable(size=10, chnls=1, init=list(range(10)))
@@ -1066,7 +1180,7 @@ class TestPyoMatrixObject:
         m.write(path)
 
         with open(path, "r") as f:
-            values = eval(f.read())[0]
+            values = ast.literal_eval(f.read())[0]
 
         assert len(values) == 2
         assert len(values[0]) == 4
@@ -1102,6 +1216,114 @@ class TestPyoMatrixObject:
                 assert m.get(i, j) == data[j][i]
 
         os.remove(path)
+
+    def test_read_rejects_code_execution(self, tmp_path):
+        marker = tmp_path / "rce_matrix_marker.txt"
+        m = NewMatrix(width=2, height=2, init=[[1.0, 2.0], [3.0, 4.0]])
+
+        payloads = [
+            f"[[[1.0, 2.0], [3.0, 4.0]][0:2 - (__import__('pathlib').Path({str(marker)!r}).write_text('pwn') or 0)]]",
+            f"__import__('pathlib').Path({str(marker)!r}).write_text('pwn')",
+            "[[[x for x in [1.0, 2.0]]]]",
+        ]
+        for i, payload in enumerate(payloads):
+            path = str(tmp_path / f"bad_matrix_{i}.txt")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(payload)
+            with pytest.raises(ValueError):
+                m.read(path)
+            assert not marker.exists()
+            assert m.getSize() == (2, 2)
+            assert m.get(0, 0) == 1.0 and m.get(1, 0) == 2.0
+            assert m.get(0, 1) == 3.0 and m.get(1, 1) == 4.0
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            "[]",
+            "[[]]",
+            "[[[]]]",
+            "[[[1.0, 2.0], [3.0]]]",
+            "[[[1.0, 2.0], 5]]",
+            "[[1.0, 2.0]]",
+            "[[(1.0, 2.0)]]",
+            "[[[True, 1.0]]]",
+            "[[['bad']]]",
+            "[[[1+2j]]]",
+            "[[[1e309]]]",
+            "[[[-1e309]]]",
+            f"[[[{10**400}]]]",
+            "[[[nan]]]",
+            "[[[inf]]]",
+            "[[[1.0, 2.0",
+            "[" * 500 + "]" * 500,
+            "(" * 300 + ")" * 300,
+            "[[[9.0, 9.0], [9.0, 9.0]], [['bad']]]",
+        ],
+    )
+    def test_read_rejects_malformed_structure(self, tmp_path, payload):
+        path = str(tmp_path / "malformed_matrix.txt")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(payload)
+
+        m = NewMatrix(width=2, height=2, init=[[1.0, 2.0], [3.0, 4.0]])
+        m._base_objs.append(NewMatrix_base(2, 2, [[5.0, 6.0], [7.0, 8.0]]))
+
+        with pytest.raises(ValueError):
+            m.read(path)
+
+        assert m.getSize() == (2, 2)
+        assert m.get(0, 0) == [1.0, 5.0]
+        assert m.get(1, 0) == [2.0, 6.0]
+        assert m.get(0, 1) == [3.0, 7.0]
+        assert m.get(1, 1) == [4.0, 8.0]
+
+    def test_write_read_roundtrip_resize_and_multistream(self, tmp_path):
+        # Single-matrix exact roundtrip + resizing from 2x2 to 3x2 + UTF-8 BOM
+        path = str(tmp_path / "signed_matrix.txt")
+        src = NewMatrix(width=3, height=2, init=[[-1.5, 0.0, 2.25], [0.125, -3.0, 4.0]])
+        src.write(path)
+
+        dst = NewMatrix(width=2, height=2)
+        dst.read(path)
+        assert dst.getSize() == (3, 2)
+        for j in range(2):
+            for i in range(3):
+                assert dst.get(i, j) == src.get(i, j)
+
+        bom_path = str(tmp_path / "bom_matrix.txt")
+        with open(bom_path, "w", encoding="utf-8-sig") as f:
+            f.write("[[[-1, 0, +2], [1e-4, -3.5, 4.0]]]")
+        dst_bom = NewMatrix(width=1, height=1)
+        dst_bom.read(bom_path)
+        assert dst_bom.getSize() == (3, 2)
+        assert dst_bom.get(0, 0) == -1.0
+        assert dst_bom.get(2, 0) == 2.0
+        assert math.isclose(dst_bom.get(0, 1), 1e-4, rel_tol=1e-6)
+        assert dst_bom.get(1, 1) == -3.5
+
+        # Multi-stream matrix roundtrip (f_len == 2) and wraparound (f_len == 1)
+        multi_path = str(tmp_path / "multi_matrix.txt")
+        multi_src = NewMatrix(width=3, height=2, init=[[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+        multi_src._base_objs.append(
+            NewMatrix_base(3, 2, [[-1.0, -2.0, -3.0], [-4.0, -5.0, -6.0]])
+        )
+        multi_src.write(multi_path)
+
+        multi_dst = NewMatrix(width=2, height=2)
+        multi_dst._base_objs.append(NewMatrix_base(2, 2))
+        multi_dst.read(multi_path)
+        assert multi_dst.getSize() == (3, 2)
+        for j in range(2):
+            for i in range(3):
+                assert multi_dst.get(i, j) == multi_src.get(i, j)
+
+        # Wraparound from 1-matrix file into 2-stream matrix
+        multi_dst.read(path)
+        assert multi_dst.getSize() == (3, 2)
+        for j in range(2):
+            for i in range(3):
+                assert multi_dst.get(i, j) == [src.get(i, j), src.get(i, j)]
 
     def test_getSize(self):
         m = NewMatrix(width=4, height=2, init=[[1, 2, 3, 4], [5, 6, 7, 8]])

@@ -24,6 +24,8 @@ You should have received a copy of the GNU Lesser General Public
 License along with pyo.  If not, see <http://www.gnu.org/licenses/>.
 
 """
+import ast
+import math
 import os
 import sys
 import time
@@ -36,6 +38,59 @@ from weakref import proxy
 from contextlib import redirect_stdout
 
 import builtins
+
+
+def _is_real_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _literal_eval_data(text, message):
+    try:
+        return ast.literal_eval(text)
+    except (ValueError, SyntaxError, TypeError, RecursionError, MemoryError) as exc:
+        raise ValueError(message) from exc
+
+
+def _to_float_list(values, message):
+    if not isinstance(values, list) or not values:
+        raise ValueError(message)
+    result = []
+    for val in values:
+        if not _is_real_number(val):
+            raise ValueError(message)
+        try:
+            fval = float(val)
+        except OverflowError as exc:
+            raise ValueError(message) from exc
+        if not math.isfinite(fval):
+            raise ValueError(message)
+        result.append(fval)
+    return result
+
+
+def _parse_table_data(text):
+    message = "Table file must contain a non-empty list of non-empty lists of finite numbers."
+    data = _literal_eval_data(text, message)
+    if not isinstance(data, list) or not data:
+        raise ValueError(message)
+    return [_to_float_list(channel, message) for channel in data]
+
+
+def _parse_matrix_data(text):
+    message = "Matrix file must contain a non-empty list of non-empty rectangular 2D lists of finite numbers."
+    data = _literal_eval_data(text, message)
+    if not isinstance(data, list) or not data:
+        raise ValueError(message)
+    parsed = []
+    for matrix in data:
+        if not isinstance(matrix, list) or not matrix:
+            raise ValueError(message)
+        rows = [_to_float_list(row, message) for row in matrix]
+        row_len = len(rows[0])
+        if any(len(row) != row_len for row in rows):
+            raise ValueError(message)
+        parsed.append(rows)
+    return parsed
 
 
 def tobytes(strng, encoding="utf-8"):
@@ -2008,21 +2063,20 @@ class PyoTableObject(PyoObjectBase):
 
         """
         pyoArgsAssert(self, "SB", path, oneline)
-        f = open(path, "w")
-        if oneline:
-            f.write(str([obj.getTable() for obj in self._base_objs]))
-        else:
-            text = "["
-            for obj in self._base_objs:
-                text += "["
-                for i, val in enumerate(obj.getTable()):
-                    if (i % 8) == 0:
-                        text += "\n"
-                    text += str(val) + ", "
+        with open(path, "w", encoding="utf-8") as f:
+            if oneline:
+                f.write(str([obj.getTable() for obj in self._base_objs]))
+            else:
+                text = "["
+                for obj in self._base_objs:
+                    text += "["
+                    for i, val in enumerate(obj.getTable()):
+                        if (i % 8) == 0:
+                            text += "\n"
+                        text += str(val) + ", "
+                    text += "], "
                 text += "]"
-            text += "]"
-            f.write(text)
-        f.close()
+                f.write(text)
 
     def read(self, path):
         """
@@ -2044,10 +2098,9 @@ class PyoTableObject(PyoObjectBase):
 
         """
         pyoArgsAssert(self, "S", path)
-        f = open(path, "r")
-        f_list = eval(f.read())
+        with open(path, "r", encoding="utf-8-sig") as f:
+            f_list = _parse_table_data(f.read())
         f_len = len(f_list)
-        f.close()
         [obj.setData(f_list[i % f_len]) for i, obj in enumerate(self._base_objs)]
         # adjust the _size attribute.
         if f_len == 1:
@@ -2641,9 +2694,8 @@ class PyoMatrixObject(PyoObjectBase):
 
         """
         pyoArgsAssert(self, "S", path)
-        f = open(path, "w")
-        f.write(str([obj.getData() for obj in self._base_objs]))
-        f.close()
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(str([obj.getData() for obj in self._base_objs]))
 
     def read(self, path):
         """
@@ -2667,11 +2719,13 @@ class PyoMatrixObject(PyoObjectBase):
 
         """
         pyoArgsAssert(self, "S", path)
-        f = open(path, "r")
-        f_list = eval(f.read())
+        with open(path, "r", encoding="utf-8-sig") as f:
+            f_list = _parse_matrix_data(f.read())
         f_len = len(f_list)
-        f.close()
         [obj.setData(f_list[i % f_len]) for i, obj in enumerate(self._base_objs)]
+        if self._base_objs:
+            self._size = self._base_objs[0].getSize()
+        self.refreshView()
 
     def getSize(self):
         """
